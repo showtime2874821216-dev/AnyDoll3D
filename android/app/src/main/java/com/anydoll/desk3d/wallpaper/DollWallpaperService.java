@@ -338,7 +338,8 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         private void syncModelAndOptions() {
-            ModelEntry entry = ModelLibraryManager.getActiveModel(DollWallpaperService.this);
+            ModelEntry entry = ModelLibraryManager.ensureMaterialized(
+                    DollWallpaperService.this, ModelLibraryManager.getActiveModel(DollWallpaperService.this));
             RenderOptions opts = ModelLibraryManager.loadOptions(DollWallpaperService.this);
             fpsCap = opts.fpsCap;
             wpDoubleTapAction = opts.wpDoubleTapAction;

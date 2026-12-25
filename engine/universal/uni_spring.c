@@ -142,6 +142,18 @@ void uni_spring_autodetect(UniModel *m) {
         add_default_collider(m, &cap, m->human_bone[UNI_H_L_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
         add_default_collider(m, &cap, m->human_bone[UNI_H_R_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
     }
+    /* 4. Sort spring nodes by ascending topological bone index so parents always update before children */
+    if (m->n_springs > 1) {
+        for (uint32_t i = 1; i < m->n_springs; i++) {
+            UniSpringNode key = m->springs[i];
+            int32_t j = (int32_t)i - 1;
+            while (j >= 0 && m->springs[j].bone > key.bone) {
+                m->springs[j + 1] = m->springs[j];
+                j--;
+            }
+            m->springs[j + 1] = key;
+        }
+    }
 }
 
 void uni_anim_reset_springs(UniModel *m, const UniAnimState *st) {
@@ -157,9 +169,9 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
 
     /* Gentle ambient breeze + phone gyro gravity deflection + interactive touch swipe impulse! */
     float t = (float)st->time;
-    float wind_x = sinf(t * 1.45f) * 0.18f + cosf(t * 2.9f) * 0.06f + st->gyro_x * 1.4f + st->spring_impulse[0];
+    float wind_x = sinf(t * 1.45f) * 0.16f + cosf(t * 2.9f) * 0.05f + st->gyro_x * 1.2f + st->spring_impulse[0];
     float wind_y = st->spring_impulse[1];
-    float wind_z = cosf(t * 1.10f) * 0.10f + st->gyro_y * 0.8f + st->spring_impulse[2];
+    float wind_z = cosf(t * 1.10f) * 0.09f + st->gyro_y * 0.7f + st->spring_impulse[2];
     float imp_decay = expf(-fdt * 6.5f);
     st->spring_impulse[0] *= imp_decay;
     st->spring_impulse[1] *= imp_decay;
@@ -184,7 +196,7 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
         int b = sn->bone;
         if (b < 0 || (uint32_t)b >= m->n_bones) continue;
 
-        /* Parent world matrix (may have already been updated by an earlier spring bone in the chain!) */
+        /* Parent world matrix (guaranteed already updated because springs are topologically sorted!) */
         int p = m->bones[b].parent;
         float rest_mat[16];
         float loc_rest[16];
@@ -207,23 +219,27 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
             continue;
         }
 
-        /* Verlet integration: inertia + spring stiffness toward rest tail + gravity/wind */
-        float drag = um_clampf(sn->drag, 0.05f, 0.95f);
-        float stiff = um_clampf(sn->stiffness, 0.05f, 3.0f);
+        /* Verlet integration: inertia + clamped spring pull toward rest tail + gravity/wind */
+        float drag = um_clampf(sn->drag, 0.18f, 0.92f);
+        float stiff = um_clampf(sn->stiffness, 0.15f, 3.0f);
+        float stiff_k = um_clampf(stiff * fdt * 12.0f, 0.01f, 0.45f);
         float vx = (sn->cur_tail[0] - sn->prev_tail[0]) * (1.0f - drag);
         float vy = (sn->cur_tail[1] - sn->prev_tail[1]) * (1.0f - drag);
         float vz = (sn->cur_tail[2] - sn->prev_tail[2]) * (1.0f - drag);
 
         float next[3];
-        next[0] = sn->cur_tail[0] + vx + (rest_tail[0] - sn->cur_tail[0]) * stiff * fdt * 12.0f + wind_x * sn->gravity_power * fdt * fdt;
-        next[1] = sn->cur_tail[1] + vy + (rest_tail[1] - sn->cur_tail[1]) * stiff * fdt * 12.0f + (wind_y - 2.4f) * sn->gravity_power * fdt * fdt;
-        next[2] = sn->cur_tail[2] + vz + (rest_tail[2] - sn->cur_tail[2]) * stiff * fdt * 12.0f + wind_z * sn->gravity_power * fdt * fdt;
+        next[0] = sn->cur_tail[0] + vx + (rest_tail[0] - sn->cur_tail[0]) * stiff_k + wind_x * sn->gravity_power * fdt * fdt;
+        next[1] = sn->cur_tail[1] + vy + (rest_tail[1] - sn->cur_tail[1]) * stiff_k + (wind_y - 2.2f) * sn->gravity_power * fdt * fdt;
+        next[2] = sn->cur_tail[2] + vz + (rest_tail[2] - sn->cur_tail[2]) * stiff_k + wind_z * sn->gravity_power * fdt * fdt;
 
         /* Distance constraint to bone head */
+        float rest_dir[3] = {rest_tail[0]-head[0], rest_tail[1]-head[1], rest_tail[2]-head[2]};
+        float rlen = um_v3_norm(rest_dir);
+        if (rlen < 1e-6f) { rest_dir[0] = 0.0f; rest_dir[1] = -1.0f; rest_dir[2] = 0.0f; }
+
         float dir[3] = {next[0]-head[0], next[1]-head[1], next[2]-head[2]};
         if (um_v3_norm(dir) < 1e-6f) {
-            dir[0] = rest_tail[0]-head[0]; dir[1] = rest_tail[1]-head[1]; dir[2] = rest_tail[2]-head[2];
-            um_v3_norm(dir);
+            memcpy(dir, rest_dir, 12);
         }
         next[0] = head[0] + dir[0] * sn->bone_len;
         next[1] = head[1] + dir[1] * sn->bone_len;
@@ -241,7 +257,6 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
                 next[0] = col_pos[c][0] + diff[0] * push;
                 next[1] = col_pos[c][1] + diff[1] * push;
                 next[2] = col_pos[c][2] + diff[2] * push;
-                /* Re-project onto bone length */
                 dir[0] = next[0]-head[0]; dir[1] = next[1]-head[1]; dir[2] = next[2]-head[2];
                 if (um_v3_norm(dir) > 1e-6f) {
                     next[0] = head[0] + dir[0] * sn->bone_len;
@@ -251,12 +266,38 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
             }
         }
 
+        /* Cone-angle clamp (~22 deg max deflection from rest_dir) prevents skirt/hair folding or spikes */
+        float cur_dir[3] = {next[0]-head[0], next[1]-head[1], next[2]-head[2]};
+        if (um_v3_norm(cur_dir) > 1e-6f) {
+            const float max_cos = 0.927f; /* cos(22 deg) */
+            const float max_sin = 0.375f; /* sin(22 deg) */
+            float dot = um_v3_dot(rest_dir, cur_dir);
+            if (dot < max_cos) {
+                float perp[3] = {
+                    cur_dir[0] - rest_dir[0] * dot,
+                    cur_dir[1] - rest_dir[1] * dot,
+                    cur_dir[2] - rest_dir[2] * dot
+                };
+                if (um_v3_norm(perp) > 1e-6f) {
+                    cur_dir[0] = rest_dir[0] * max_cos + perp[0] * max_sin;
+                    cur_dir[1] = rest_dir[1] * max_cos + perp[1] * max_sin;
+                    cur_dir[2] = rest_dir[2] * max_cos + perp[2] * max_sin;
+                    um_v3_norm(cur_dir);
+                } else {
+                    memcpy(cur_dir, rest_dir, 12);
+                }
+                next[0] = head[0] + cur_dir[0] * sn->bone_len;
+                next[1] = head[1] + cur_dir[1] * sn->bone_len;
+                next[2] = head[2] + cur_dir[2] * sn->bone_len;
+            }
+        } else {
+            memcpy(cur_dir, rest_dir, 12);
+        }
+
         memcpy(sn->prev_tail, sn->cur_tail, 12);
         memcpy(sn->cur_tail, next, 12);
 
         /* Rotate bone from rest_dir -> cur_dir */
-        float rest_dir[3] = {rest_tail[0]-head[0], rest_tail[1]-head[1], rest_tail[2]-head[2]};
-        float cur_dir[3]  = {next[0]-head[0], next[1]-head[1], next[2]-head[2]};
         float q_delta_w[4];
         um_q_from_to(q_delta_w, rest_dir, cur_dir);
 

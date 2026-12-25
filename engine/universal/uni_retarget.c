@@ -257,15 +257,18 @@ static void classify_materials(UniModel *m) {
         UniMaterial *mat = &m->materials[i];
         const char *n = mat->name;
         if (ci_contains(n, "face") || ci_contains(n, "skin") || ci_contains(n, "head") ||
-            strstr(n, "顔") || strstr(n, "肌") || strstr(n, "脸") || strstr(n, "皮肤")) {
+            strstr(n, "顔") || strstr(n, "顏") || strstr(n, "颜") ||
+            strstr(n, "肌") || strstr(n, "脸") || strstr(n, "皮肤") ||
+            strstr(n, "口") || strstr(n, "舌") || strstr(n, "齒") || strstr(n, "歯") || strstr(n, "嘴")) {
             mat->is_face = 1;
         }
-        if (ci_contains(n, "hair") || ci_contains(n, "bang") || strstr(n, "髪") || strstr(n, "发")) {
+        if (ci_contains(n, "hair") || ci_contains(n, "bang") ||
+            strstr(n, "髪") || strstr(n, "髮") || strstr(n, "发")) {
             mat->is_hair = 1;
         }
         if (ci_contains(n, "eye") || ci_contains(n, "iris") || ci_contains(n, "lash") ||
             ci_contains(n, "brow") || ci_contains(n, "highlight") ||
-            strstr(n, "目") || strstr(n, "瞳") || strstr(n, "まつ") || strstr(n, "眉") || strstr(n, "眼")) {
+            strstr(n, "目") || strstr(n, "瞳") || strstr(n, "まつ") || strstr(n, "眉") || strstr(n, "睫") || strstr(n, "眼")) {
             mat->is_eye = 1;
         }
         /* Reasonable anime shade tint if not explicitly set by MToon */

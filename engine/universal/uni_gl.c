@@ -601,7 +601,8 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
-        if (pr->index_count == 0 || m->materials[pr->material].alpha_mode != UNI_ALPHA_BLEND) continue;
+        const UniMaterial *mt = &m->materials[pr->material];
+        if (pr->index_count == 0 || mt->alpha_mode != UNI_ALPHA_BLEND || mt->base_color[3] <= 0.001f) continue;
         if (pr->material < 256 && g->mat_hidden[pr->material]) continue;
         draw_prim_toon(g, m, pr);
     }
@@ -665,7 +666,7 @@ void uni_cam_fit(UniCamera *c, const UniModel *m, float aspect) {
     float th = tanf(c->fov_deg * 0.5f * (float)M_PI / 180.0f);
     float dy = (h * 0.56f) / th;
     float dx = (w * 0.65f) / (th * asp);
-    c->dist_full = fmaxf(fmaxf(dy, dx), 2.35f);
+    c->dist_full = fmaxf(fmaxf(dy, dx) * 1.12f, 2.55f);
     c->dist_face = fmaxf(0.42f / (th * fminf(1.0f, asp)), 0.72f);
     c->center_y  = m->bounds_min[1] + h * 0.50f;
     c->face_y    = m->head_y > 0.1f ? m->head_y : (m->bounds_min[1] + h * 0.85f);

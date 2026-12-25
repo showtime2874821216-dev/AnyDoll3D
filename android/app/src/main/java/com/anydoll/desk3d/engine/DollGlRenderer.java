@@ -221,6 +221,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         ModelEntry target = pendingEntry;
         pendingEntry = null;
         if (target == null) return;
+        target = ModelLibraryManager.ensureMaterialized(appContext, target);
         activeEntry = target;
 
         String err;

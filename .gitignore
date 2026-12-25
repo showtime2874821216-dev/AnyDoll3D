@@ -14,3 +14,5 @@ android/local.properties
 test_engine
 __pycache__/
 .DS_Store
+android/app/src/main/assets/bundled_models/
+
