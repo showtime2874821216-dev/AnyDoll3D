@@ -263,18 +263,18 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 N = normalize(v_wn) * (gl_FrontFacing ? 1.0 : -1.0);\n"
         "    vec3 L = normalize(g_light.xyz);\n"
         "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
-        "    /* Match Robin's warm porcelain leg skin + soft rosy toe/heel blush (linear space) */\n"
-        "    vec3 base_skin = mix(vec3(0.885, 0.695, 0.640), vec3(0.905, 0.625, 0.575), clamp(v_blush * 0.55, 0.0, 0.65));\n"
+        "    /* Match Robin's bright warm porcelain leg skin + soft rosy toe/heel blush (linear space) */\n"
+        "    vec3 base_skin = mix(vec3(0.975, 0.855, 0.850), vec3(0.965, 0.745, 0.755), clamp(v_blush * 0.50, 0.0, 0.55));\n"
         "    float NdL = dot(N, L);\n"
-        "    vec4 w03; vec3 w46; band_terms(NdL + 0.14, 0.14, w03, w46);\n"
+        "    vec4 w03; vec3 w46; band_terms(NdL + 0.18, 0.16, w03, w46);\n"
         "    float Wsd = w03.x + w03.y, Wsh = w03.z + w03.w, Wsss = w46.x, Wfr = w46.y, Wpure = w46.z;\n"
         "    vec3 Dl = vec3(0.84, 0.76, 0.74) * SKIN_SHALLOW_TINT * LIGHT_NORM * Wsh\n"
         "            + vec3(0.86, 0.68, 0.69) * LIGHT_NORM * Wsd\n"
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
-        "    vec3 col = base_skin * Dl * 0.80 + base_skin * 0.04;\n"
+        "    vec3 col = base_skin * Dl * 0.94 + base_skin * 0.04;\n"
         "    /* Delicate warm skin edge contour matching Robin's outline style */\n"
-        "    float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);\n"
-        "    col = mix(col, base_skin * vec3(0.55, 0.34, 0.32), smoothstep(0.58, 0.88, rim) * 0.52);\n"
+        "    float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.8);\n"
+        "    col = mix(col, base_skin * vec3(0.60, 0.40, 0.42), smoothstep(0.62, 0.90, rim) * 0.45);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[14] = {
@@ -370,7 +370,7 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 if (bi == b_lf || bi == b_lt || bi == b_lff || bi == b_rf || bi == b_rt || bi == b_rff)
                     fw += pk->pt_wgt[pt * pk->max_infl + k];
             }
-            if (fw > 0.22f || pk->pt_pos[3 * pt + 1] < 0.140f) is_shoe[gv] = 1;
+            if (fw > 0.45f || pk->pt_pos[3 * pt + 1] < 0.118f) is_shoe[gv] = 1;
         }
         for (uint32_t t = 0; t < pk->n_tris; t++) {
             uint32_t i0 = ib_cpu[3*t], i1 = ib_cpu[3*t+1], i2 = ib_cpu[3*t+2];
