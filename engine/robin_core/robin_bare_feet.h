@@ -1,4 +1,4 @@
-/* robin_bare_feet.h: High-poly artist-sculpted 3D bare-foot mesh (4,238 verts, 7,472 tris, feet + ankles only)
+/* robin_bare_feet.h: High-poly welded 3D bare-foot mesh (feet + lower ankles only)
  * aligned & skinned to Robin's real Bip001 L/R Calf, Foot, and Toe0 bones. */
 #ifndef ROBIN_BARE_FEET_H
 #define ROBIN_BARE_FEET_H
@@ -68,10 +68,10 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         v->pos[0] = px; v->pos[1] = py; v->pos[2] = pz;
         v->nrm[0] = nx; v->nrm[1] = ny; v->nrm[2] = nz;
 
-        /* Soft anime rosy blush on toes (pz > 0.08) and heel (pz < -0.015, py < 0.04) */
-        float toe_b  = bf_smoothstep(0.070f, 0.125f, pz) * (1.0f - bf_smoothstep(0.025f, 0.055f, py));
-        float heel_b = bf_smoothstep(-0.005f, -0.028f, pz) * (1.0f - bf_smoothstep(0.020f, 0.050f, py));
-        v->blush = toe_b * 0.75f + heel_b * 0.45f;
+        /* Subtle anime rosy tint strictly on toe tips & heel (0% at ankle/instep for seamless leg match) */
+        float toe_b  = bf_smoothstep(0.072f, 0.122f, pz) * (1.0f - bf_smoothstep(0.022f, 0.048f, py));
+        float heel_b = bf_smoothstep(-0.010f, -0.034f, pz) * (1.0f - bf_smoothstep(0.018f, 0.045f, py));
+        v->blush = toe_b * 0.55f + heel_b * 0.30f;
         if (v->blush > 1.0f) v->blush = 1.0f;
 
         int is_left = (px >= 0.0f);
@@ -79,9 +79,9 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         int bf = is_left ? b_lf : b_rf;
         int bt = is_left ? b_lt : b_rt;
 
-        /* Smooth 3-bone skinning: upper ankle blends Calf->Foot, forefoot/toes blend Foot->Toe0 */
-        float w_calf = bf_smoothstep(0.095f, 0.148f, py);
-        float w_toe  = bf_smoothstep(0.055f, 0.105f, pz) * (1.0f - w_calf);
+        /* Smooth 3-bone skinning: upper ankle (y >= 0.168) locks 100% to Calf so zero gap forms during dance */
+        float w_calf = bf_smoothstep(0.105f, 0.168f, py);
+        float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
         float w_foot = 1.0f - w_calf - w_toe;
         if (w_foot < 0.0f) w_foot = 0.0f;
         float wsum = w_calf + w_foot + w_toe;

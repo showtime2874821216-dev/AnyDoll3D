@@ -93,12 +93,6 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         @Override
-        public void onSurfaceRedrawNeeded(SurfaceHolder holder) {
-            super.onSurfaceRedrawNeeded(holder);
-            if (thread != null) thread.setVisible(true);
-        }
-
-        @Override
         public void onVisibilityChanged(boolean visible) {
             if (thread != null) {
                 if (visible) thread.requestReloadConfig();

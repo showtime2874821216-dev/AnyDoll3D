@@ -862,14 +862,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void launchLiveWallpaperPicker() {
         syncCurrentCameraToPrefs();
-        ioExec.execute(() -> {
-            try {
-                if (android.os.Build.VERSION.SDK_INT >= 24) {
-                    WallpaperManager.getInstance(getApplicationContext()).clear(WallpaperManager.FLAG_LOCK);
-                }
-            } catch (Throwable ignored) {}
-        });
-        showFeedback("✓ 已清除旧锁屏静态壁纸并同步循环动作，请在系统页面选「同时设为锁屏和桌面」");
+        showFeedback("✓ 已同步视角/循环动作/图层，请在系统页面点击应用");
         try {
             Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
             intent.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
