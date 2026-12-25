@@ -31,7 +31,8 @@
   #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #endif
 
-#define UNI_MAX_TEX 256
+#define UNI_MAX_TEX 512
+#define UNI_MAX_MAT 512
 
 struct UniGL {
     int w, h, rw, rh;
@@ -51,7 +52,7 @@ struct UniGL {
     GLuint vb_dyn, vb_uv, ib;
     GLuint tex[UNI_MAX_TEX];
     GLuint tex_white;
-    uint8_t mat_hidden[256];
+    uint8_t mat_hidden[UNI_MAX_MAT];
 
     GLuint shadow_fbo, shadow_tex;
     GLuint msaa_fbo, msaa_col_rb, msaa_dep_rb;
@@ -72,14 +73,14 @@ static void set_err(char *err, size_t n, const char *msg) {
 
 void uni_cam_compute_vp(const UniCamera *cam, float aspect, float out_eye[3], float out_view[16], float out_vp[16]) {
     float asp = aspect > 0.1f ? aspect : 0.5625f;
-    float z = um_clampf(cam->zoom, -0.8f, 2.4f);
-    float dist = cam->dist_full * powf(fmaxf(cam->dist_face / fmaxf(cam->dist_full, 0.2f), 0.05f), z);
-    dist = um_clampf(dist, 0.05f, 14.0f);
+    float z = um_clampf(cam->zoom, -0.9f, 2.8f);
+    float dist = cam->dist_full * powf(fmaxf(cam->dist_face / fmaxf(cam->dist_full, 0.2f), 0.04f), z);
+    dist = um_clampf(dist, 0.02f, 16.0f);
     float pan_mag = sqrtf(cam->pan[0]*cam->pan[0] + cam->pan[1]*cam->pan[1]);
     float face_w = um_clampf(z, 0.0f, 1.0f) * um_clampf(1.0f - pan_mag * 2.5f, 0.0f, 1.0f);
     float cy = cam->center_y + (cam->face_y - cam->center_y) * face_w;
     float target[3] = { cam->pan[0], cy + cam->pan[1], 0.0f };
-    float pitch = um_clampf(cam->pitch, -1.55f, 1.55f);
+    float pitch = um_clampf(cam->pitch, -1.56f, 1.56f);
     float cp = cosf(pitch), sp = sinf(pitch);
     float sy = sinf(cam->yaw), cyaw = cosf(cam->yaw);
     float eye[3] = {
@@ -90,7 +91,7 @@ void uni_cam_compute_vp(const UniCamera *cam, float aspect, float out_eye[3], fl
     float up[3] = {0.0f, 1.0f, 0.0f};
     float view[16], proj[16];
     um_m4_lookat(view, eye, target, up);
-    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, asp, 0.015f, 60.0f);
+    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, asp, 0.008f, 65.0f);
     if (out_eye) memcpy(out_eye, eye, 12);
     if (out_view) memcpy(out_view, view, 64);
     if (out_vp) um_m4_mul(out_vp, proj, view);
@@ -496,7 +497,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         for (uint32_t i = 0; i < m->n_prims; i++) {
             const UniPrim *pr = &m->prims[i];
             if (pr->index_count == 0 || m->materials[pr->material].alpha_mode == UNI_ALPHA_BLEND) continue;
-            if (pr->material < 256 && g->mat_hidden[pr->material]) continue;
+            if (pr->material < UNI_MAX_MAT && g->mat_hidden[pr->material]) continue;
             glDrawElements(GL_TRIANGLES, (GLsizei)pr->index_count, GL_UNSIGNED_INT,
                            (const void *)((uintptr_t)pr->index_start * sizeof(uint32_t)));
         }
@@ -562,7 +563,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
         if (pr->index_count == 0 || m->materials[pr->material].alpha_mode == UNI_ALPHA_BLEND) continue;
-        if (pr->material < 256 && g->mat_hidden[pr->material]) continue;
+        if (pr->material < UNI_MAX_MAT && g->mat_hidden[pr->material]) continue;
         draw_prim_toon(g, m, pr);
     }
 
@@ -575,7 +576,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
             const UniPrim *pr = &m->prims[i];
             const UniMaterial *mt = &m->materials[pr->material];
             if (pr->index_count == 0 || mt->outline_width <= 0.0001f || mt->alpha_mode == UNI_ALPHA_BLEND) continue;
-            if (pr->material < 256 && g->mat_hidden[pr->material]) continue;
+            if (pr->material < UNI_MAX_MAT && g->mat_hidden[pr->material]) continue;
             int ti = mt->base_tex;
             int has_tex = (ti >= 0 && ti < UNI_MAX_TEX && g->tex[ti] != 0);
             glActiveTexture(GL_TEXTURE0);
@@ -603,7 +604,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         const UniPrim *pr = &m->prims[i];
         const UniMaterial *mt = &m->materials[pr->material];
         if (pr->index_count == 0 || mt->alpha_mode != UNI_ALPHA_BLEND || mt->base_color[3] <= 0.001f) continue;
-        if (pr->material < 256 && g->mat_hidden[pr->material]) continue;
+        if (pr->material < UNI_MAX_MAT && g->mat_hidden[pr->material]) continue;
         draw_prim_toon(g, m, pr);
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
@@ -633,12 +634,12 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
 }
 
 void uni_gl_set_mat_visible(UniGL *g, int mat_idx, int visible) {
-    if (!g || mat_idx < 0 || mat_idx >= 256) return;
+    if (!g || mat_idx < 0 || mat_idx >= UNI_MAX_MAT) return;
     g->mat_hidden[mat_idx] = visible ? 0 : 1;
 }
 
 int uni_gl_mat_visible(const UniGL *g, int mat_idx) {
-    if (!g || mat_idx < 0 || mat_idx >= 256) return 1;
+    if (!g || mat_idx < 0 || mat_idx >= UNI_MAX_MAT) return 1;
     return g->mat_hidden[mat_idx] ? 0 : 1;
 }
 #else

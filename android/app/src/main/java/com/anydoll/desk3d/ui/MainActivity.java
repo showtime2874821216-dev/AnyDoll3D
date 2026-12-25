@@ -777,17 +777,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
             long dur = System.currentTimeMillis() - downTimeMs;
             if (!movedMuch && dur < 250L && interactMode != MODE_POSE) {
                 long now = System.currentTimeMillis();
-                if (now - lastTapMs < 320L && interactMode == MODE_CAMERA) {
-                    renderer.preset(0);
-                    options.hasCustomCam = false;
-                    ModelLibraryManager.saveOptions(this, options);
-                    showFeedback("🎥 双击重置镜头");
-                    lastTapMs = 0L;
-                } else {
+                if (interactMode == MODE_CAMERA) {
+                    /* Pure 6-DOF Free Camera: double-tap resets view, single tap NEVER triggers accidental motions! */
+                    if (now - lastTapMs < 320L) {
+                        renderer.preset(0);
+                        options.hasCustomCam = false;
+                        ModelLibraryManager.saveOptions(this, options);
+                        showFeedback("🎥 双击重置镜头");
+                        lastTapMs = 0L;
+                    } else {
+                        lastTapMs = now;
+                    }
+                } else if (interactMode == MODE_INTERACT) {
                     float nx = e.getX() / vw;
                     float ny = e.getY() / vh;
                     int zone = renderer.touchAt(nx, ny);
-                    /* STRICTLY IGNORE empty background taps (never accidentally trigger motions!) */
                     if (zone != NativeDollEngine.ZONE_NONE) {
                         gizmoOverlay.showTouchRipple(e.getX(), e.getY());
                         showFeedback(zoneFeedbackText(zone));
@@ -1071,26 +1075,38 @@ public final class MainActivity extends Activity implements SensorEventListener 
             String name = renderer.getPartName(i);
             if (name == null) name = "";
             String low = name.toLowerCase();
+            boolean isCoreBody = low.contains("body") || low.contains("fullbody") || low.contains("face")
+                    || low.contains("skin") || low.contains("head") || low.contains("eye") || low.contains("iris")
+                    || low.contains("hair") || low.contains("brow") || low.contains("lash") || low.contains("mouth")
+                    || name.contains("顏") || name.contains("颜") || name.contains("肌") || name.contains("髪")
+                    || name.contains("髮") || name.contains("目") || name.contains("瞳") || name.contains("眉")
+                    || name.contains("口") || name.contains("舌") || name.contains("齒") || name.contains("躯");
             boolean hide = false;
-            if ("shoes".equals(preset)) {
-                hide = low.contains("shoe") || low.contains("boot") || low.contains("footware")
-                        || low.contains("sock") || name.contains("鞋") || name.contains("靴") || name.contains("袜");
-            } else if ("outer".equals(preset)) {
-                hide = low.contains("jacket") || low.contains("coat") || low.contains("outer")
-                        || low.contains("cape") || low.contains("cloak") || name.contains("外套")
-                        || name.contains("大衣") || name.contains("披风");
-            } else if ("skirt".equals(preset)) {
-                hide = low.contains("skirt") || low.contains("dress") || low.contains("bottom")
-                        || name.contains("裙") || name.contains("下装");
-            } else if ("full".equals(preset)) {
-                hide = low.contains("cloth") || low.contains("outfit") || low.contains("wear")
-                        || low.contains("top") || low.contains("bottom") || low.contains("dress")
-                        || low.contains("skirt") || low.contains("jacket") || low.contains("coat")
-                        || low.contains("shoe") || low.contains("boot") || low.contains("glove")
-                        || low.contains("sock") || low.contains("pant") || low.contains("short")
-                        || name.contains("衣") || name.contains("裙") || name.contains("鞋")
-                        || name.contains("袜") || name.contains("外套") || name.contains("手套")
-                        || name.contains("裤");
+            if (!isCoreBody) {
+                if ("shoes".equals(preset)) {
+                    hide = low.contains("shoe") || low.contains("boot") || low.contains("footware")
+                            || low.contains("heel") || low.contains("sock") || low.contains("stocking")
+                            || name.contains("鞋") || name.contains("靴") || name.contains("袜") || name.contains("襪");
+                } else if ("outer".equals(preset)) {
+                    hide = low.contains("jacket") || low.contains("coat") || low.contains("outer")
+                            || low.contains("cape") || low.contains("cloak") || low.contains("sleeve")
+                            || name.contains("外套") || name.contains("大衣") || name.contains("披风") || name.contains("袖");
+                } else if ("skirt".equals(preset)) {
+                    hide = low.contains("skirt") || low.contains("dress") || low.contains("bottom")
+                            || name.contains("裙") || name.contains("下装");
+                } else if ("full".equals(preset)) {
+                    hide = low.contains("cloth") || low.contains("outfit") || low.contains("wear")
+                            || low.contains("bunny") || low.contains("underwear") || low.contains("bra")
+                            || low.contains("top") || low.contains("bottom") || low.contains("dress")
+                            || low.contains("skirt") || low.contains("jacket") || low.contains("coat")
+                            || low.contains("shoe") || low.contains("boot") || low.contains("glove")
+                            || low.contains("sock") || low.contains("stocking") || low.contains("pant")
+                            || low.contains("short") || low.contains("ribbon") || low.contains("tie")
+                            || name.contains("衣") || name.contains("裙") || name.contains("鞋")
+                            || name.contains("袜") || name.contains("襪") || name.contains("外套")
+                            || name.contains("手套") || name.contains("裤") || name.contains("褲")
+                            || name.contains("內著") || name.contains("内着");
+                }
             }
             if (hide && renderer.isPartVisible(i)) {
                 renderer.setPartVisible(i, false);

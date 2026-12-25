@@ -286,6 +286,7 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         r_text(&r, mmemo, sizeof mmemo);
         int32_t fcnt = r_i32(&r);
         if (fcnt < 0) fcnt = 0;
+        fcnt -= (fcnt % 3);
 
         mt->base_tex   = (tex_i >= 0 && tex_i < nt) ? tex_i : -1;
         mt->shade_tex  = -1;
@@ -295,10 +296,12 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         if (mt->base_color[3] < 0.99f) mt->alpha_mode = UNI_ALPHA_BLEND;
         else mt->alpha_mode = UNI_ALPHA_MASK; /* PMX often stores cutouts in diffuse alpha (hair/eyelashes/lace) */
 
+        uint32_t rem = (cur_idx < m->n_indices) ? (m->n_indices - cur_idx) : 0;
+        uint32_t cnt = ((uint32_t)fcnt <= rem) ? (uint32_t)fcnt : (rem - (rem % 3));
         m->prims[i].index_start = cur_idx;
-        m->prims[i].index_count = (cur_idx + (uint32_t)fcnt <= m->n_indices) ? (uint32_t)fcnt : (m->n_indices - cur_idx);
+        m->prims[i].index_count = cnt;
         m->prims[i].material = i;
-        cur_idx += (uint32_t)fcnt;
+        cur_idx += cnt;
     }
 
     /* 5. Bones (PMX allows parent_idx > bone_idx, so we topologically sort into UniModel.bones!) */
