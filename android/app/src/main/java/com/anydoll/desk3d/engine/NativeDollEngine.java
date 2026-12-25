@@ -119,9 +119,9 @@ public final class NativeDollEngine {
     /**
      * Decodes all embedded (GLB/VRM) or external (PMX/Robin WebP/PNG/JPG/BMP/TGA) textures
      * using Android's hardware-accelerated BitmapFactory (+ pure-Java TGA fallback) and uploads to GL.
-     * MUST be called on the active OpenGL ES 3.0 thread right after glInit().
+     * Pass flipY=true for Robin-in-C WebP textures (stored top-to-bottom while Robin UVs expect bottom-to-top).
      */
-    public synchronized int uploadAllTextures(File modelDir) {
+    public synchronized int uploadAllTextures(File modelDir, boolean flipY) {
         if (handle == 0L) return 0;
         int count = nativeTextureCount(handle);
         if (count <= 0) return 0;
@@ -150,16 +150,16 @@ public final class NativeDollEngine {
             }
 
             if (bmp != null) {
-                uploadBitmap(i, bmp, isSrgb);
+                uploadBitmap(i, bmp, isSrgb, flipY);
                 bmp.recycle();
                 uploaded++;
             }
         }
-        Log.i(TAG, "Uploaded " + uploaded + "/" + count + " textures");
+        Log.i(TAG, "Uploaded " + uploaded + "/" + count + " textures (flipY=" + flipY + ")");
         return uploaded;
     }
 
-    private void uploadBitmap(int idx, Bitmap src, boolean isSrgb) {
+    private void uploadBitmap(int idx, Bitmap src, boolean isSrgb, boolean flipY) {
         Bitmap bmp = src;
         if (bmp.getConfig() != Bitmap.Config.ARGB_8888) {
             bmp = bmp.copy(Bitmap.Config.ARGB_8888, false);
@@ -169,7 +169,19 @@ public final class NativeDollEngine {
         int h = bmp.getHeight();
         ByteBuffer bb = ByteBuffer.allocate(w * h * 4);
         bmp.copyPixelsToBuffer(bb);
-        nativeUploadTextureRgba(handle, idx, w, h, isSrgb, bb.array());
+        byte[] pixels = bb.array();
+        if (flipY && h > 1) {
+            int rowBytes = w * 4;
+            byte[] rowTmp = new byte[rowBytes];
+            for (int y = 0; y < h / 2; y++) {
+                int top = y * rowBytes;
+                int bot = (h - 1 - y) * rowBytes;
+                System.arraycopy(pixels, top, rowTmp, 0, rowBytes);
+                System.arraycopy(pixels, bot, pixels, top, rowBytes);
+                System.arraycopy(rowTmp, 0, pixels, bot, rowBytes);
+            }
+        }
+        nativeUploadTextureRgba(handle, idx, w, h, isSrgb, pixels);
         if (bmp != src) bmp.recycle();
     }
 

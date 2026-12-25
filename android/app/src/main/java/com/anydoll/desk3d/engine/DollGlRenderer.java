@@ -93,18 +93,27 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     @Override
     public void onDrawFrame(GL10 gl) {
         if (!glReady || !engine.isValid()) return;
+        long frameStart = System.nanoTime();
         if (pendingEntry != null) {
             loadPendingOnGlThread();
         }
         if (optionsDirty) {
             applyOptions();
         }
-        long now = System.nanoTime();
-        double dt = (lastNs == 0L) ? (1.0 / 60.0) : (now - lastNs) * 1e-9;
-        lastNs = now;
+        double dt = (lastNs == 0L) ? (1.0 / 60.0) : (frameStart - lastNs) * 1e-9;
+        lastNs = frameStart;
         if (dt < 0.0) dt = 0.0;
         if (dt > 0.05) dt = 0.05;
         engine.stepAndRender(dt);
+
+        /* Respect configured FPS cap in Preview too so 185Hz OLED screens stay cool & efficient */
+        int cap = (activeOptions != null && activeOptions.fpsCap >= 24) ? activeOptions.fpsCap : 60;
+        long budgetNs = 1_000_000_000L / cap;
+        long sleepNs = budgetNs - (System.nanoTime() - frameStart);
+        if (sleepNs > 1_500_000L) {
+            try { Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L)); }
+            catch (InterruptedException ignored) {}
+        }
     }
 
     private void applyOptions() {
@@ -121,7 +130,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         activeEntry = target;
 
         String err;
-        if (ModelEntry.TYPE_ROBIN.equals(target.type)) {
+        boolean isRobin = ModelEntry.TYPE_ROBIN.equals(target.type);
+        if (isRobin) {
             err = engine.loadRobinPack(target.mainPath, target.auxPath);
         } else if (ModelEntry.TYPE_GLB_VRM.equals(target.type)) {
             err = engine.loadGlbVrm(target.mainPath);
@@ -136,7 +146,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
             /* Fallback cleanly to built-in demo so screen never goes black */
             engine.loadDemo();
             String glErr = engine.glInit(viewW, viewH, 0);
-            engine.uploadAllTextures(null);
+            engine.uploadAllTextures(null, false);
             applyOptions();
             notifyStatus(engine.getSummary(), "加载失败，已回退内置角色: " + err + (glErr != null ? " / " + glErr : ""));
             return;
@@ -149,7 +159,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
             return;
         }
         File dir = (target.dirPath != null && !target.dirPath.isEmpty()) ? new File(target.dirPath) : null;
-        engine.uploadAllTextures(dir);
+        engine.uploadAllTextures(dir, isRobin);
         applyOptions();
         if (activeOptions != null) {
             engine.preset(activeOptions.camPreset);

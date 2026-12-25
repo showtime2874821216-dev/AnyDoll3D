@@ -290,8 +290,9 @@ public final class DollWallpaperService extends WallpaperService {
             fpsCap = opts.fpsCap;
 
             if (!entry.id.equals(loadedModelId)) {
+                boolean isRobin = ModelEntry.TYPE_ROBIN.equals(entry.type);
                 String err;
-                if (ModelEntry.TYPE_ROBIN.equals(entry.type)) {
+                if (isRobin) {
                     err = engine.loadRobinPack(entry.mainPath, entry.auxPath);
                 } else if (ModelEntry.TYPE_GLB_VRM.equals(entry.type)) {
                     err = engine.loadGlbVrm(entry.mainPath);
@@ -303,10 +304,11 @@ public final class DollWallpaperService extends WallpaperService {
                 if (err != null) {
                     Log.e(TAG, "Wallpaper model load failed: " + err);
                     engine.loadDemo();
+                    isRobin = false;
                 }
                 engine.glInit(reqW, reqH, 0);
                 File dir = (entry.dirPath != null && !entry.dirPath.isEmpty()) ? new File(entry.dirPath) : null;
-                engine.uploadAllTextures(dir);
+                engine.uploadAllTextures(dir, isRobin);
                 loadedModelId = entry.id;
             }
             engine.setOptions(opts.bgTheme, opts.showFloor, opts.showOutline, opts.physicsOn, opts.autoBlink, opts.lookAt);

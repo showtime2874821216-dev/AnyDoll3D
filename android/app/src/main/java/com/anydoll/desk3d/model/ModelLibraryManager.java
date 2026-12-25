@@ -264,6 +264,132 @@ public final class ModelLibraryManager {
         }
     }
 
+    public interface ProgressCallback {
+        void onProgress(String msg);
+    }
+
+    /** Downloads a real high-poly .vrm / .glb model directly from a URL into the local model library. */
+    public static ImportResult downloadOnlineVrm(Context ctx, String displayName, String urlStr, ProgressCallback cb) {
+        String id = "web_" + System.currentTimeMillis();
+        File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
+        if (!modelDir.exists() && !modelDir.mkdirs()) {
+            return new ImportResult(null, "无法创建模型目录");
+        }
+        try {
+            File dst = new File(modelDir, "avatar.vrm");
+            if (cb != null) cb.onProgress("正在下载 " + displayName + "...");
+            downloadUrlToFile(urlStr, dst, cb, displayName);
+            ModelEntry entry = new ModelEntry(id, displayName, ModelEntry.TYPE_GLB_VRM,
+                    dst.getAbsolutePath(), "", modelDir.getAbsolutePath());
+            registerAndActivate(ctx, entry);
+            return new ImportResult(entry, null);
+        } catch (Throwable t) {
+            Log.e(TAG, "Online VRM download failed", t);
+            deleteRecursive(modelDir);
+            return new ImportResult(null, "下载失败: " + t.getMessage());
+        }
+    }
+
+    /** Downloads Robin-in-C (robin.pack + look.side + 17 WebP textures) directly from user's GitHub fork. */
+    public static ImportResult downloadOnlineRobinPack(Context ctx, String baseUrl, ProgressCallback cb) {
+        String id = "robin_" + System.currentTimeMillis();
+        File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
+        File texDir = new File(modelDir, "textures");
+        if (!texDir.exists() && !texDir.mkdirs()) {
+            return new ImportResult(null, "无法创建模型目录");
+        }
+        try {
+            if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
+            if (cb != null) cb.onProgress("正在读取 Robin 资源清单...");
+            File manifestFile = new File(modelDir, "manifest.json");
+            downloadUrlToFile(baseUrl + "manifest.json", manifestFile, null, "");
+
+            /* Parse texture webp filenames from manifest.json */
+            byte[] mBytes = new byte[(int) manifestFile.length()];
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(manifestFile)) {
+                int off = 0;
+                while (off < mBytes.length) {
+                    int r = fis.read(mBytes, off, mBytes.length - off);
+                    if (r <= 0) break;
+                    off += r;
+                }
+            }
+            JSONObject root = new JSONObject(new String(mBytes, Charset.forName("UTF-8")));
+            JSONObject texMap = root.optJSONObject("textures");
+            List<String> webpList = new ArrayList<>();
+            if (texMap != null) {
+                java.util.Iterator<String> it = texMap.keys();
+                while (it.hasNext()) {
+                    JSONObject ti = texMap.optJSONObject(it.next());
+                    if (ti != null) {
+                        String wp = ti.optString("webp", "");
+                        if (!wp.isEmpty()) webpList.add(wp);
+                    }
+                }
+            }
+
+            File lookFile = new File(modelDir, "look.side");
+            if (cb != null) cb.onProgress("下载切线数据 look.side (824KB)...");
+            downloadUrlToFile(baseUrl + "look.side", lookFile, null, "");
+
+            for (int i = 0; i < webpList.size(); i++) {
+                String rel = webpList.get(i);
+                if (cb != null) cb.onProgress("下载贴图 (" + (i + 1) + "/" + webpList.size() + ")...");
+                File out = new File(modelDir, rel);
+                if (out.getParentFile() != null) out.getParentFile().mkdirs();
+                downloadUrlToFile(baseUrl + rel, out, null, "");
+            }
+
+            File packFile = new File(modelDir, "robin.pack");
+            if (cb != null) cb.onProgress("下载主资产包 robin.pack (67.7MB)...");
+            downloadUrlToFile(baseUrl + "robin.pack", packFile, cb, "robin.pack");
+
+            ModelEntry entry = new ModelEntry(id, "知更鸟 Robin (ZZZ 原生高精度)", ModelEntry.TYPE_ROBIN,
+                    packFile.getAbsolutePath(), lookFile.getAbsolutePath(), modelDir.getAbsolutePath());
+            registerAndActivate(ctx, entry);
+            return new ImportResult(entry, null);
+        } catch (Throwable t) {
+            Log.e(TAG, "Online Robin download failed", t);
+            deleteRecursive(modelDir);
+            return new ImportResult(null, "下载 Robin 失败: " + t.getMessage());
+        }
+    }
+
+    private static void downloadUrlToFile(String urlStr, File dst, ProgressCallback cb, String label) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "AnyDoll3D/1.1");
+        int code = conn.getResponseCode();
+        if (code != 200) {
+            conn.disconnect();
+            throw new Exception("HTTP " + code + " (" + urlStr + ")");
+        }
+        long total = conn.getContentLengthLong();
+        byte[] buf = new byte[65536];
+        long got = 0L;
+        long lastNotify = 0L;
+        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+             FileOutputStream out = new FileOutputStream(dst)) {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                got += n;
+                if (cb != null && total > 0) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastNotify > 250L) {
+                        lastNotify = now;
+                        int pct = (int) Math.min(100L, (got * 100L) / total);
+                        cb.onProgress("正在下载 " + label + " · " + pct + "% (" + (got / 1048576) + "/" + (total / 1048576) + "MB)");
+                    }
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     private static void registerAndActivate(Context ctx, ModelEntry entry) {
         List<ModelEntry> list = listModels(ctx);
         list.add(entry);

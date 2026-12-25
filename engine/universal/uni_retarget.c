@@ -715,15 +715,14 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         if (st->gesture_timer >= st->gesture_duration) {
             st->gesture_kind = 0;
         } else if (st->gesture_kind == 1) {
-            /* Cheerful Right-Hand Wave! */
-            float wave = sinf((float)st->gesture_timer * 8.5f);
-            float lift = -0.85f * env; /* raise right arm up */
-            r_arm_roll  = r_arm_roll * (1.0f - env) + (lift - 0.15f * env);
-            r_arm_yaw   = r_arm_yaw  * (1.0f - env) + 0.35f * env;
-            r_fore_roll = r_fore_roll * (1.0f - env) + (-1.05f + 0.38f * wave) * env;
-            r_fore_yaw  = r_fore_yaw  * (1.0f - env) + 0.42f * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, -0.05f * env, 0.12f * env);
-            if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.25f * wave * env);
+            /* Cheerful Right-Hand Wave (arm raised outward to the side, forearm waving cleanly beside face) */
+            float wave = sinf((float)st->gesture_timer * 7.5f);
+            r_arm_roll  = r_arm_roll * (1.0f - env) + (-0.52f) * env;
+            r_arm_yaw   = r_arm_yaw  * (1.0f - env) + ( 0.28f) * env;
+            r_fore_roll = r_fore_roll * (1.0f - env) + (-0.72f + 0.28f * wave) * env;
+            r_fore_yaw  = r_fore_yaw  * (1.0f - env) + ( 0.55f) * env;
+            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, -0.05f * env, 0.10f * env);
+            if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.22f * wave * env);
         } else if (st->gesture_kind == 2) {
             /* Warm Friendly Nod */
             float nod = sinf((float)st->gesture_timer * 5.2f) * env;

@@ -96,15 +96,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
         root.addView(glView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        /* Top translucent info pill + hide-HUD toggle */
+        /* Top translucent info pill + hide-HUD toggle (clears top-left system/telemetry HUD pills) */
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        int topPad = dp(44);
+        int topPad = dp(86);
         topBar.setPadding(dp(14), topPad, dp(14), dp(8));
 
         statusPill = new TextView(this);
-        statusPill.setText("AnyDoll3D · 加载中...");
+        statusPill.setText("AnyDoll3D · 点下方「在线下载」或「导入模型」加载高精度3D角色");
         statusPill.setTextColor(0xFFEAF2FF);
         statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         statusPill.setSingleLine(true);
@@ -170,9 +170,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         arLp.topMargin = dp(10);
 
         addDockButton(actionRow, "导入模型", 0xFF1F6FEB, 0xFFFFFFFF, this::launchImportPicker);
+        addDockButton(actionRow, "在线下载", 0xFF7B3FE4, 0xFFFFFFFF, this::showOnlineModelsDialog);
         addDockButton(actionRow, "模型库",   0xFF1C2942, 0xFFEAF2FF, this::showModelLibraryDialog);
-        addDockButton(actionRow, "渲染设置", 0xFF1C2942, 0xFFEAF2FF, this::showSettingsDialog);
-        addDockButton(actionRow, "设为壁纸", 0xFF0FA968, 0xFFFFFFFF, this::launchLiveWallpaperPicker);
+        addDockButton(actionRow, "设置",     0xFF1C2942, 0xFFEAF2FF, this::showSettingsDialog);
+        addDockButton(actionRow, "设壁纸",   0xFF0FA968, 0xFFFFFFFF, this::launchLiveWallpaperPicker);
         bottomDock.addView(actionRow, arLp);
 
         FrameLayout.LayoutParams dockLp = new FrameLayout.LayoutParams(
@@ -280,6 +281,58 @@ public final class MainActivity extends Activity implements SensorEventListener 
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         startActivityForResult(intent, REQ_IMPORT_MODEL);
+    }
+
+    private void showOnlineModelsDialog() {
+        String[] choices = {
+                "1. 知更鸟 Robin (绝区零 ZZZ 原生高精度 · 60动作 · ~72MB)",
+                "2. 爱丽丝 AliciaSolid (官方 VRM 0.x 二次元少女 · 7.6MB)",
+                "3. VRoid 少女示例 (官方 VRM 1.0 · 79条物理链 · 11MB)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("一键在线下载高精度 3D 角色")
+                .setItems(choices, (d, which) -> {
+                    final ModelLibraryManager.ProgressCallback progress = msg ->
+                            runOnUiThread(() -> {
+                                if (statusPill != null) statusPill.setText(msg);
+                            });
+                    Toast.makeText(this, "开始后台下载，进度显示在顶部状态条...", Toast.LENGTH_SHORT).show();
+                    ioExec.execute(() -> {
+                        ModelLibraryManager.ImportResult res;
+                        if (which == 0) {
+                            res = ModelLibraryManager.downloadOnlineRobinPack(
+                                    this,
+                                    "https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/",
+                                    progress);
+                        } else if (which == 1) {
+                            res = ModelLibraryManager.downloadOnlineVrm(
+                                    this,
+                                    "爱丽丝 AliciaSolid (VRM 0.x)",
+                                    "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm",
+                                    progress);
+                        } else {
+                            res = ModelLibraryManager.downloadOnlineVrm(
+                                    this,
+                                    "VRoid 少女示例 (VRM 1.0)",
+                                    "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
+                                    progress);
+                        }
+                        runOnUiThread(() -> {
+                            if (res.error != null || res.entry == null) {
+                                new AlertDialog.Builder(this)
+                                        .setTitle("下载提示")
+                                        .setMessage(res.error != null ? res.error : "下载失败")
+                                        .setPositiveButton("确定", null)
+                                        .show();
+                            } else {
+                                Toast.makeText(this, "下载完成，正在切换至: " + res.entry.name, Toast.LENGTH_SHORT).show();
+                                renderer.requestLoadModel(res.entry);
+                            }
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     @Override
