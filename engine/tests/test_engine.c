@@ -245,17 +245,19 @@ int main(void) {
         anydoll_stop_vmd(e);
         assert(anydoll_has_vmd(e) == 0);
     }
-    /* Test all 12 action presets + Pose Studio manual sliders + 3D hit-zone touch + swipe impulse + camera sync */
-    assert(anydoll_clip_count(e) == 12);
+    /* Test baked Robin authored motion library + Pose Studio manual sliders + 3D hit-zone touch + swipe impulse */
+    assert(anydoll_load_motion_lib(e, "android/app/src/main/assets/robin_motions.umo") == 0);
+    int nclips = anydoll_clip_count(e);
+    assert(nclips >= 20);
     assert(anydoll_face_count(e) == 7);
-    for (int p = 0; p < 12; p++) anydoll_set_action_preset(e, p, p == 8 ? 1 : 0);
+    for (int p = 0; p < nclips; p++) anydoll_set_action_preset(e, p, p == 8 ? 1 : 0);
     anydoll_set_manual_bone(e, UNI_H_HEAD, 0.25f, -0.15f, 0.10f);
     anydoll_set_manual_expr(e, UNI_E_HAPPY, 0.75f);
     anydoll_set_manual_hips_y(e, -0.05f);
     anydoll_set_pose_lock(e, 1);
     anydoll_swipe_impulse(e, 45.0f, -12.0f);
     int z = anydoll_touch_at(e, 0.5f, 0.28f);
-    printf("  OK: VMD + 12 Presets + Pose Studio + HitZone(0.5,0.28)=%d\n", z);
+    printf("  OK: VMD + %d Real Robin Clips + Pose Studio + HitZone(0.5,0.28)=%d\n", nclips, z);
     anydoll_set_camera(e, 0.42f, -0.15f, 0.35f, 0.08f, -0.04f);
     float cam[5] = {0};
     anydoll_get_camera(e, cam);

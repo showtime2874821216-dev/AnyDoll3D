@@ -234,6 +234,21 @@ public final class ModelLibraryManager {
         return s;
     }
 
+    public static String ensureRobinMotionLib(Context ctx) {
+        File out = new File(ctx.getFilesDir(), "robin_motions_v1.umo");
+        if (out.isFile() && out.length() > 1024) return out.getAbsolutePath();
+        try (InputStream in = ctx.getAssets().open("robin_motions.umo");
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed extracting robin_motions.umo: " + t.getMessage());
+            return "";
+        }
+    }
+
     public static ModelEntry ensureMaterialized(Context ctx, ModelEntry e) {
         if (e == null || e.mainPath == null || !e.mainPath.startsWith("asset://bundled_models/")) {
             return e;
@@ -879,19 +894,19 @@ public final class ModelLibraryManager {
         if (packFile != null) {
             return new ModelEntry(id, fallbackName, ModelEntry.TYPE_ROBIN,
                     packFile.getAbsolutePath(), lookSide != null ? lookSide.getAbsolutePath() : "",
-                    packFile.getParentFile().getAbsolutePath());
+                    packFile.getParentFile() != null ? packFile.getParentFile().getAbsolutePath() : root.getAbsolutePath());
         }
         if (vrmFile != null) {
             return new ModelEntry(id, stripExt(vrmFile.getName()), ModelEntry.TYPE_GLB_VRM,
-                    vrmFile.getAbsolutePath(), "", vrmFile.getParentFile().getAbsolutePath());
+                    vrmFile.getAbsolutePath(), "", root.getAbsolutePath());
         }
         if (glbFile != null) {
             return new ModelEntry(id, stripExt(glbFile.getName()), ModelEntry.TYPE_GLB_VRM,
-                    glbFile.getAbsolutePath(), "", glbFile.getParentFile().getAbsolutePath());
+                    glbFile.getAbsolutePath(), "", root.getAbsolutePath());
         }
         if (pmxFile != null) {
             return new ModelEntry(id, fallbackName, ModelEntry.TYPE_PMX,
-                    pmxFile.getAbsolutePath(), "", pmxFile.getParentFile().getAbsolutePath());
+                    pmxFile.getAbsolutePath(), "", root.getAbsolutePath());
         }
         return null;
     }

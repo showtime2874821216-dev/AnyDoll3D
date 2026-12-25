@@ -433,7 +433,7 @@ static void draw_prim_toon(const UniGL *g, const UniModel *m, const UniPrim *pr)
     glUniform4f(g->tn_rim, mt->rim_color[0], mt->rim_color[1], mt->rim_color[2], mt->rim_strength);
     glUniform4f(g->tn_emis, mt->emission[0], mt->emission[1], mt->emission[2], mt->rim_power > 0.5f ? mt->rim_power : 3.0f);
     glUniform4f(g->tn_shd, mt->shading_shift, mt->shading_toony, mt->alpha_cutoff, (float)mt->alpha_mode);
-    glUniform4f(g->tn_flg, (float)mt->is_face, (float)mt->is_hair, (float)mt->is_eye, (float)has_tex);
+    glUniform4f(g->tn_flg, mt->is_face ? 2.0f : (mt->is_skin ? 1.0f : 0.0f), (float)mt->is_hair, (float)mt->is_eye, (float)has_tex);
     glDrawElements(GL_TRIANGLES, (GLsizei)pr->index_count, GL_UNSIGNED_INT,
                    (const void *)((uintptr_t)pr->index_start * sizeof(uint32_t)));
 }
@@ -514,16 +514,16 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glFrontFace(GL_CCW);
 
     if (g->bg_theme != 3) {
-        /* Linear-space backdrop colors (sRGB encoded in final CAS resolve pass!) */
+        /* Exact Robin studio backdrop colors (linear space, sRGB encoded in CAS resolve pass) */
         static const float TOP[3][4] = {
-            {0.008f, 0.015f, 0.042f, 1.0f}, /* 0: Cyber Dark */
-            {0.850f, 0.875f, 0.925f, 1.0f}, /* 1: Studio Light */
-            {0.025f, 0.010f, 0.045f, 1.0f}  /* 2: Sakura Night */
+            {0.036f, 0.053f, 0.106f, 1.0f}, /* 0: Robin Studio Slate */
+            {0.890f, 0.905f, 0.940f, 1.0f}, /* 1: Studio Light */
+            {0.088f, 0.044f, 0.128f, 1.0f}  /* 2: Sakura Night */
         };
         static const float BOT[3][4] = {
-            {0.003f, 0.006f, 0.016f, 1.0f},
-            {0.660f, 0.710f, 0.800f, 1.0f},
-            {0.009f, 0.005f, 0.018f, 1.0f}
+            {0.026f, 0.039f, 0.080f, 1.0f},
+            {0.760f, 0.790f, 0.855f, 1.0f},
+            {0.055f, 0.028f, 0.085f, 1.0f}
         };
         int ti = (g->bg_theme >= 0 && g->bg_theme < 3) ? g->bg_theme : 0;
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
@@ -584,7 +584,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
             glUniform1i(g->ol_tex, 0);
             glUniform1f(g->ol_w, mt->outline_width);
             glUniform4f(g->ol_col, mt->outline_color[0], mt->outline_color[1], mt->outline_color[2], 1.0f);
-            glUniform4f(g->ol_flg, (float)mt->is_face, (float)mt->is_hair, (float)mt->is_eye, (float)has_tex);
+            glUniform4f(g->ol_flg, mt->is_face ? 2.0f : (mt->is_skin ? 1.0f : 0.0f), (float)mt->is_hair, (float)mt->is_eye, (float)has_tex);
             glUniform4f(g->ol_shd, mt->shading_shift, mt->shading_toony, mt->alpha_cutoff, (float)mt->alpha_mode);
             glDrawElements(GL_TRIANGLES, (GLsizei)pr->index_count, GL_UNSIGNED_INT,
                            (const void *)((uintptr_t)pr->index_start * sizeof(uint32_t)));

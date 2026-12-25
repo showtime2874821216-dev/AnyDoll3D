@@ -70,6 +70,10 @@ public final class NativeDollEngine {
         return handle != 0L ? nativeLoadVmd(handle, vmdPath) : "engine destroyed";
     }
 
+    public synchronized boolean loadMotionLib(String umoPath) {
+        return handle != 0L && umoPath != null && !umoPath.isEmpty() && nativeLoadMotionLib(handle, umoPath);
+    }
+
     public synchronized void stopVmd() {
         if (handle != 0L) nativeStopVmd(handle);
     }
@@ -264,10 +268,19 @@ public final class NativeDollEngine {
 
         Map<String, File> fileIndex = new HashMap<>();
         if (modelDir != null && modelDir.isDirectory()) {
-            indexFilesRecursive(modelDir, modelDir, fileIndex);
+            File scanRoot = modelDir;
+            File p1 = modelDir.getParentFile();
+            if (p1 != null && p1.getParentFile() != null && "models".equals(p1.getParentFile().getName())) {
+                scanRoot = p1;
+            }
+            indexFilesRecursive(scanRoot, scanRoot, fileIndex);
+            if (scanRoot != modelDir) {
+                indexFilesRecursive(modelDir, modelDir, fileIndex);
+            }
         }
 
         int uploaded = 0;
+        int missing = 0;
         for (int i = 0; i < count; i++) {
             boolean isSrgb = nativeTextureIsSrgb(handle, i);
             byte[] embedded = nativeTextureEmbedded(handle, i);
@@ -281,6 +294,14 @@ public final class NativeDollEngine {
                     File f = resolveTextureFile(modelDir, name, fileIndex);
                     if (f != null && f.isFile()) {
                         bmp = decodeFileSafe(f);
+                        if (bmp == null) {
+                            Log.w(TAG, "Texture decode failed for #" + i + " (" + name + ") -> " + f.getAbsolutePath());
+                        }
+                    } else {
+                        missing++;
+                        if (missing <= 12) {
+                            Log.w(TAG, "Texture not found #" + i + ": " + name + " (dir=" + modelDir + ")");
+                        }
                     }
                 }
             }
@@ -291,7 +312,7 @@ public final class NativeDollEngine {
                 uploaded++;
             }
         }
-        Log.i(TAG, "Uploaded " + uploaded + "/" + count + " textures (flipY=" + flipY + ")");
+        Log.i(TAG, "Uploaded " + uploaded + "/" + count + " textures (missing=" + missing + ", flipY=" + flipY + ")");
         return uploaded;
     }
 
@@ -331,7 +352,12 @@ public final class NativeDollEngine {
         opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight);
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inPremultiplied = false;
-        return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        if (bmp == null) {
+            opts.inPremultiplied = true;
+            bmp = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        }
+        return bmp;
     }
 
     private static Bitmap decodeFileSafe(File file) {
@@ -345,13 +371,47 @@ public final class NativeDollEngine {
         opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight);
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inPremultiplied = false;
-        return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        if (bmp == null) {
+            opts.inPremultiplied = true;
+            bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        }
+        return bmp != null ? bmp : decodeTga(file);
     }
 
     private static int computeSampleSize(int w, int h) {
         int s = 1;
         while ((w / s) > MAX_TEX_DIM || (h / s) > MAX_TEX_DIM) s *= 2;
         return s;
+    }
+
+    private static String normTexKey(String s) {
+        if (s == null) return "";
+        String t = java.text.Normalizer.normalize(s.trim(), java.text.Normalizer.Form.NFC);
+        t = t.replace('\\', '/').replace('／', '/');
+        while (t.contains("//")) t = t.replace("//", "/");
+        return t.toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isBetterTexCandidate(File cand, File existing) {
+        if (existing == null) return true;
+        String cp = cand.getAbsolutePath().toLowerCase(Locale.ROOT);
+        String ep = existing.getAbsolutePath().toLowerCase(Locale.ROOT);
+        boolean cTex = cp.contains("/tex/") || cp.contains("/texture");
+        boolean eTex = ep.contains("/tex/") || ep.contains("/texture");
+        if (cTex && !eTex) return true;
+        boolean cAux = cp.contains("/sph/") || cp.contains("/toon/");
+        boolean eAux = ep.contains("/sph/") || ep.contains("/toon/");
+        if (!cAux && eAux) return true;
+        return false;
+    }
+
+    private static void putTexKey(Map<String, File> map, String key, File f, boolean overwrite) {
+        if (key == null || key.isEmpty()) return;
+        File prev = map.get(key);
+        if (overwrite || prev == null || isBetterTexCandidate(f, prev)) {
+            map.put(key, f);
+        }
     }
 
     private static void indexFilesRecursive(File root, File cur, Map<String, File> map) {
@@ -367,14 +427,28 @@ public final class NativeDollEngine {
                     rel = rel.substring(rootPath.length());
                     if (rel.startsWith("/")) rel = rel.substring(1);
                 }
-                String normRel = rel.replace('\\', '/').toLowerCase(Locale.ROOT);
-                map.put(normRel, f);
-                String base = f.getName().toLowerCase(Locale.ROOT);
-                if (!map.containsKey(base)) map.put(base, f);
+                String normRel = normTexKey(rel);
+                putTexKey(map, normRel, f, true);
+                /* Index every trailing sub-path (e.g. "wrapper/tex/body.png" -> also "tex/body.png" and "body.png") */
+                int sl = normRel.indexOf('/');
+                while (sl >= 0 && sl + 1 < normRel.length()) {
+                    String sub = normRel.substring(sl + 1);
+                    putTexKey(map, sub, f, false);
+                    int dotSub = sub.lastIndexOf('.');
+                    if (dotSub > 0) {
+                        putTexKey(map, "noext:" + sub.substring(0, dotSub), f, false);
+                    }
+                    sl = normRel.indexOf('/', sl + 1);
+                }
+                int dotRel = normRel.lastIndexOf('.');
+                if (dotRel > 0) {
+                    putTexKey(map, "noext:" + normRel.substring(0, dotRel), f, false);
+                }
+                String base = normTexKey(f.getName());
+                putTexKey(map, base, f, false);
                 int dot = base.lastIndexOf('.');
                 if (dot > 0) {
-                    String stem = base.substring(0, dot);
-                    if (!map.containsKey("stem:" + stem)) map.put("stem:" + stem, f);
+                    putTexKey(map, "stem:" + base.substring(0, dot), f, false);
                 }
             }
         }
@@ -382,16 +456,41 @@ public final class NativeDollEngine {
 
     private static File resolveTextureFile(File dir, String rawName, Map<String, File> idx) {
         if (dir == null || rawName == null) return null;
-        String norm = rawName.replace('\\', '/');
-        while (norm.startsWith("./")) norm = norm.substring(2);
-        while (norm.startsWith("/")) norm = norm.substring(1);
+        String norm = rawName.trim().replace('\\', '/').replace('／', '/');
+        /* Strip Windows drive letter (e.g. C:/...) if present */
+        if (norm.length() >= 2 && norm.charAt(1) == ':') norm = norm.substring(2);
+        while (norm.startsWith("./") || norm.startsWith("../") || norm.startsWith("/")) {
+            if (norm.startsWith("../")) norm = norm.substring(3);
+            else if (norm.startsWith("./")) norm = norm.substring(2);
+            else norm = norm.substring(1);
+        }
 
         File direct = new File(dir, norm);
         if (direct.isFile()) return direct;
 
-        String lower = norm.toLowerCase(Locale.ROOT);
+        String lower = normTexKey(norm);
         File f = idx.get(lower);
         if (f != null) return f;
+
+        /* Try matching trailing sub-paths of rawName (handles absolute/nested PMX paths) */
+        int sl = lower.indexOf('/');
+        while (sl >= 0 && sl + 1 < lower.length()) {
+            String sub = lower.substring(sl + 1);
+            f = idx.get(sub);
+            if (f != null) return f;
+            int dotSub = sub.lastIndexOf('.');
+            if (dotSub > 0) {
+                f = idx.get("noext:" + sub.substring(0, dotSub));
+                if (f != null) return f;
+            }
+            sl = lower.indexOf('/', sl + 1);
+        }
+
+        int dotLower = lower.lastIndexOf('.');
+        if (dotLower > 0) {
+            f = idx.get("noext:" + lower.substring(0, dotLower));
+            if (f != null) return f;
+        }
 
         if (lower.endsWith(".rtex")) {
             String baseNoExt = lower.substring(0, lower.length() - 5);
@@ -424,12 +523,14 @@ public final class NativeDollEngine {
             if (read < 18) return null;
             int idLen = data[0] & 0xFF;
             int imgType = data[2] & 0xFF;
-            if (imgType != 2 && imgType != 10) return null;
+            if (imgType != 2 && imgType != 3 && imgType != 10 && imgType != 11) return null;
             int w = (data[12] & 0xFF) | ((data[13] & 0xFF) << 8);
             int h = (data[14] & 0xFF) | ((data[15] & 0xFF) << 8);
             int bpp = data[16] & 0xFF;
             int desc = data[17] & 0xFF;
-            if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || (bpp != 24 && bpp != 32)) return null;
+            boolean gray = (imgType == 3 || imgType == 11);
+            if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return null;
+            if (gray ? (bpp != 8) : (bpp != 24 && bpp != 32)) return null;
             int bytesPerPx = bpp / 8;
             boolean topDown = (desc & 0x20) != 0;
 
@@ -437,13 +538,20 @@ public final class NativeDollEngine {
             int pos = 18 + idLen;
             int pxIdx = 0;
             int total = w * h;
-            if (imgType == 2) {
+            if (imgType == 2 || imgType == 3) {
                 while (pxIdx < total && pos + bytesPerPx <= read) {
-                    int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
-                    int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                    int argb;
+                    if (gray) {
+                        int v = data[pos] & 0xFF;
+                        argb = (255 << 24) | (v << 16) | (v << 8) | v;
+                    } else {
+                        int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
+                        int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                        argb = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
                     pos += bytesPerPx;
                     int row = pxIdx / w, col = pxIdx % w;
-                    pixels[(topDown ? row : (h - 1 - row)) * w + col] = (a << 24) | (r << 16) | (g << 8) | b;
+                    pixels[(topDown ? row : (h - 1 - row)) * w + col] = argb;
                     pxIdx++;
                 }
             } else {
@@ -452,21 +560,34 @@ public final class NativeDollEngine {
                     int cnt = (hdr & 0x7F) + 1;
                     if ((hdr & 0x80) != 0) {
                         if (pos + bytesPerPx > read) break;
-                        int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
-                        int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                        int argb;
+                        if (gray) {
+                            int v = data[pos] & 0xFF;
+                            argb = (255 << 24) | (v << 16) | (v << 8) | v;
+                        } else {
+                            int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
+                            int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                            argb = (a << 24) | (r << 16) | (g << 8) | b;
+                        }
                         pos += bytesPerPx;
-                        int argb = (a << 24) | (r << 16) | (g << 8) | b;
                         for (int k = 0; k < cnt && pxIdx < total; k++, pxIdx++) {
                             int row = pxIdx / w, col = pxIdx % w;
                             pixels[(topDown ? row : (h - 1 - row)) * w + col] = argb;
                         }
                     } else {
                         for (int k = 0; k < cnt && pxIdx < total && pos + bytesPerPx <= read; k++, pxIdx++) {
-                            int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
-                            int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                            int argb;
+                            if (gray) {
+                                int v = data[pos] & 0xFF;
+                                argb = (255 << 24) | (v << 16) | (v << 8) | v;
+                            } else {
+                                int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
+                                int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
+                                argb = (a << 24) | (r << 16) | (g << 8) | b;
+                            }
                             pos += bytesPerPx;
                             int row = pxIdx / w, col = pxIdx % w;
-                            pixels[(topDown ? row : (h - 1 - row)) * w + col] = (a << 24) | (r << 16) | (g << 8) | b;
+                            pixels[(topDown ? row : (h - 1 - row)) * w + col] = argb;
                         }
                     }
                 }
@@ -485,6 +606,7 @@ public final class NativeDollEngine {
     private static native String nativeLoadPmx(long h, String path);
     private static native String nativeLoadRobinPack(long h, String packPath, String lookSidePath);
     private static native String nativeLoadVmd(long h, String vmdPath);
+    private static native boolean nativeLoadMotionLib(long h, String umoPath);
     private static native void nativeStopVmd(long h);
     private static native boolean nativeHasVmd(long h);
     private static native String nativeGlInit(long h, int w, int hgt, int tier);

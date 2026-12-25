@@ -17,6 +17,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include "uni_motion_lib.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,12 +25,6 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
-
-static const char *const UNI_PRESET_NAMES[12] = {
-    "优雅灵动待机", "舞台轻舞律动", "开心微笑致意", "害羞低头轻晃",
-    "托腮思考卖萌", "优雅转身亮相", "元气轻跃欢呼", "俏皮叉腰站姿",
-    "安静聆听歪头", "仰望星空舒展", "乖巧坐姿展示", "柔美挥手致意"
-};
 
 static const char *const UNI_FACE_NAMES[7] = {
     "自然", "开心", "温柔", "生气", "委屈", "惊讶", "嘟嘴/张口"
@@ -88,13 +83,15 @@ struct AnyDollEngine {
     RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
     int      n_robin_actions;
 
-    /* Mode B: Universal model + optional VMD dance */
+    /* Mode B: Universal model + optional VMD dance + baked Robin motion library */
     UniModel     uni_model;
     UniAnimState uni_anim;
     UniCamera    uni_cam;
     UniGL       *uni_gl;
     VmdMotion    vmd;
     int          has_vmd;
+    UniMotionLib motion_lib;
+    int          has_motion_lib;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -216,6 +213,10 @@ AnyDollEngine *anydoll_create(void) {
 void anydoll_destroy(AnyDollEngine *e) {
     if (!e) return;
     unload_current(e);
+    if (e->has_motion_lib) {
+        uni_motion_lib_free(&e->motion_lib);
+        e->has_motion_lib = 0;
+    }
     free(e);
 }
 
@@ -237,6 +238,7 @@ static int finalize_universal(AnyDollEngine *e, char *err, size_t errlen) {
         set_err(err, errlen, "OOM universal anim state");
         return -1;
     }
+    e->uni_anim.motion_lib = e->has_motion_lib ? &e->motion_lib : NULL;
     e->uni_anim.physics_enabled = e->physics_on;
     e->uni_anim.auto_blink = e->auto_blink;
     e->uni_anim.look_enabled = e->look_on;
@@ -352,6 +354,20 @@ void anydoll_stop_vmd(AnyDollEngine *e) {
 
 int anydoll_has_vmd(const AnyDollEngine *e) {
     return (e && e->has_vmd && e->uni_anim.vmd_playing) ? 1 : 0;
+}
+
+int anydoll_load_motion_lib(AnyDollEngine *e, const char *umo_path) {
+    if (!e || !umo_path || !umo_path[0]) return -1;
+    UniMotionLib next;
+    memset(&next, 0, sizeof next);
+    if (uni_motion_lib_load_file(&next, umo_path) != 0) return -1;
+    if (e->has_motion_lib) uni_motion_lib_free(&e->motion_lib);
+    e->motion_lib = next;
+    e->has_motion_lib = 1;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        e->uni_anim.motion_lib = &e->motion_lib;
+    }
+    return 0;
 }
 
 int anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char *err, size_t errlen) {
@@ -1115,8 +1131,9 @@ void anydoll_trigger_gesture(AnyDollEngine *e, int g) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->n_robin_actions > 0) {
         anydoll_set_action_preset(e, ((g % e->n_robin_actions) + e->n_robin_actions) % e->n_robin_actions, 0);
-    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        uni_anim_set_action_preset(&e->uni_anim, (g % 11) + 1, 0);
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->has_motion_lib) {
+        int nc = uni_motion_lib_count(&e->motion_lib);
+        if (nc > 0) uni_anim_set_action_preset(&e->uni_anim, ((g % nc) + nc) % nc, 0);
     }
 }
 
@@ -1155,7 +1172,7 @@ void anydoll_set_action_preset(AnyDollEngine *e, int preset_idx, int hold_loop) 
 int anydoll_clip_count(const AnyDollEngine *e) {
     if (!e) return 0;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) return e->n_robin_actions;
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL) return 12;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->has_motion_lib) return uni_motion_lib_count(&e->motion_lib);
     return 0;
 }
 
@@ -1163,8 +1180,8 @@ const char *anydoll_clip_name(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return "";
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && idx < e->n_robin_actions)
         return e->robin_actions[idx].label;
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL && idx < 12)
-        return UNI_PRESET_NAMES[idx];
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->has_motion_lib)
+        return uni_motion_lib_label(&e->motion_lib, idx);
     return "";
 }
 

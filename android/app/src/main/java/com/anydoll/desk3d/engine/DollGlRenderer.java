@@ -46,6 +46,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
 
     public DollGlRenderer(Context ctx) {
         this.appContext = ctx.getApplicationContext();
+        String umo = ModelLibraryManager.ensureRobinMotionLib(appContext);
+        if (umo != null && !umo.isEmpty()) this.engine.loadMotionLib(umo);
         this.activeEntry = ModelLibraryManager.getActiveModel(appContext);
         this.pendingEntry = this.activeEntry;
         this.activeOptions = ModelLibraryManager.loadOptions(appContext);

@@ -256,6 +256,8 @@ public final class DollWallpaperService extends WallpaperService {
         public void run() {
             if (!initEgl()) return;
             engine = new NativeDollEngine();
+            String umo = ModelLibraryManager.ensureRobinMotionLib(getApplicationContext());
+            if (umo != null && !umo.isEmpty()) engine.loadMotionLib(umo);
             long lastNs = System.nanoTime();
 
             try {

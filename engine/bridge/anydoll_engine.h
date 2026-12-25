@@ -34,6 +34,7 @@ int  anydoll_load_robin_pack(AnyDollEngine *e, const char *pack_path, const char
 int  anydoll_load_vmd(AnyDollEngine *e, const char *vmd_path, char *err, size_t errlen);
 void anydoll_stop_vmd(AnyDollEngine *e);
 int  anydoll_has_vmd(const AnyDollEngine *e);
+int  anydoll_load_motion_lib(AnyDollEngine *e, const char *umo_path);
 
 /* GL Lifecycle */
 int  anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char *err, size_t errlen);

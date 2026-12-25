@@ -97,6 +97,16 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadVmd(JNIEnv *env, jclas
     return NULL;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadMotionLib(JNIEnv *env, jclass cls, jlong h, jstring jpath) {
+    (void)cls;
+    if (!jpath) return JNI_FALSE;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    int rc = anydoll_load_motion_lib(eng(h), path);
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStopVmd(JNIEnv *env, jclass cls, jlong h) {
     (void)env; (void)cls;

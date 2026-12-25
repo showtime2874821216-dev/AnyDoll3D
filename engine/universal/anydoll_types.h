@@ -131,6 +131,7 @@ typedef struct UniMaterial {
     uint8_t is_face;
     uint8_t is_hair;
     uint8_t is_eye;
+    uint8_t is_skin;
     uint8_t is_mtoon;
 } UniMaterial;
 
@@ -237,6 +238,7 @@ typedef enum UniTouchZone {
 } UniTouchZone;
 
 typedef struct VmdMotion VmdMotion;
+typedef struct UniMotionLib UniMotionLib;
 
 typedef struct UniAnimState {
     double time;
@@ -250,10 +252,16 @@ typedef struct UniAnimState {
     UniMood mood;
     double mood_timer;
     double mood_duration;
-    int gesture_kind;          /* 0..11 action/pose presets */
-    int action_loop;           /* 1 = hold/loop current pose/action continuously */
+    int gesture_kind;          /* active Robin motion clip index (0 = Gal_Idle) */
+    int action_loop;           /* 1 = force-loop current clip continuously */
     double gesture_timer;
     double gesture_duration;
+
+    /* Baked Robin authored motion library playback & smooth crossfade */
+    const UniMotionLib *motion_lib;
+    int    prev_clip;
+    double prev_clip_time;
+    float  clip_blend;         /* 0..1 crossfade from prev_clip to gesture_kind */
 
     /* 3D interactive touch spring recoil & hair/skirt swipe impulse */
     UniTouchZone last_zone;
