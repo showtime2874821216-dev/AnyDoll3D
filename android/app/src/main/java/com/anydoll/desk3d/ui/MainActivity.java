@@ -75,7 +75,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private TextView statusPill, feedbackPill, poseHintLabel;
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
-    private LinearLayout topBar, poseMicroBar, studioSheet, sheetBody, bottomBar;
+    private LinearLayout topBar, modeRow, poseMicroBar, studioSheet, sheetBody, bottomBar;
     private TextView sheetTitle;
 
     private int interactMode = MODE_CAMERA;
@@ -142,68 +142,41 @@ public final class MainActivity extends Activity implements SensorEventListener 
         root.addView(gizmoOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        /* 3. Top Clean Studio Header (safely below telemetry HUD at dp(86)) */
-        LinearLayout topWrap = new LinearLayout(this);
-        topWrap.setOrientation(LinearLayout.VERTICAL);
-        topWrap.setPadding(dp(12), dp(86), dp(12), dp(4));
-
+        /* 3. Slim Unobstructed Top Status Row (zero overlap with character halo or top telemetry HUD) */
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(12), dp(76), dp(12), dp(4));
 
         statusPill = new TextView(this);
-        statusPill.setText("AnyDoll3D v3.0 · 2K锐清引擎");
+        statusPill.setText("AnyDoll3D v3.1 · 2K锐清引擎");
         statusPill.setTextColor(0xFFEAF2FF);
         statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusPill.setSingleLine(true);
         statusPill.setPadding(dp(11), dp(6), dp(11), dp(6));
-        statusPill.setBackground(pillBg(0xAA0D1526, 0x3366C2FF, dp(15)));
+        statusPill.setBackground(pillBg(0x990D1526, 0x3366C2FF, dp(15)));
         topBar.addView(statusPill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        hideHudBtn = makeChip("隐藏", 0xAA0D1526, 0xFF9AD6FF);
+        hideHudBtn = makeChip("隐藏", 0x990D1526, 0xFF9AD6FF);
         hideHudBtn.setOnClickListener(v -> toggleHudVisibility());
         addLeftMargin(topBar, hideHudBtn, dp(6));
-        topWrap.addView(topBar);
-
-        /* Mode Segmented Switcher Row */
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        modeRow.setGravity(Gravity.CENTER);
-        modeRow.setPadding(dp(4), dp(4), dp(4), dp(4));
-        modeRow.setBackground(pillBg(0xBB0B1222, 0x4466C2FF, dp(18)));
-        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        mrLp.gravity = Gravity.CENTER_HORIZONTAL;
-        mrLp.topMargin = dp(8);
-
-        modeCamBtn = makeSegBtn("🎥 自由视角", true);
-        modePoseBtn = makeSegBtn("✋ 直接摆拍", false);
-        modeInteractBtn = makeSegBtn("✨ 物理互动", false);
-        modeCamBtn.setOnClickListener(v -> setInteractMode(MODE_CAMERA));
-        modePoseBtn.setOnClickListener(v -> setInteractMode(MODE_POSE));
-        modeInteractBtn.setOnClickListener(v -> setInteractMode(MODE_INTERACT));
-        modeRow.addView(modeCamBtn);
-        modeRow.addView(modePoseBtn);
-        modeRow.addView(modeInteractBtn);
-        topWrap.addView(modeRow, mrLp);
-
-        root.addView(topWrap, new FrameLayout.LayoutParams(
+        root.addView(topBar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        /* 4. Floating Feedback Pill */
+        /* 4. Floating Feedback Pill positioned near bottom (NEVER covers character's face/eyes!) */
         feedbackPill = new TextView(this);
         feedbackPill.setTextColor(0xFFFFFFFF);
         feedbackPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         feedbackPill.setPadding(dp(14), dp(7), dp(14), dp(7));
-        feedbackPill.setBackground(pillBg(0xD92B1B54, 0x88C084FC, dp(18)));
+        feedbackPill.setBackground(pillBg(0xD9231747, 0x88C084FC, dp(18)));
         feedbackPill.setVisibility(View.GONE);
         FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        fbLp.topMargin = dp(172);
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        fbLp.bottomMargin = dp(132);
         root.addView(feedbackPill, fbLp);
 
-        /* 5. Bottom Stack: Pose Micro-Bar + Slide-Up Glassmorphic Sheet + Minimal 5-Tab Bar */
+        /* 5. Bottom Ergonomic Stack: Pose Micro-Bar + Slide-Up Sheet + Mode Switcher + 5-Tab Bar */
         LinearLayout bottomStack = new LinearLayout(this);
         bottomStack.setOrientation(LinearLayout.VERTICAL);
         bottomStack.setPadding(dp(10), 0, dp(10), dp(14));
@@ -216,13 +189,35 @@ public final class MainActivity extends Activity implements SensorEventListener 
         pmLp.bottomMargin = dp(8);
         bottomStack.addView(poseMicroBar, pmLp);
 
-        /* Unified Slide-Up Glassmorphic Studio Sheet (replaces all ugly system AlertDialogs!) */
+        /* Unified Slide-Up Glassmorphic Studio Sheet */
         studioSheet = buildStudioSheet();
         studioSheet.setVisibility(View.GONE);
         LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         ssLp.bottomMargin = dp(8);
         bottomStack.addView(studioSheet, ssLp);
+
+        /* Compact Mode Segmented Switcher right above bottom dock (one-thumb reach, never blocks character) */
+        modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER);
+        modeRow.setPadding(dp(4), dp(3), dp(4), dp(3));
+        modeRow.setBackground(pillBg(0xCC0B1222, 0x4466C2FF, dp(17)));
+        LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        mrLp.bottomMargin = dp(7);
+
+        modeCamBtn = makeSegBtn("🎥 自由视角", true);
+        modePoseBtn = makeSegBtn("✋ 直接摆拍", false);
+        modeInteractBtn = makeSegBtn("✨ 物理互动", false);
+        modeCamBtn.setOnClickListener(v -> setInteractMode(MODE_CAMERA));
+        modePoseBtn.setOnClickListener(v -> setInteractMode(MODE_POSE));
+        modeInteractBtn.setOnClickListener(v -> setInteractMode(MODE_INTERACT));
+        modeRow.addView(modeCamBtn);
+        modeRow.addView(modePoseBtn);
+        modeRow.addView(modeInteractBtn);
+        bottomStack.addView(modeRow, mrLp);
 
         /* Minimal 5-Tab Navigation Bar */
         bottomBar = new LinearLayout(this);
@@ -350,6 +345,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         hudVisible = !hudVisible;
         int vis = hudVisible ? View.VISIBLE : View.GONE;
         statusPill.setVisibility(hudVisible ? View.VISIBLE : View.INVISIBLE);
+        if (modeRow != null) modeRow.setVisibility(vis);
         bottomBar.setVisibility(vis);
         if (!hudVisible) {
             studioSheet.setVisibility(View.GONE);

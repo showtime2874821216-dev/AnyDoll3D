@@ -32,6 +32,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.anydoll.desk3d.R;
 import com.anydoll.desk3d.model.ModelLibraryManager;
 
 import org.json.JSONArray;
@@ -79,10 +80,13 @@ public final class ModelHubActivity extends Activity {
 
     private static final class DirectItem {
         final String title, sub, badge, downloadUrl, thumbUrl, fileName;
+        final int localThumbRes;
         final boolean isRobinPack;
-        DirectItem(String title, String sub, String badge, String downloadUrl, String thumbUrl, String fileName, boolean isRobin) {
+        DirectItem(String title, String sub, String badge, String downloadUrl, String thumbUrl,
+                   int localThumbRes, String fileName, boolean isRobin) {
             this.title = title; this.sub = sub; this.badge = badge;
             this.downloadUrl = downloadUrl; this.thumbUrl = thumbUrl;
+            this.localThumbRes = localThumbRes;
             this.fileName = fileName; this.isRobinPack = isRobin;
         }
     }
@@ -376,7 +380,7 @@ public final class ModelHubActivity extends Activity {
 
     private void populateCuratedCards() {
         cardsContainer.removeAllViews();
-        addSectionHeader("精选高精度开源角色（免登录 · 带预览 · 一键直装）");
+        addSectionHeader("精选高精度开源角色（免登录 · 实机预览 · 一键直装）");
 
         List<DirectItem> curated = new ArrayList<>();
         curated.add(new DirectItem(
@@ -384,43 +388,34 @@ public final class ModelHubActivity extends Activity {
                 "29,444 顶点 · 16套原生动作 · 14微表情 · 6材质图层 (~72MB)",
                 "ZZZ PACK",
                 "https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/",
-                "https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/textures/Avatar_Female_Size02_Robin_Face_01_Color.webp",
-                "robin.pack", true));
+                "", R.drawable.thumb_robin, "robin.pack", true));
         curated.add(new DirectItem(
-                "爱丽丝 AliciaSolid (官方 VRM 0.x 二次元少女)",
+                "爱丽丝 AliciaSolid (官方 VRM 0.x 少女)",
                 "52,849 顶点 · 48条物理链 · 支持直接摆拍与 VMD 舞蹈 (7.6MB)",
                 "VRM 0.x",
                 "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm",
-                "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid.png",
-                "AliciaSolid.vrm", false));
+                "", R.drawable.thumb_alicia, "AliciaSolid.vrm", false));
         curated.add(new DirectItem(
                 "VRoid 官方少女示例 (VRM 1.0 高精度)",
                 "24,951 顶点 · 79条头发/裙摆弹簧链 · 原生 MToon 渲染 (11MB)",
                 "VRM 1.0",
                 "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
-                "https://avatars.githubusercontent.com/u/1700018?s=200",
-                "VRoid_Sample_v1.vrm", false));
+                "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/VRM1_Constraint_Twist_Sample/screenshot/screenshot.jpg",
+                0, "VRoid_Sample_v1.vrm", false));
         curated.add(new DirectItem(
-                "Seed-san (VRM 1.0 开源标准角色)",
+                "Seed-san (VRM 1.0 官方标准角色)",
                 "VRM Consortium 官方开源二次元角色 · 完整骨骼与表情 (10MB)",
                 "VRM 1.0",
                 "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/vrm/Seed-san.vrm",
-                "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/images/Seed-san_thumb.png",
-                "Seed-san.vrm", false));
-        curated.add(new DirectItem(
-                "Three-VRM AvatarSample B (VRoid 现代少女)",
-                "pixiv three-vrm 官方测试集高精度二次元 VRM (14MB)",
-                "VRM 0.x",
-                "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
-                "https://avatars.githubusercontent.com/u/1700018?s=200",
-                "AvatarSample.vrm", false));
+                "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/screenshot/screenshot.png",
+                0, "Seed-san.vrm", false));
 
         for (DirectItem it : curated) addVisualCard(it);
     }
 
     /**
      * Live Direct-File Crawler: searches public GitHub repositories, inspects their git trees to locate
-     * REAL direct raw .vrm / .glb / .pmx / .vmd download URLs + preview images (zero login barriers!).
+     * REAL direct raw .vrm / .glb / .pmx / .vmd download URLs + real repo preview images (never user avatars!).
      */
     private void runDirectFileCrawler() {
         final String query = searchInput.getText().toString().trim();
@@ -429,7 +424,7 @@ public final class ModelHubActivity extends Activity {
             return;
         }
         cardsContainer.removeAllViews();
-        addSectionHeader("正在全网公开仓库采集可直下的 3D 文件: \"" + query + "\" ...");
+        addSectionHeader("正在公开仓库采集可直下的 3D 文件: \"" + query + "\" ...");
 
         exec.execute(() -> {
             List<DirectItem> found = new ArrayList<>();
@@ -446,22 +441,20 @@ public final class ModelHubActivity extends Activity {
                         JSONObject r = repos.getJSONObject(i);
                         String fullName = r.optString("full_name", "");
                         String branch = r.optString("default_branch", "main");
-                        JSONObject owner = r.optJSONObject("owner");
-                        String avatar = owner != null ? owner.optString("avatar_url", "") : "";
                         if (fullName.isEmpty()) continue;
 
-                        /* Inspect repo tree for actual direct .vrm / .glb / .pmx / .vmd files! */
                         try {
                             JSONObject treeObj = fetchJson("https://api.github.com/repos/" + fullName
                                     + "/git/trees/" + branch + "?recursive=1");
                             JSONArray tree = treeObj.optJSONArray("tree");
                             if (tree == null) continue;
-                            String repoThumb = avatar;
+                            /* Only accept actual preview/screenshot images from the repo — never GitHub user avatars */
+                            String repoThumb = "";
                             for (int t = 0; t < tree.length(); t++) {
                                 String p = tree.getJSONObject(t).optString("path", "");
                                 String pl = p.toLowerCase(Locale.ROOT);
-                                if (pl.endsWith(".png") || pl.endsWith(".jpg") || pl.endsWith(".webp")) {
-                                    if (pl.contains("preview") || pl.contains("thumb") || pl.contains("cover") || pl.contains("icon")) {
+                                if (pl.endsWith(".png") || pl.endsWith(".jpg") || pl.endsWith(".jpeg") || pl.endsWith(".webp")) {
+                                    if (pl.contains("preview") || pl.contains("thumb") || pl.contains("screenshot") || pl.contains("cover")) {
                                         repoThumb = rawGithubUrl(fullName, branch, p);
                                         break;
                                     }
@@ -489,7 +482,7 @@ public final class ModelHubActivity extends Activity {
                                 String rawUrl = rawGithubUrl(fullName, branch, p);
                                 String mb = String.format(Locale.US, "%.1f MB", sz / 1048576.0);
                                 found.add(new DirectItem(fname, fullName + " · " + mb + " · 免登录直链",
-                                        badge, rawUrl, repoThumb, fname, false));
+                                        badge, rawUrl, repoThumb, 0, fname, false));
                                 perRepo++;
                             }
                         } catch (Throwable ignored) {}
@@ -534,18 +527,39 @@ public final class ModelHubActivity extends Activity {
         card.setPadding(dp(10), dp(10), dp(10), dp(10));
         card.setBackground(pillBg(0xFF131D33, 0x3366C2FF, dp(16)));
 
-        /* Thumbnail preview */
-        final ImageView thumb = new ImageView(this);
-        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        thumb.setBackground(pillBg(0xFF1E2D4F, 0x447CB7FF, dp(12)));
+        /* Rounded Thumbnail Frame (shows real portrait, or clean format emblem if none) */
+        FrameLayout thumbBox = new FrameLayout(this);
+        thumbBox.setBackground(pillBg(0xFF1B2B4B, 0x447CB7FF, dp(12)));
+        thumbBox.setClipToOutline(true);
         LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(dp(64), dp(64));
         imgLp.rightMargin = dp(10);
-        card.addView(thumb, imgLp);
 
-        if (it.thumbUrl != null && !it.thumbUrl.isEmpty()) {
+        TextView fallbackLbl = new TextView(this);
+        fallbackLbl.setText(it.badge);
+        fallbackLbl.setTextColor(0xFF9AC3FF);
+        fallbackLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        fallbackLbl.setGravity(Gravity.CENTER);
+        thumbBox.addView(fallbackLbl, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        final ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumbBox.addView(thumb, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        card.addView(thumbBox, imgLp);
+
+        if (it.localThumbRes != 0) {
+            thumb.setImageResource(it.localThumbRes);
+            fallbackLbl.setVisibility(View.GONE);
+        } else if (it.thumbUrl != null && !it.thumbUrl.isEmpty()) {
             exec.execute(() -> {
                 Bitmap bmp = fetchThumb(it.thumbUrl);
-                if (bmp != null) runOnUiThread(() -> thumb.setImageBitmap(bmp));
+                if (bmp != null) {
+                    runOnUiThread(() -> {
+                        thumb.setImageBitmap(bmp);
+                        fallbackLbl.setVisibility(View.GONE);
+                    });
+                }
             });
         }
 

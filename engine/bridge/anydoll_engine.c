@@ -832,11 +832,12 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         float drag_w[3];
         for (int k = 0; k < 3; k++) drag_w[k] = M[k] * dx_px - M[4 + k] * dy_px;
         float dmag = sqrtf(drag_w[0]*drag_w[0] + drag_w[1]*drag_w[1] + drag_w[2]*drag_w[2]);
-        if (dmag < 0.2f) return 0;
+        if (dmag < 0.3f) return 0;
         for (int k = 0; k < 3; k++) drag_w[k] /= dmag;
-        float strength = um_clampf(dmag * 0.012f, 0.01f, 0.24f);
-        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.5f;
-        float rad = 0.16f * zoom_boost;
+        float strength = um_clampf(dmag * 0.0055f, 0.004f, 0.085f);
+        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.45f;
+        float rad = 0.26f * zoom_boost;
+        float inv2s2 = 1.0f / (2.0f * (rad * 0.48f) * (rad * 0.48f));
         int hit = 0;
 
         for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
@@ -844,8 +845,7 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
             int is_cloth = ci_has(bn, "Hair") || ci_has(bn, "Skirt") || ci_has(bn, "Ribbon")
                         || ci_has(bn, "Wing") || ci_has(bn, "Sleeve") || ci_has(bn, "Dress")
                         || ci_has(bn, "Cloth") || ci_has(bn, "Tail") || ci_has(bn, "Bow") || ci_has(bn, "Belt");
-            int is_core = (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0
-                        || strcmp(bn, "Bip001 L UpperArm") == 0 || strcmp(bn, "Bip001 R UpperArm") == 0);
+            int is_core = (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0);
             if (!is_cloth && !is_core) continue;
 
             float bw[16];
@@ -853,20 +853,20 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
             float sx, sy;
             if (!project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) continue;
             float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
-            float dist = sqrtf(ddx*ddx + ddy*ddy);
-            if (dist < rad) {
-                float w = (1.0f - dist / rad);
+            float d2 = ddx*ddx + ddy*ddy;
+            if (d2 < rad * rad) {
+                /* Smooth Gaussian falloff keeps adjacent skirt/hair panels moving coherently as one fabric */
+                float w = expf(-d2 * inv2s2);
                 float down[3] = { 0.0f, 0.0f, is_core ? 1.0f : -1.0f };
-                /* Torque = cross(bone_dir, drag_dir) bends hair/skirt/head right along finger drag! */
                 float axis[3] = {
                     down[1]*drag_w[2] - down[2]*drag_w[1],
                     down[2]*drag_w[0] - down[0]*drag_w[2],
                     down[0]*drag_w[1] - down[1]*drag_w[0]
                 };
-                float mult = is_cloth ? 1.35f : 0.42f;
+                float mult = is_cloth ? 1.0f : 0.22f;
                 live_app_add_spring_impulse(&e->robin_app, (int)b, axis,
-                                            strength * w * mult * 14.0f,
-                                            strength * w * mult * 0.55f);
+                                            strength * w * mult * 5.2f,
+                                            strength * w * mult * 0.14f);
                 hit = 1;
             }
         }

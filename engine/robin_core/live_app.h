@@ -62,9 +62,12 @@ typedef struct LiveApp {
     float hips_pos_ov[3];         /* world/local pelvis shift */
     int has_bone_ov;
 
-    /* v3.0 Real-Time Tactile Spring Recoil & Cloth/Hair Grab Dynamics */
+    /* v3.1 Physically-Based Chain-Aware Spring Recoil & Cloth/Hair Grab Dynamics */
     float *spring_ang;            /* n_bones * 3 local euler impulse offset (radians) */
     float *spring_vel;            /* n_bones * 3 angular velocity */
+    float *spring_lim;            /* n_bones: per-bone max angular deflection (radians) */
+    float *spring_k;              /* n_bones: per-bone spring stiffness */
+    float *spring_damp;           /* n_bones: per-bone critical damping */
     int has_spring_imp;
 
     /* v3.0 Direct Raw Clip Player (unlocks all 20+ full-body animations in robin.pack) */

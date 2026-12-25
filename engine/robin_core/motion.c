@@ -633,7 +633,7 @@ Motion *motion_create(const BodyPack *pk, const MotionConfig *cfg, char *err, si
     for (uint32_t i = 0; i < pk->n_clip_sets && m->nset < MSET_MAX; i++) {
         const BodyClipSet *cs = &pk->clip_sets[i];
         const char *n = body_str(pk, cs->name);
-        if (strncmp(n, "Robin_Ani_Gal_", 14) != 0 && strncmp(n, "Authored_", 9) != 0) continue;
+        if (strncmp(n, "Robin_Ani_Gal_", 14) != 0) continue;
         int full = cs->start >= 0 && cs->loop >= 0 && cs->end >= 0;
         if (!full && cs->once < 0) continue;
         m->sets[m->nset++] = (MSet){n, short_name(n), full ? cs->start : -1, full ? cs->loop : -1,

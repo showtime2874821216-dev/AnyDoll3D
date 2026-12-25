@@ -653,7 +653,7 @@ int draw_orbit_fit(const BodyPack *pk, const BodyFrame *fr, double aspect, DrawO
         o->center[0] = (float)c[0]; o->center[1] = (float)c[1]; o->center[2] = (float)c[2];
         o->face[0] = (float)c[0]; o->face[1] = (float)c[1]; o->face[2] = (float)(lo[2] + 0.85 * (hi[2] - lo[2]));
     }
-    o->dist_full = (float)(dist > 0.1 ? dist : 2.5); o->dist_face = (float)(ORBIT_FACE_HALF / (th * fmin(1.0, aspect)));
+    o->dist_full = (float)(dist > 0.1 ? dist * 1.12 : 2.8); o->dist_face = (float)(ORBIT_FACE_HALF / (th * fmin(1.0, aspect)));
     o->base_yaw = (float)base; o->sole_z = (float)lo[2];
     return 0;
 }
