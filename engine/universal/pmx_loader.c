@@ -540,6 +540,18 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
                 if ((pmode == 1 || pmode == 2) && ob >= 0 && ob < nb) {
                     int32_t bi = old_to_new[ob];
                     if (bi >= 0 && !m->bones[bi].is_spring) {
+                        const char *bn = m->bones[bi].name;
+                        /* Keep artist-sculpted chest/bust anatomy intact (do not let chest collider push bust outward);
+                         * still allow decorative chest ribbons/bows (胸結/胸帶/ribbon). */
+                        int is_bust = (strstr(bn, "胸") || strstr(bn, "乳") ||
+                                       strstr(bn, "Bust") || strstr(bn, "bust") ||
+                                       strstr(bn, "Breast") || strstr(bn, "breast") ||
+                                       strstr(bn, "Boob") || strstr(bn, "boob") ||
+                                       strstr(bn, "Oppa") || strstr(bn, "oppa")) &&
+                                      !(strstr(bn, "結") || strstr(bn, "结") || strstr(bn, "帶") || strstr(bn, "带") ||
+                                        strstr(bn, "リボン") || strstr(bn, "Ribbon") || strstr(bn, "ribbon") ||
+                                        strstr(bn, "Bow") || strstr(bn, "bow") || strstr(bn, "飾") || strstr(bn, "饰"));
+                        if (is_bust) continue;
                         if (m->n_springs >= scap) {
                             scap = scap ? scap * 2 : 32;
                             UniSpringNode *ns = realloc(m->springs, scap * sizeof(UniSpringNode));

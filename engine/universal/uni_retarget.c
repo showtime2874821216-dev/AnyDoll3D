@@ -213,11 +213,11 @@ static const ExprPattern EXPR_PATTERNS[] = {
     { UNI_E_BLINK,     {"blink", "まばたき", "眨眼", "eyeclose", "eyesclosed", "close", "fcl_eye_close", NULL} },
     { UNI_E_BLINK_L,   {"blink_l", "blinkleft", "ウィンク", "ウィンク左", "eyeblinkleft", "fcl_eye_close_l", NULL} },
     { UNI_E_BLINK_R,   {"blink_r", "blinkright", "ウィンク右", "ウィンク２", "eyeblinkright", "fcl_eye_close_r", NULL} },
-    { UNI_E_HAPPY,     {"happy", "joy", "笑い", "にこり", "笑顔", "smile", "fcl_all_joy", "fcl_eye_joy", NULL} },
+    { UNI_E_HAPPY,     {"happy", "joy", "喜び", "にこり", "笑顔", "smile", "笑い", "fcl_all_joy", "fcl_eye_joy", NULL} },
     { UNI_E_ANGRY,     {"angry", "怒り", "怒", "anger", "fcl_all_angry", NULL} },
     { UNI_E_SAD,       {"sad", "sorrow", "困る", "悲しみ", "sadness", "fcl_all_sorrow", NULL} },
     { UNI_E_RELAXED,   {"relaxed", "fun", "なごみ", "微笑み", "fcl_all_fun", NULL} },
-    { UNI_E_SURPRISED, {"surprised", "surprise", "びっくり", "驚き", "fcl_all_surprised", NULL} },
+    { UNI_E_SURPRISED, {"surprised", "surprise", "驚かす", "びっくり", "驚き", "fcl_all_surprised", NULL} },
     { UNI_E_AA,        {"aa", "a", "あ", "fac_mth_aatalk", "fcl_mth_a", "mouthopen", NULL} },
     { UNI_E_IH,        {"ih", "i", "い", "fac_mth_ii", "fcl_mth_i", NULL} },
     { UNI_E_OU,        {"ou", "u", "う", "fac_mth_uu", "fcl_mth_u", NULL} },
@@ -256,10 +256,10 @@ static void classify_materials(UniModel *m) {
     for (uint32_t i = 0; i < m->n_materials; i++) {
         UniMaterial *mat = &m->materials[i];
         const char *n = mat->name;
+        int is_mouth = strstr(n, "口") || strstr(n, "舌") || strstr(n, "齒") || strstr(n, "歯") || strstr(n, "嘴");
         if (ci_contains(n, "face") || ci_contains(n, "skin") || ci_contains(n, "head") ||
             strstr(n, "顔") || strstr(n, "顏") || strstr(n, "颜") ||
-            strstr(n, "肌") || strstr(n, "脸") || strstr(n, "皮肤") ||
-            strstr(n, "口") || strstr(n, "舌") || strstr(n, "齒") || strstr(n, "歯") || strstr(n, "嘴")) {
+            strstr(n, "肌") || strstr(n, "脸") || strstr(n, "皮肤") || is_mouth) {
             mat->is_face = 1;
         }
         if (ci_contains(n, "hair") || ci_contains(n, "bang") ||
@@ -275,13 +275,13 @@ static void classify_materials(UniModel *m) {
         if (!mat->is_mtoon) {
             if (mat->is_face) {
                 /* Warm peach-rose shadow for anime skin/face */
-                mat->shade_color[0] = mat->base_color[0] * 0.90f;
+                mat->shade_color[0] = mat->base_color[0] * 0.92f;
                 mat->shade_color[1] = mat->base_color[1] * 0.78f;
                 mat->shade_color[2] = mat->base_color[2] * 0.78f;
                 mat->shade_color[3] = mat->base_color[3];
                 mat->shading_shift = -0.18f;
                 mat->shading_toony = 0.55f;
-                mat->rim_strength = 0.14f;
+                mat->rim_strength = 0.12f;
             } else if (mat->is_hair) {
                 mat->shade_color[0] = mat->base_color[0] * 0.74f;
                 mat->shade_color[1] = mat->base_color[1] * 0.72f;
@@ -289,7 +289,7 @@ static void classify_materials(UniModel *m) {
                 mat->shade_color[3] = mat->base_color[3];
                 mat->shading_shift = -0.05f;
                 mat->shading_toony = 0.75f;
-                mat->rim_strength = 0.28f;
+                mat->rim_strength = 0.26f;
             } else {
                 mat->shade_color[0] = mat->base_color[0] * 0.72f;
                 mat->shade_color[1] = mat->base_color[1] * 0.73f;
@@ -297,13 +297,16 @@ static void classify_materials(UniModel *m) {
                 mat->shade_color[3] = mat->base_color[3];
                 mat->shading_shift = -0.06f;
                 mat->shading_toony = 0.78f;
-                mat->rim_strength = 0.22f;
+                mat->rim_strength = 0.20f;
             }
             mat->rim_color[0] = 0.90f; mat->rim_color[1] = 0.94f; mat->rim_color[2] = 1.0f;
             mat->rim_power = 3.2f;
-            if (mat->outline_width <= 0.0f && mat->alpha_mode != UNI_ALPHA_BLEND && !mat->is_eye) {
-                mat->outline_width = mat->is_face ? 0.0014f : 0.0022f;
-                mat->outline_color[0] = 0.14f; mat->outline_color[1] = 0.12f; mat->outline_color[2] = 0.18f;
+            /* Robin-style silky thin outlines: none on eyes/brows/mouth, delicate on face, crisp thin on hair/clothes */
+            if (mat->alpha_mode == UNI_ALPHA_BLEND || mat->is_eye || is_mouth) {
+                mat->outline_width = 0.0f;
+            } else {
+                mat->outline_width = mat->is_face ? 0.00075f : 0.00125f;
+                mat->outline_color[0] = 0.16f; mat->outline_color[1] = 0.13f; mat->outline_color[2] = 0.20f;
             }
         }
     }
@@ -842,156 +845,195 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             float w = vmd_sample_morph(st->vmd, (UniExprSlot)e, st->vmd_time, st->vmd_loop);
             if (w > 0.001f) set_expr(m, st, (UniExprSlot)e, w);
         }
-    } else if (st->gesture_kind == 11) {
-        /* Preset 11: Clean T-Pose / Rest-Pose Calibration */
     } else {
-        /* 1. Natural breathing + gentle anime idle sway (attenuated when manual_pose_lock is active) */
+        /* 1. Robin-Grade Lifelike Contrapposto Anime Idol Idle (natural S-curve weight shift + soft knees + breathing) */
         float idle_k = st->manual_pose_lock ? 0.15f : 1.0f;
-        float breath = sinf(t * 1.85f) * idle_k;
-        float sway   = sinf(t * 0.85f) * idle_k;
-        float sway2  = cosf(t * 1.15f) * idle_k;
+        float breath = sinf(t * 1.95f) * idle_k;
+        float sway   = sinf(t * 0.72f) * idle_k;
+        float sway2  = cosf(t * 1.08f) * idle_k;
+        float shift  = (0.65f + 0.35f * sinf(t * 0.42f)) * idle_k; /* graceful weight-shift bias */
 
+        /* Subtle contrapposto hip & leg poise so character never stands stiffly like a mannequin */
         if (h_hips >= 0) {
-            st->bone_t[3*h_hips + 1] += breath * 0.0045f;
-            apply_world_euler(m, st, h_hips, sway * 0.025f, 0.0f, sway * 0.015f);
+            st->bone_t[3*h_hips + 1] += breath * 0.0055f - 0.008f * idle_k;
+            apply_world_euler(m, st, h_hips,
+                              (0.055f * shift + sway * 0.032f),
+                              0.015f * idle_k,
+                              (-0.042f * shift + sway * 0.018f));
         }
+        if (h_lul >= 0) apply_world_euler(m, st, h_lul,  0.04f * idle_k, -0.04f * shift,  0.035f * shift);
+        if (h_lll >= 0) apply_world_euler(m, st, h_lll,  0.0f,            0.07f * shift,  0.0f);
+        if (h_rul >= 0) apply_world_euler(m, st, h_rul, -0.05f * idle_k,  0.02f * shift, -0.020f * shift);
+        if (h_rll >= 0) apply_world_euler(m, st, h_rll,  0.0f,            0.03f * idle_k, 0.0f);
+
         if (h_spine >= 0) {
-            apply_world_euler(m, st, h_spine, -sway * 0.02f + st->cur_look_yaw * 0.14f,
-                              breath * 0.018f + st->cur_look_pitch * 0.12f, -sway * 0.018f);
+            apply_world_euler(m, st, h_spine,
+                              -0.035f * shift - sway * 0.024f + st->cur_look_yaw * 0.14f,
+                              breath * 0.024f + st->cur_look_pitch * 0.10f,
+                              0.038f * shift - sway * 0.018f);
         }
         if (h_chest >= 0 && h_chest != h_spine) {
-            apply_world_euler(m, st, h_chest, st->cur_look_yaw * 0.16f,
-                              breath * 0.022f + st->cur_look_pitch * 0.12f, sway2 * 0.014f);
+            apply_world_euler(m, st, h_chest,
+                              -0.025f * shift + st->cur_look_yaw * 0.16f,
+                              breath * 0.028f + st->cur_look_pitch * 0.12f,
+                              0.024f * shift + sway2 * 0.016f);
         }
         if (h_neck >= 0) {
-            apply_world_euler(m, st, h_neck, st->cur_look_yaw * 0.28f,
-                              st->cur_look_pitch * 0.28f - breath * 0.010f, sway * 0.012f);
+            apply_world_euler(m, st, h_neck,
+                              st->cur_look_yaw * 0.26f + sway2 * 0.020f,
+                              st->cur_look_pitch * 0.24f - breath * 0.012f,
+                              -0.022f * shift + sway * 0.016f);
         }
         if (h_head >= 0) {
-            apply_world_euler(m, st, h_head, st->cur_look_yaw * 0.42f + sinf(t * 0.55f) * 0.03f * idle_k,
-                              st->cur_look_pitch * 0.42f + cosf(t * 0.72f) * 0.02f * idle_k, sinf(t * 0.62f) * 0.028f * idle_k);
+            apply_world_euler(m, st, h_head,
+                              st->cur_look_yaw * 0.40f + sinf(t * 0.58f) * 0.042f * idle_k,
+                              st->cur_look_pitch * 0.36f + cosf(t * 0.76f) * 0.026f * idle_k - 0.015f * idle_k,
+                              (-0.048f * shift + sinf(t * 0.64f) * 0.038f) * idle_k);
         }
-        if (h_le >= 0) apply_world_euler(m, st, h_le, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
-        if (h_re >= 0) apply_world_euler(m, st, h_re, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
+        /* PMX flat eye planes clip behind face skin if rotated >3 deg: clamp tightly for PMX! */
+        float eye_yaw = (m->format == UNI_FMT_PMX)
+            ? um_clampf(st->cur_look_yaw * 0.055f, -0.045f, 0.045f)
+            : um_clampf(st->cur_look_yaw * 0.15f, -0.14f, 0.14f);
+        float eye_pit = (m->format == UNI_FMT_PMX)
+            ? um_clampf(st->cur_look_pitch * 0.035f, -0.032f, 0.032f)
+            : um_clampf(st->cur_look_pitch * 0.11f, -0.10f, 0.10f);
+        if (h_le >= 0) apply_world_euler(m, st, h_le, eye_yaw, eye_pit, 0.0f);
+        if (h_re >= 0) apply_world_euler(m, st, h_re, eye_yaw, eye_pit, 0.0f);
 
-        /* 2. Adaptive Arm Relaxation */
-        const float desired_drop = 1.15f;
-        float add_drop_l = um_clampf(desired_drop - m->arm_rest_drop_l, 0.0f, 1.25f);
-        float add_drop_r = um_clampf(desired_drop - m->arm_rest_drop_r, 0.0f, 1.25f);
-        float l_arm_roll  = -add_drop_l - breath * 0.025f;
-        float r_arm_roll  =  add_drop_r + breath * 0.025f;
-        float l_arm_yaw   =  0.08f + sway * 0.025f;
-        float r_arm_yaw   = -0.08f + sway * 0.025f;
-        float l_fore_yaw  =  0.18f + breath * 0.02f;
-        float r_fore_yaw  = -0.18f - breath * 0.02f;
-        float l_fore_roll =  0.06f;
-        float r_fore_roll = -0.06f;
+        /* 2. Graceful Feminine Arm Silhouette (relaxed shoulders, softly bent elbows & poised wrists) */
+        const float desired_drop = 1.18f;
+        float add_drop_l = um_clampf(desired_drop - m->arm_rest_drop_l, 0.0f, 1.28f);
+        float add_drop_r = um_clampf(desired_drop - m->arm_rest_drop_r, 0.0f, 1.28f);
+        float l_arm_roll  = -add_drop_l - breath * 0.032f + 0.04f * shift;
+        float r_arm_roll  =  add_drop_r + breath * 0.032f + 0.03f * shift;
+        float l_arm_yaw   =  0.12f + sway * 0.038f;
+        float r_arm_yaw   = -0.10f + sway * 0.032f;
+        float l_fore_yaw  =  0.28f + breath * 0.035f + 0.04f * shift;
+        float r_fore_yaw  = -0.24f - breath * 0.030f;
+        float l_fore_roll =  0.10f + sway2 * 0.025f;
+        float r_fore_roll = -0.09f - sway2 * 0.025f;
 
-        /* 3. 11 Expressive Action & Pose Presets */
+        /* 3. 11 Robin-Inspired Lifelike Expressive Idol Motions */
         if (st->gesture_kind > 0) {
             st->gesture_timer += dt;
             float env = st->action_loop
-                ? um_clampf((float)(st->gesture_timer / 0.35), 0.0f, 1.0f)
-                : smooth_env(st->gesture_timer, st->gesture_duration, 0.30, 0.45);
+                ? um_clampf((float)(st->gesture_timer / 0.40), 0.0f, 1.0f)
+                : smooth_env(st->gesture_timer, st->gesture_duration, 0.35, 0.50);
             if (!st->action_loop && st->gesture_timer >= st->gesture_duration) {
                 st->gesture_kind = 0;
             } else {
                 float gt = (float)st->gesture_timer;
                 switch (st->gesture_kind) {
-                case 1: { /* 开心挥手 Wave */
-                    float wave = sinf(gt * 7.5f);
-                    r_arm_roll  = r_arm_roll  * (1.0f - env) + (-0.52f) * env;
-                    r_arm_yaw   = r_arm_yaw   * (1.0f - env) + ( 0.28f) * env;
-                    r_fore_roll = r_fore_roll * (1.0f - env) + (-0.72f + 0.28f * wave) * env;
-                    r_fore_yaw  = r_fore_yaw  * (1.0f - env) + ( 0.55f) * env;
-                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, -0.05f * env, 0.10f * env);
-                    if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.22f * wave * env);
+                case 1: { /* 舞台轻舞律动 Stage Dance Groove */
+                    float beat = sinf(gt * 4.4f);
+                    float half = sinf(gt * 2.2f);
+                    if (h_hips >= 0) {
+                        st->bone_t[3*h_hips + 1] += fabsf(beat) * 0.022f * env;
+                        apply_world_euler(m, st, h_hips, half * 0.16f * env, 0.0f, half * 0.09f * env);
+                    }
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -half * 0.14f * env, beat * 0.05f * env, -half * 0.07f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, half * 0.10f * env, beat * 0.05f * env, half * 0.12f * env);
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.52f + 0.36f * half) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.52f + 0.36f * half) * env;
+                    l_fore_yaw += (0.58f + 0.28f * beat) * env;
+                    r_fore_yaw -= (0.58f - 0.28f * beat) * env;
+                    set_expr(m, st, UNI_E_HAPPY, 0.55f * env);
                     break;
                 }
-                case 2: { /* 温柔点头 Nod */
-                    float nod = sinf(gt * 5.2f) * env;
-                    if (h_head >= 0)  apply_world_euler(m, st, h_head, 0.0f, 0.20f * nod, 0.06f * env);
-                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.0f, 0.06f * env, 0.0f);
-                    break;
-                }
-                case 3: { /* 元气欢呼 Cheer */
-                    float pop = fabsf(sinf(gt * 6.0f)) * env;
-                    if (h_hips >= 0) st->bone_t[3*h_hips + 1] += pop * 0.032f;
-                    l_arm_roll = l_arm_roll * (1.0f - env) + ( 0.65f + 0.12f * sinf(gt * 6.0f)) * env;
-                    r_arm_roll = r_arm_roll * (1.0f - env) + (-0.65f - 0.12f * sinf(gt * 6.0f)) * env;
-                    l_fore_roll = 0.25f * env; r_fore_roll = -0.25f * env;
-                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.0f, -0.10f * env, 0.06f * sinf(gt * 3.0f) * env);
-                    set_expr(m, st, UNI_E_HAPPY, 0.85f * env);
-                    break;
-                }
-                case 4: { /* 害羞抱臂 Shy */
-                    l_arm_yaw += 0.36f * env; r_arm_yaw -= 0.36f * env;
-                    l_fore_yaw += 0.58f * env; r_fore_yaw -= 0.58f * env;
-                    if (h_head >= 0) apply_world_euler(m, st, h_head, -0.14f * env, 0.14f * env, -0.15f * env);
-                    set_expr(m, st, UNI_E_RELAXED, 0.55f * env);
-                    break;
-                }
-                case 5: { /* 托腮思考 Think */
-                    r_arm_yaw  += 0.45f * env;
-                    r_arm_roll -= 0.55f * env;
-                    r_fore_yaw += 0.90f * env;
-                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.10f * env, 0.08f * env, 0.16f * env);
-                    break;
-                }
-                case 6: { /* 优雅鞠躬 Bow */
-                    if (h_spine >= 0) apply_world_euler(m, st, h_spine, 0.0f, 0.32f * env, 0.0f);
-                    if (h_chest >= 0 && h_chest != h_spine) apply_world_euler(m, st, h_chest, 0.0f, 0.26f * env, 0.0f);
-                    if (h_head >= 0)  apply_world_euler(m, st, h_head, 0.0f, 0.18f * env, 0.0f);
-                    l_arm_yaw += 0.28f * env; r_arm_yaw -= 0.28f * env;
-                    l_fore_yaw += 0.45f * env; r_fore_yaw -= 0.45f * env;
-                    set_expr(m, st, UNI_E_RELAXED, 0.70f * env);
-                    break;
-                }
-                case 7: { /* 叉腰得意 Sassy */
-                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.52f) * env;
-                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.52f) * env;
-                    l_fore_roll = -0.88f * env; r_fore_roll = 0.88f * env;
-                    l_fore_yaw  =  0.22f * env; r_fore_yaw  = -0.22f * env;
-                    if (h_hips >= 0)  apply_world_euler(m, st, h_hips, 0.14f * env, 0.0f, -0.08f * env);
-                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -0.10f * env, -0.05f * env, 0.06f * env);
-                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.06f * env, -0.06f * env, 0.10f * env);
+                case 2: { /* 开心微笑致意 Warm Idol Greeting */
+                    float bob = sinf(gt * 2.4f) * env;
+                    if (h_spine >= 0) apply_world_euler(m, st, h_spine, 0.0f, 0.14f * env, 0.0f);
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.04f * env, 0.10f * env, 0.03f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.05f * env, 0.08f * env + 0.04f * bob, 0.10f * env);
+                    r_arm_yaw  -= 0.38f * env;
+                    r_fore_yaw -= 0.78f * env;
+                    r_fore_roll -= 0.22f * env;
                     set_expr(m, st, UNI_E_HAPPY, 0.60f * env);
                     break;
                 }
-                case 8: { /* 乖巧坐姿 Sit */
+                case 3: { /* 害羞低头轻晃 Shy Sway */
+                    float sw = sinf(gt * 2.2f) * env;
+                    l_arm_yaw += 0.34f * env; r_arm_yaw -= 0.34f * env;
+                    l_fore_yaw += 0.62f * env; r_fore_yaw -= 0.62f * env;
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, sw * 0.08f, 0.06f * env, sw * 0.05f);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.10f * env + sw * 0.05f, 0.13f * env, -0.14f * env);
+                    set_expr(m, st, UNI_E_RELAXED, 0.50f * env);
+                    break;
+                }
+                case 4: { /* 托腮思考卖萌 Chin-Rest Think */
+                    r_arm_yaw  -= 0.42f * env;
+                    r_arm_roll  = r_arm_roll * (1.0f - env) + (0.48f) * env;
+                    r_fore_yaw -= 0.96f * env;
+                    r_fore_roll -= 0.28f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, 0.06f * env, 0.15f * env);
+                    break;
+                }
+                case 5: { /* 优雅转身亮相 Graceful Turn Showcase */
+                    if (h_hips >= 0)  apply_world_euler(m, st, h_hips,  0.34f * env, 0.0f, -0.06f * env);
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.18f * env, -0.04f * env, 0.05f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.36f * env, -0.02f * env, 0.10f * env);
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.68f) * env;
+                    l_fore_yaw += 0.55f * env;
+                    set_expr(m, st, UNI_E_HAPPY, 0.48f * env);
+                    break;
+                }
+                case 6: { /* 元气轻跃欢呼 Cheerful Bounce */
+                    float pop = fabsf(sinf(gt * 5.2f)) * env;
+                    if (h_hips >= 0) st->bone_t[3*h_hips + 1] += pop * 0.028f;
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.42f + 0.14f * sinf(gt * 5.2f)) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.42f - 0.14f * sinf(gt * 5.2f)) * env;
+                    l_fore_yaw += 0.65f * env; r_fore_yaw -= 0.65f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.0f, -0.08f * env, 0.08f * sinf(gt * 2.6f) * env);
+                    set_expr(m, st, UNI_E_HAPPY, 0.65f * env);
+                    break;
+                }
+                case 7: { /* 俏皮叉腰站姿 Sassy Hip Pose */
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.55f) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.55f) * env;
+                    l_fore_roll = -0.82f * env; r_fore_roll = 0.82f * env;
+                    l_fore_yaw  =  0.24f * env; r_fore_yaw  = -0.24f * env;
+                    if (h_hips >= 0)  apply_world_euler(m, st, h_hips, 0.15f * env, 0.0f, -0.09f * env);
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -0.10f * env, -0.04f * env, 0.07f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.05f * env, -0.05f * env, 0.11f * env);
+                    set_expr(m, st, UNI_E_HAPPY, 0.52f * env);
+                    break;
+                }
+                case 8: { /* 安静聆听歪头 Gentle Listen */
+                    float sw = sinf(gt * 1.8f) * env;
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.05f * sw, 0.04f * env, 0.04f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, 0.06f * sw, 0.04f * env, 0.18f * env);
+                    l_fore_yaw += 0.42f * env; r_fore_yaw -= 0.42f * env;
+                    set_expr(m, st, UNI_E_RELAXED, 0.45f * env);
+                    break;
+                }
+                case 9: { /* 仰望星空舒展 Starlight Gaze */
+                    float sw = sinf(gt * 1.6f) * env;
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, sw * 0.06f, -0.12f * env, 0.0f);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, sw * 0.08f, -0.16f * env, 0.07f * env);
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.72f) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.72f) * env;
+                    l_fore_yaw += 0.35f * env; r_fore_yaw -= 0.35f * env;
+                    set_expr(m, st, UNI_E_RELAXED, 0.42f * env);
+                    break;
+                }
+                case 10: { /* 乖巧坐姿展示 Seated Pose */
                     if (h_hips >= 0) st->bone_t[3*h_hips + 1] -= 0.38f * env;
                     if (h_lul >= 0) apply_world_euler(m, st, h_lul,  0.08f * env, -1.42f * env,  0.06f * env);
                     if (h_rul >= 0) apply_world_euler(m, st, h_rul, -0.08f * env, -1.42f * env, -0.06f * env);
                     if (h_lll >= 0) apply_world_euler(m, st, h_lll,  0.0f,         1.45f * env,  0.0f);
                     if (h_rll >= 0) apply_world_euler(m, st, h_rll,  0.0f,         1.45f * env,  0.0f);
                     l_arm_yaw += 0.25f * env; r_arm_yaw -= 0.25f * env;
-                    l_fore_yaw += 0.35f * env; r_fore_yaw -= 0.35f * env;
+                    l_fore_yaw += 0.42f * env; r_fore_yaw -= 0.42f * env;
                     break;
                 }
-                case 9: { /* 猫爪卖萌 Cute */
-                    float bob = sinf(gt * 4.0f) * env;
-                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.45f) * env;
-                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.45f) * env;
-                    l_arm_yaw += 0.45f * env; r_arm_yaw -= 0.45f * env;
-                    l_fore_yaw += 1.05f * env; r_fore_yaw -= 1.05f * env;
-                    l_fore_roll = 0.55f * env; r_fore_roll = -0.55f * env;
-                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * bob, 0.06f * env, 0.16f * env);
-                    set_expr(m, st, UNI_E_HAPPY, 0.80f * env);
-                    break;
-                }
-                case 10: { /* 律动轻舞 Dance Groove */
-                    float beat = sinf(gt * 5.2f);
-                    float half = sinf(gt * 2.6f);
-                    if (h_hips >= 0) {
-                        st->bone_t[3*h_hips + 1] += fabsf(beat) * 0.025f * env;
-                        apply_world_euler(m, st, h_hips, half * 0.18f * env, 0.0f, half * 0.10f * env);
-                    }
-                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -half * 0.14f * env, beat * 0.06f * env, -half * 0.08f * env);
-                    if (h_head >= 0)  apply_world_euler(m, st, h_head, half * 0.12f * env, beat * 0.08f * env, half * 0.14f * env);
-                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.55f + 0.45f * half) * env;
-                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.55f + 0.45f * half) * env;
-                    l_fore_yaw += (0.55f + 0.35f * beat) * env;
-                    r_fore_yaw -= (0.55f - 0.35f * beat) * env;
+                case 11: { /* 柔美挥手致意 Graceful Idol Wave (bent elbow, natural wrist) */
+                    float wave = sinf(gt * 5.8f);
+                    r_arm_roll  = r_arm_roll  * (1.0f - env) + ( 0.42f) * env;
+                    r_arm_yaw   = r_arm_yaw   * (1.0f - env) + (-0.28f) * env;
+                    r_fore_roll = r_fore_roll * (1.0f - env) + ( 0.78f + 0.18f * wave) * env;
+                    r_fore_yaw  = r_fore_yaw  * (1.0f - env) + (-0.65f) * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.06f * env, -0.03f * env, 0.10f * env);
+                    if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.20f * wave * env);
                     set_expr(m, st, UNI_E_HAPPY, 0.55f * env);
                     break;
                 }
@@ -1000,14 +1042,14 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             }
         }
 
-        if (h_lsh >= 0) apply_world_euler(m, st, h_lsh, 0.0f, 0.0f, -breath * 0.015f);
-        if (h_rsh >= 0) apply_world_euler(m, st, h_rsh, 0.0f, 0.0f,  breath * 0.015f);
+        if (h_lsh >= 0) apply_world_euler(m, st, h_lsh, 0.0f, 0.0f, -breath * 0.018f);
+        if (h_rsh >= 0) apply_world_euler(m, st, h_rsh, 0.0f, 0.0f,  breath * 0.018f);
         if (h_lua >= 0) apply_world_euler(m, st, h_lua, l_arm_yaw, 0.0f, l_arm_roll);
         if (h_rua >= 0) apply_world_euler(m, st, h_rua, r_arm_yaw, 0.0f, r_arm_roll);
         if (h_lla >= 0) apply_world_euler(m, st, h_lla, l_fore_yaw, 0.0f, l_fore_roll);
         if (h_rla >= 0) apply_world_euler(m, st, h_rla, r_fore_yaw, 0.0f, r_fore_roll);
-        if (h_lh  >= 0) apply_world_euler(m, st, h_lh,  0.0f, 0.0f, -0.05f);
-        if (h_rh  >= 0) apply_world_euler(m, st, h_rh,  0.0f, 0.0f,  0.05f);
+        if (h_lh  >= 0) apply_world_euler(m, st, h_lh,  0.0f, 0.0f, -0.08f);
+        if (h_rh  >= 0) apply_world_euler(m, st, h_rh,  0.0f, 0.0f,  0.08f);
     }
 
     /* 3.5 Interactive 3D Touch Recoil Impulse (damped spring oscillation!) */
@@ -1049,8 +1091,8 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         }
     }
 
-    /* 4. Facial Expressions (Auto-blink + Mood BlendShapes + Manual Studio Expressions) */
-    if (st->auto_blink) {
+    /* 4. Facial Expressions (Suppress auto-blink during mood expressions so eyelids NEVER double-stack!) */
+    if (st->auto_blink && st->mood == UNI_MOOD_CALM) {
         if (!st->blink_active) {
             st->blink_timer -= dt;
             if (st->blink_timer <= 0.0) {
@@ -1058,10 +1100,10 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
                 st->blink_phase = 0.0;
             }
         } else {
-            st->blink_phase += dt / 0.18;
+            st->blink_phase += dt / 0.16;
             if (st->blink_phase >= 1.0) {
                 st->blink_active = 0;
-                st->blink_timer = 2.4 + urand01(&st->rng) * 3.8;
+                st->blink_timer = 2.8 + urand01(&st->rng) * 4.0;
             } else {
                 float bw = sinf((float)(st->blink_phase * M_PI));
                 bw = bw * bw;
@@ -1078,12 +1120,13 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             st->mood = UNI_MOOD_CALM;
         } else {
             switch (st->mood) {
-            case UNI_MOOD_WARM:      set_expr(m, st, UNI_E_RELAXED, 0.75f * me); break;
-            case UNI_MOOD_CHEERFUL:  set_expr(m, st, UNI_E_HAPPY,   0.90f * me); set_expr(m, st, UNI_E_AA, 0.25f * me); break;
-            case UNI_MOOD_SERIOUS:   set_expr(m, st, UNI_E_ANGRY,   0.45f * me); break;
-            case UNI_MOOD_URGENT:    set_expr(m, st, UNI_E_ANGRY,   0.70f * me); set_expr(m, st, UNI_E_SURPRISED, 0.35f * me); break;
-            case UNI_MOOD_CONCERNED: set_expr(m, st, UNI_E_SAD,     0.65f * me); break;
-            case UNI_MOOD_SURPRISED: set_expr(m, st, UNI_E_SURPRISED, 0.90f * me); set_expr(m, st, UNI_E_OH, 0.45f * me); break;
+            case UNI_MOOD_WARM:      set_expr(m, st, UNI_E_RELAXED,   0.52f * me); break;
+            case UNI_MOOD_CHEERFUL:  set_expr(m, st, UNI_E_HAPPY,     0.62f * me); set_expr(m, st, UNI_E_AA, 0.20f * me); break;
+            case UNI_MOOD_SERIOUS:   set_expr(m, st, UNI_E_ANGRY,     0.42f * me); break;
+            case UNI_MOOD_URGENT:    set_expr(m, st, UNI_E_ANGRY,     0.55f * me); break;
+            case UNI_MOOD_CONCERNED: set_expr(m, st, UNI_E_SAD,       0.50f * me); break;
+            /* Keep anime eyes big & bright on surprised: gentle brow/mouth, NEVER squish eyelids! */
+            case UNI_MOOD_SURPRISED: set_expr(m, st, UNI_E_SURPRISED, 0.24f * me); set_expr(m, st, UNI_E_OH, 0.34f * me); break;
             default: break;
             }
         }
