@@ -16,6 +16,7 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 
+import com.anydoll.desk3d.engine.DollGlRenderer;
 import com.anydoll.desk3d.engine.NativeDollEngine;
 import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
@@ -24,8 +25,13 @@ import com.anydoll.desk3d.model.ModelLibraryManager.RenderOptions;
 import java.io.File;
 
 /**
- * Battery-aware OpenGL ES 3.0 3D Character Live Wallpaper Service.
- * Shares active model & preferences with MainActivity and hot-reloads on changes.
+ * Battery-aware OpenGL ES 3.0 2K Crisp 3D Character Live Wallpaper Service (v2.0.0).
+ * - 1:1 exact sync with Studio Preview: 2K SSAA + 4K Shadows + CAS, Camera, Pose Studio, Action & VMD Dance.
+ * - Rich Desktop Interaction:
+ *   - Single tap on head/face/hand/body/skirt -> 3D bone hit-zone reaction!
+ *   - Swipe across screen -> eye/head follow + live hair/skirt Verlet wind flutter!
+ *   - Double tap -> configurable action (next pose/action, cycle camera view, or happy react).
+ *   - Home screen page swipe -> smooth 3D parallax + gravity tilt.
  */
 public final class DollWallpaperService extends WallpaperService {
     private static final String TAG = "AnyDollWallpaper";
@@ -39,8 +45,9 @@ public final class DollWallpaperService extends WallpaperService {
         private RenderThread thread;
         private SensorManager sensorManager;
         private Sensor gravitySensor;
-        private long lastTapMs = 0L;
-        private float lastTouchX = 0f, lastTouchY = 0f;
+        private long lastTapMs = 0L, downMs = 0L;
+        private float downX = 0f, downY = 0f, prevX = 0f, prevY = 0f;
+        private boolean movedMuch = false;
         private int surfaceW = 1080, surfaceH = 1920;
 
         @Override
@@ -97,22 +104,36 @@ public final class DollWallpaperService extends WallpaperService {
             if (thread == null) return;
             int act = event.getActionMasked();
             if (act == MotionEvent.ACTION_DOWN) {
-                lastTouchX = event.getX();
-                lastTouchY = event.getY();
-                long now = System.currentTimeMillis();
-                if (now - lastTapMs < 320L) {
-                    thread.triggerTapReact();
-                    lastTapMs = 0L;
-                } else {
-                    lastTapMs = now;
-                }
+                downX = prevX = event.getX();
+                downY = prevY = event.getY();
+                downMs = System.currentTimeMillis();
+                movedMuch = false;
             } else if (act == MotionEvent.ACTION_MOVE) {
+                float dx = event.getX() - prevX;
+                float dy = event.getY() - prevY;
+                if (Math.hypot(event.getX() - downX, event.getY() - downY) > 22f) movedMuch = true;
                 float nx = (event.getX() / Math.max(surfaceW, 1)) * 2f - 1f;
                 float ny = (event.getY() / Math.max(surfaceH, 1)) * 2f - 1f;
                 thread.setLook(nx * 0.55f, -ny * 0.30f);
-                lastTouchX = event.getX();
-                lastTouchY = event.getY();
-            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                thread.addSwipeImpulse(dx, dy);
+                prevX = event.getX();
+                prevY = event.getY();
+            } else if (act == MotionEvent.ACTION_UP) {
+                thread.setLook(0f, 0f);
+                long dur = System.currentTimeMillis() - downMs;
+                if (!movedMuch && dur < 280L) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastTapMs < 330L) {
+                        thread.triggerDoubleTap();
+                        lastTapMs = 0L;
+                    } else {
+                        float nx = event.getX() / Math.max(surfaceW, 1);
+                        float ny = event.getY() / Math.max(surfaceH, 1);
+                        thread.triggerHitZoneTap(nx, ny);
+                        lastTapMs = now;
+                    }
+                }
+            } else if (act == MotionEvent.ACTION_CANCEL) {
                 thread.setLook(0f, 0f);
             }
             super.onTouchEvent(event);
@@ -121,7 +142,6 @@ public final class DollWallpaperService extends WallpaperService {
         @Override
         public void onOffsetsChanged(float xOffset, float yOffset, float xOffsetStep, float yOffsetStep, int xPixelOffset, int yPixelOffset) {
             if (thread != null) {
-                /* Subtle 3D parallax yaw as user swipes launcher pages */
                 float centered = (xOffset - 0.5f);
                 thread.setLook(centered * 0.45f, 0f);
             }
@@ -178,7 +198,10 @@ public final class DollWallpaperService extends WallpaperService {
         private volatile boolean visible = true;
         private volatile boolean configDirty = true;
         private volatile boolean resizeDirty = false;
-        private volatile boolean tapPending = false;
+        private volatile boolean doubleTapPending = false;
+        private volatile boolean hitTapPending = false;
+        private volatile float hitNormX = 0.5f, hitNormY = 0.5f;
+        private volatile float swipeDx = 0f, swipeDy = 0f;
         private volatile int reqW = 1080, reqH = 1920;
         private volatile float gyroX = 0f, gyroY = 0f, lookYaw = 0f, lookPitch = 0f;
 
@@ -187,7 +210,11 @@ public final class DollWallpaperService extends WallpaperService {
         private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
         private NativeDollEngine engine;
         private String loadedModelId = "";
+        private String loadedVmdPath = "";
         private int fpsCap = 60;
+        private int wpDoubleTapAction = 0;
+        private int cycleActionIdx = 0;
+        private int cycleCamIdx = 0;
 
         RenderThread(SurfaceHolder holder) {
             super("AnyDollWallpaperGL");
@@ -195,35 +222,32 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         void setVisible(boolean v) {
-            synchronized (lock) {
-                visible = v;
-                lock.notifyAll();
-            }
+            synchronized (lock) { visible = v; lock.notifyAll(); }
         }
 
         void requestResize(int w, int h) {
-            synchronized (lock) {
-                reqW = w; reqH = h; resizeDirty = true;
-                lock.notifyAll();
-            }
+            synchronized (lock) { reqW = w; reqH = h; resizeDirty = true; lock.notifyAll(); }
         }
 
         void requestReloadConfig() {
-            synchronized (lock) {
-                configDirty = true;
-                lock.notifyAll();
-            }
+            synchronized (lock) { configDirty = true; lock.notifyAll(); }
         }
 
-        void triggerTapReact() { tapPending = true; }
+        void triggerDoubleTap() { doubleTapPending = true; }
+
+        void triggerHitZoneTap(float nx, float ny) {
+            hitNormX = nx; hitNormY = ny; hitTapPending = true;
+        }
+
+        void addSwipeImpulse(float dx, float dy) {
+            swipeDx += dx; swipeDy += dy;
+        }
+
         void setGyro(float gx, float gy) { gyroX = gx; gyroY = gy; }
         void setLook(float y, float p) { lookYaw = y; lookPitch = p; }
 
         void requestExit() {
-            synchronized (lock) {
-                running = false;
-                lock.notifyAll();
-            }
+            synchronized (lock) { running = false; lock.notifyAll(); }
         }
 
         @Override
@@ -250,9 +274,19 @@ public final class DollWallpaperService extends WallpaperService {
                         resizeDirty = false;
                         engine.glResize(reqW, reqH);
                     }
-                    if (tapPending) {
-                        tapPending = false;
-                        engine.tapReact();
+                    if (hitTapPending) {
+                        hitTapPending = false;
+                        int z = engine.touchAt(hitNormX, hitNormY);
+                        if (z == NativeDollEngine.ZONE_NONE) engine.tapReact();
+                    }
+                    if (doubleTapPending) {
+                        doubleTapPending = false;
+                        handleDoubleTapAction();
+                    }
+                    if (Math.abs(swipeDx) > 0.1f || Math.abs(swipeDy) > 0.1f) {
+                        engine.swipeImpulse(swipeDx, swipeDy);
+                        swipeDx = 0f;
+                        swipeDy = 0f;
                     }
                     engine.setGyro(gyroX, gyroY);
                     engine.setLook(lookYaw, lookPitch);
@@ -266,7 +300,6 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.stepAndRender(dt);
                     EGL14.eglSwapBuffers(eglDisplay, eglSurface);
 
-                    /* Pace cleanly to configured FPS cap to protect battery & thermals */
                     long frameBudgetNs = 1_000_000_000L / Math.max(fpsCap, 24);
                     long elapsedNs = System.nanoTime() - now;
                     long sleepNs = frameBudgetNs - elapsedNs;
@@ -284,13 +317,32 @@ public final class DollWallpaperService extends WallpaperService {
             }
         }
 
+        private void handleDoubleTapAction() {
+            if (wpDoubleTapAction == 1) {
+                cycleCamIdx = (cycleCamIdx + 1) % 3;
+                engine.preset(cycleCamIdx);
+            } else if (wpDoubleTapAction == 2) {
+                engine.triggerMood(2);
+                engine.triggerGesture(cycleActionIdx++);
+            } else {
+                int n = engine.getClipCount();
+                if (n > 0) {
+                    cycleActionIdx = (cycleActionIdx + 1) % n;
+                    engine.setActionPreset(cycleActionIdx, false);
+                } else {
+                    engine.tapReact();
+                }
+            }
+        }
+
         private void syncModelAndOptions() {
             ModelEntry entry = ModelLibraryManager.getActiveModel(DollWallpaperService.this);
             RenderOptions opts = ModelLibraryManager.loadOptions(DollWallpaperService.this);
             fpsCap = opts.fpsCap;
+            wpDoubleTapAction = opts.wpDoubleTapAction;
 
+            boolean isRobin = ModelEntry.TYPE_ROBIN.equals(entry.type);
             if (!entry.id.equals(loadedModelId)) {
-                boolean isRobin = ModelEntry.TYPE_ROBIN.equals(entry.type);
                 String err;
                 if (isRobin) {
                     err = engine.loadRobinPack(entry.mainPath, entry.auxPath);
@@ -310,9 +362,35 @@ public final class DollWallpaperService extends WallpaperService {
                 File dir = (entry.dirPath != null && !entry.dirPath.isEmpty()) ? new File(entry.dirPath) : null;
                 engine.uploadAllTextures(dir, isRobin);
                 loadedModelId = entry.id;
+                loadedVmdPath = "";
             }
+
             engine.setOptions(opts.bgTheme, opts.showFloor, opts.showOutline, opts.physicsOn, opts.autoBlink, opts.lookAt);
-            engine.preset(opts.camPreset);
+            engine.setQuality(opts.qualityLevel, opts.sharpen);
+
+            if (opts.hasCustomCam) {
+                engine.setCamera(opts.camYaw, opts.camPitch, opts.camZoom, opts.camPanX, opts.camPanY);
+            } else {
+                engine.preset(opts.camPreset);
+            }
+
+            if (!isRobin) {
+                DollGlRenderer.applyPoseJson(engine, opts.manualPoseJson);
+                String targetVmd = opts.activeVmdPath != null ? opts.activeVmdPath : "";
+                if (!targetVmd.equals(loadedVmdPath)) {
+                    if (!targetVmd.isEmpty() && new File(targetVmd).isFile()) {
+                        engine.loadVmd(targetVmd);
+                    } else {
+                        engine.stopVmd();
+                    }
+                    loadedVmdPath = targetVmd;
+                }
+                if (targetVmd.isEmpty() && opts.actionPreset > 0) {
+                    engine.setActionPreset(opts.actionPreset, opts.actionLoop);
+                }
+            } else if (opts.actionPreset > 0) {
+                engine.setActionPreset(opts.actionPreset, opts.actionLoop);
+            }
         }
 
         private boolean initEgl() {

@@ -10,13 +10,16 @@ import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
 import com.anydoll.desk3d.model.ModelLibraryManager.RenderOptions;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.File;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /**
- * OpenGL ES 3.0 GLSurfaceView.Renderer driving NativeDollEngine inside the interactive studio preview.
+ * OpenGL ES 3.0 GLSurfaceView.Renderer driving NativeDollEngine (v2.0.0) inside the interactive studio preview.
  */
 public final class DollGlRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "AnyDollRenderer";
@@ -34,6 +37,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     private volatile ModelEntry pendingEntry;
     private volatile RenderOptions activeOptions;
     private volatile boolean optionsDirty = true;
+    private volatile String pendingVmdPath = null;
+    private volatile boolean stopVmdPending = false;
 
     private int viewW = 1080, viewH = 1920;
     private long lastNs = 0L;
@@ -61,18 +66,84 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         this.optionsDirty = true;
     }
 
+    public void requestLoadVmd(String path) {
+        if (path == null || path.isEmpty()) {
+            this.stopVmdPending = true;
+            this.pendingVmdPath = null;
+        } else {
+            this.pendingVmdPath = path;
+            this.stopVmdPending = false;
+        }
+    }
+
     public void orbit(float dx, float dy) { engine.orbit(dx, dy); }
     public void pan(float dx, float dy) { engine.pan(dx, dy); }
     public void zoom(float delta) { engine.zoom(delta); }
     public void preset(int p) { engine.preset(p); }
+    public float[] getCamera() { return engine.getCamera(); }
+    public void setCamera(float yaw, float pitch, float zoom, float panX, float panY) {
+        engine.setCamera(yaw, pitch, zoom, panX, panY);
+    }
+    public int touchAt(float nx, float ny) { return engine.touchAt(nx, ny); }
+    public void swipeImpulse(float dx, float dy) { engine.swipeImpulse(dx, dy); }
     public void triggerMood(int m) { engine.triggerMood(m); }
     public void triggerGesture(int g) { engine.triggerGesture(g); }
     public void tapReact() { engine.tapReact(); }
+    public void setActionPreset(int preset, boolean loop) { engine.setActionPreset(preset, loop); }
+    public int getClipCount() { return engine.getClipCount(); }
+    public String getClipName(int idx) { return engine.getClipName(idx); }
+    public int getFaceCount() { return engine.getFaceCount(); }
+    public String getFaceName(int idx) { return engine.getFaceName(idx); }
+    public void playFace(int idx) { engine.playFace(idx); }
+    public void setPaused(boolean paused) { engine.setPaused(paused); }
+    public int getMode() { return engine.getMode(); }
+    public boolean hasVmd() { return engine.hasVmd(); }
+    public void setManualBone(int slot, float yaw, float pitch, float roll) { engine.setManualBone(slot, yaw, pitch, roll); }
+    public void setManualExpr(int slot, float weight) { engine.setManualExpr(slot, weight); }
+    public void setManualHipsY(float y) { engine.setManualHipsY(y); }
+    public void setPoseLock(boolean lock) { engine.setPoseLock(lock); }
+    public void resetManual() { engine.resetManual(); }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }
+    public String getSummary() { return engine.getSummary(); }
 
     public void release() {
         engine.destroy();
+    }
+
+    /** Applies a serialized Pose Studio JSON object to any NativeDollEngine (used by Preview & Live Wallpaper). */
+    public static void applyPoseJson(NativeDollEngine eng, String json) {
+        if (eng == null || !eng.isValid()) return;
+        eng.resetManual();
+        if (json == null || json.isEmpty()) return;
+        try {
+            JSONObject root = new JSONObject(json);
+            eng.setPoseLock(root.optBoolean("lock", false));
+            eng.setManualHipsY((float) root.optDouble("hipsY", 0.0));
+            JSONObject bones = root.optJSONObject("bones");
+            if (bones != null) {
+                java.util.Iterator<String> it = bones.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    int slot = Integer.parseInt(k);
+                    JSONArray a = bones.optJSONArray(k);
+                    if (a != null && a.length() >= 3) {
+                        eng.setManualBone(slot, (float) a.optDouble(0), (float) a.optDouble(1), (float) a.optDouble(2));
+                    }
+                }
+            }
+            JSONObject exprs = root.optJSONObject("exprs");
+            if (exprs != null) {
+                java.util.Iterator<String> it = exprs.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    int slot = Integer.parseInt(k);
+                    eng.setManualExpr(slot, (float) exprs.optDouble(k, 0.0));
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Invalid manual pose JSON", t);
+        }
     }
 
     @Override
@@ -100,13 +171,24 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         if (optionsDirty) {
             applyOptions();
         }
+        if (stopVmdPending) {
+            stopVmdPending = false;
+            engine.stopVmd();
+            notifyStatus(engine.getSummary(), null);
+        }
+        if (pendingVmdPath != null) {
+            String vp = pendingVmdPath;
+            pendingVmdPath = null;
+            String verr = engine.loadVmd(vp);
+            notifyStatus(engine.getSummary(), verr);
+        }
+
         double dt = (lastNs == 0L) ? (1.0 / 60.0) : (frameStart - lastNs) * 1e-9;
         lastNs = frameStart;
         if (dt < 0.0) dt = 0.0;
         if (dt > 0.05) dt = 0.05;
         engine.stepAndRender(dt);
 
-        /* Respect configured FPS cap in Preview too so 185Hz OLED screens stay cool & efficient */
         int cap = (activeOptions != null && activeOptions.fpsCap >= 24) ? activeOptions.fpsCap : 60;
         long budgetNs = 1_000_000_000L / cap;
         long sleepNs = budgetNs - (System.nanoTime() - frameStart);
@@ -121,6 +203,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         optionsDirty = false;
         if (o == null) return;
         engine.setOptions(o.bgTheme, o.showFloor, o.showOutline, o.physicsOn, o.autoBlink, o.lookAt);
+        engine.setQuality(o.qualityLevel, o.sharpen);
+        notifyStatus(engine.getSummary(), null);
     }
 
     private void loadPendingOnGlThread() {
@@ -143,7 +227,6 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
 
         if (err != null) {
             Log.e(TAG, "Model load failed (" + target.name + "): " + err);
-            /* Fallback cleanly to built-in demo so screen never goes black */
             engine.loadDemo();
             String glErr = engine.glInit(viewW, viewH, 0);
             engine.uploadAllTextures(null, false);
@@ -161,8 +244,23 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         File dir = (target.dirPath != null && !target.dirPath.isEmpty()) ? new File(target.dirPath) : null;
         engine.uploadAllTextures(dir, isRobin);
         applyOptions();
+
         if (activeOptions != null) {
-            engine.preset(activeOptions.camPreset);
+            if (activeOptions.hasCustomCam) {
+                engine.setCamera(activeOptions.camYaw, activeOptions.camPitch, activeOptions.camZoom,
+                        activeOptions.camPanX, activeOptions.camPanY);
+            } else {
+                engine.preset(activeOptions.camPreset);
+            }
+            if (!isRobin) {
+                applyPoseJson(engine, activeOptions.manualPoseJson);
+                if (activeOptions.activeVmdPath != null && !activeOptions.activeVmdPath.isEmpty()
+                        && new File(activeOptions.activeVmdPath).isFile()) {
+                    engine.loadVmd(activeOptions.activeVmdPath);
+                } else if (activeOptions.actionPreset > 0) {
+                    engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
+                }
+            }
         }
         notifyStatus(engine.getSummary(), null);
     }

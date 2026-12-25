@@ -1,6 +1,7 @@
 /* uni_retarget.c: Universal humanoid bone mapper, model normalizer, 60Hz anime retargeter & CPU skinner. */
 #include "anydoll_types.h"
 #include "uni_math.h"
+#include "vmd_loader.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -624,6 +625,99 @@ static void set_expr(const UniModel *m, UniAnimState *st, UniExprSlot slot, floa
     }
 }
 
+void uni_anim_set_action_preset(UniAnimState *st, int preset_0_to_11, int hold_loop) {
+    if (!st) return;
+    st->vmd_playing = 0;
+    st->gesture_kind = (preset_0_to_11 >= 0 && preset_0_to_11 <= 11) ? preset_0_to_11 : 0;
+    st->action_loop = hold_loop ? 1 : 0;
+    st->gesture_timer = 0.0;
+    st->gesture_duration = hold_loop ? 999999.0 : 3.2;
+}
+
+void uni_anim_set_manual_bone(UniAnimState *st, int human_slot, float yaw, float pitch, float roll) {
+    if (!st || human_slot < 0 || human_slot >= UNI_H_COUNT) return;
+    st->manual_rot[human_slot][0] = um_clampf(yaw, -2.6f, 2.6f);
+    st->manual_rot[human_slot][1] = um_clampf(pitch, -2.6f, 2.6f);
+    st->manual_rot[human_slot][2] = um_clampf(roll, -2.6f, 2.6f);
+}
+
+void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight) {
+    if (!st || expr_slot < 0 || expr_slot >= UNI_E_COUNT) return;
+    st->manual_expr[expr_slot] = um_clampf(weight, 0.0f, 1.0f);
+}
+
+void uni_anim_reset_manual(UniAnimState *st) {
+    if (!st) return;
+    memset(st->manual_rot, 0, sizeof st->manual_rot);
+    memset(st->manual_expr, 0, sizeof st->manual_expr);
+    st->manual_hips_y = 0.0f;
+    st->manual_pose_lock = 0;
+}
+
+void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz) {
+    if (!st) return;
+    st->spring_impulse[0] = um_clampf(st->spring_impulse[0] + ix, -8.0f, 8.0f);
+    st->spring_impulse[1] = um_clampf(st->spring_impulse[1] + iy, -6.0f, 6.0f);
+    st->spring_impulse[2] = um_clampf(st->spring_impulse[2] + iz, -8.0f, 8.0f);
+}
+
+void uni_anim_touch_zone(UniAnimState *st, UniTouchZone zone, float rel_x, float rel_y) {
+    if (!st) return;
+    st->last_zone = zone;
+    st->touch_timer = 0.001;
+    switch (zone) {
+    case UNI_ZONE_HEAD:
+        /* 摸头：开心眯眼 + 头部顺着手指轻歪 + 发丝轻弹 */
+        st->touch_recoil_yaw   = um_clampf(rel_x * 0.22f, -0.28f, 0.28f);
+        st->touch_recoil_pitch = 0.14f;
+        st->touch_recoil_roll  = um_clampf(-rel_x * 0.25f, -0.25f, 0.25f);
+        st->touch_bounce       = -0.012f;
+        uni_anim_add_spring_impulse(st, rel_x * 2.2f, -1.6f, 0.6f);
+        uni_anim_trigger_mood(st, UNI_MOOD_WARM, 2.8);
+        break;
+    case UNI_ZONE_FACE:
+        /* 戳脸颊：害羞/微惊扭头 + 眼睑微动 */
+        st->touch_recoil_yaw   = rel_x >= 0.0f ? -0.32f : 0.32f;
+        st->touch_recoil_pitch = -0.10f + rel_y * 0.12f;
+        st->touch_recoil_roll  = rel_x >= 0.0f ? -0.16f : 0.16f;
+        st->touch_bounce       = 0.010f;
+        uni_anim_add_spring_impulse(st, -rel_x * 3.0f, 0.8f, -1.2f);
+        uni_anim_trigger_mood(st, UNI_MOOD_SURPRISED, 2.2);
+        break;
+    case UNI_ZONE_HAND:
+        /* 牵手/手臂：开心挥手回应 */
+        st->touch_recoil_yaw   = 0.12f;
+        st->touch_recoil_pitch = -0.04f;
+        st->touch_recoil_roll  = 0.10f;
+        st->touch_bounce       = 0.016f;
+        uni_anim_add_spring_impulse(st, 1.8f, 1.0f, 0.8f);
+        uni_anim_trigger_mood(st, UNI_MOOD_CHEERFUL, 2.8);
+        break;
+    case UNI_ZONE_TORSO:
+        /* 点身体/腰部：害羞后仰轻抖 + 弹簧物理抖动 */
+        st->touch_recoil_yaw   = rel_x >= 0.0f ? -0.20f : 0.20f;
+        st->touch_recoil_pitch = -0.16f;
+        st->touch_recoil_roll  = rel_x >= 0.0f ? 0.12f : -0.12f;
+        st->touch_bounce       = 0.022f;
+        uni_anim_add_spring_impulse(st, rel_x * 3.5f, 1.5f, -2.2f);
+        uni_anim_trigger_mood(st, UNI_MOOD_CONCERNED, 2.4);
+        uni_anim_trigger_gesture(st, 4, 2.0); /* Shy */
+        break;
+    case UNI_ZONE_LEGS:
+        /* 点裙摆/腿部：轻跳回弹 + 裙摆大风吹动效果 */
+        st->touch_recoil_yaw   = 0.0f;
+        st->touch_recoil_pitch = 0.08f;
+        st->touch_recoil_roll  = 0.08f;
+        st->touch_bounce       = 0.028f;
+        uni_anim_add_spring_impulse(st, rel_x * 4.5f, 2.5f, 3.0f);
+        uni_anim_trigger_mood(st, UNI_MOOD_SURPRISED, 2.0);
+        break;
+    default:
+        uni_anim_trigger_mood(st, UNI_MOOD_CHEERFUL, 2.5);
+        break;
+    }
+}
+
 void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
     if (!st || !m || m->n_bones == 0) return;
     if (dt < 0.0) dt = 0.0;
@@ -647,11 +741,6 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
     st->cur_look_yaw += (goal_yaw - st->cur_look_yaw) * k_look;
     st->cur_look_pitch += (goal_pit - st->cur_look_pitch) * k_look;
 
-    /* 1. Natural breathing + gentle anime idle sway */
-    float breath = sinf(t * 1.85f);
-    float sway   = sinf(t * 0.85f);
-    float sway2  = cosf(t * 1.15f);
-
     int h_hips   = m->human_bone[UNI_H_HIPS];
     int h_spine  = m->human_bone[UNI_H_SPINE];
     int h_chest  = m->human_bone[UNI_H_CHEST];
@@ -665,100 +754,241 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
     int h_rua    = m->human_bone[UNI_H_R_UPPER_ARM];
     int h_rla    = m->human_bone[UNI_H_R_LOWER_ARM];
     int h_rh     = m->human_bone[UNI_H_R_HAND];
+    int h_lul    = m->human_bone[UNI_H_L_UPPER_LEG];
+    int h_lll    = m->human_bone[UNI_H_L_LOWER_LEG];
+    int h_rul    = m->human_bone[UNI_H_R_UPPER_LEG];
+    int h_rll    = m->human_bone[UNI_H_R_LOWER_LEG];
     int h_le     = m->human_bone[UNI_H_LEFT_EYE];
     int h_re     = m->human_bone[UNI_H_RIGHT_EYE];
 
-    /* Subtle hip sway & breathing lift */
-    if (h_hips >= 0) {
-        st->bone_t[3*h_hips + 1] += breath * 0.0045f;
-        apply_world_euler(m, st, h_hips, sway * 0.025f, 0.0f, sway * 0.015f);
-    }
-    if (h_spine >= 0) {
-        apply_world_euler(m, st, h_spine, -sway * 0.02f + st->cur_look_yaw * 0.14f,
-                          breath * 0.018f + st->cur_look_pitch * 0.12f, -sway * 0.018f);
-    }
-    if (h_chest >= 0 && h_chest != h_spine) {
-        apply_world_euler(m, st, h_chest, st->cur_look_yaw * 0.16f,
-                          breath * 0.022f + st->cur_look_pitch * 0.12f, sway2 * 0.014f);
-    }
-    if (h_neck >= 0) {
-        apply_world_euler(m, st, h_neck, st->cur_look_yaw * 0.28f,
-                          st->cur_look_pitch * 0.28f - breath * 0.010f, sway * 0.012f);
-    }
-    if (h_head >= 0) {
-        apply_world_euler(m, st, h_head, st->cur_look_yaw * 0.42f + sinf(t * 0.55f) * 0.03f,
-                          st->cur_look_pitch * 0.42f + cosf(t * 0.72f) * 0.02f, sinf(t * 0.62f) * 0.028f);
-    }
-    if (h_le >= 0) apply_world_euler(m, st, h_le, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
-    if (h_re >= 0) apply_world_euler(m, st, h_re, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
+    /* 0. VMD Dance / Motion Playback Mode (takes over base pose cleanly when active!) */
+    if (st->vmd && st->vmd_playing) {
+        st->vmd_time += dt;
+        const float desired_drop = 0.52f; /* MMD VMD assumes A-pose (~30 deg); adjust T-pose models automatically */
+        float add_l = um_clampf(desired_drop - m->arm_rest_drop_l, 0.0f, 0.85f);
+        float add_r = um_clampf(desired_drop - m->arm_rest_drop_r, 0.0f, 0.85f);
+        if (h_lua >= 0 && add_l > 0.01f) apply_world_euler(m, st, h_lua, 0.0f, 0.0f, -add_l);
+        if (h_rua >= 0 && add_r > 0.01f) apply_world_euler(m, st, h_rua, 0.0f, 0.0f,  add_r);
 
-    /* 2. Adaptive Arm Relaxation (handles both T-Pose VRM/Mixamo and A-Pose MMD automatically!) */
-    const float desired_drop = 1.15f; /* ~66 degrees below horizontal = natural relaxed standing pose */
-    float add_drop_l = um_clampf(desired_drop - m->arm_rest_drop_l, 0.0f, 1.25f);
-    float add_drop_r = um_clampf(desired_drop - m->arm_rest_drop_r, 0.0f, 1.25f);
+        for (int slot = 0; slot < UNI_H_COUNT; slot++) {
+            int bi = m->human_bone[slot];
+            if (bi < 0) continue;
+            float qd[4], pd[3];
+            if (vmd_sample_bone(st->vmd, (UniHumanBone)slot, st->vmd_time, st->vmd_loop, qd, pd)) {
+                apply_world_delta(m, st, bi, qd);
+                if (slot == UNI_H_HIPS && st->vmd->has_hips_pos) {
+                    st->bone_t[3*bi]     += pd[0];
+                    st->bone_t[3*bi + 1] += pd[1];
+                    st->bone_t[3*bi + 2] += pd[2];
+                }
+            }
+        }
+        for (int e = 0; e < UNI_E_COUNT; e++) {
+            float w = vmd_sample_morph(st->vmd, (UniExprSlot)e, st->vmd_time, st->vmd_loop);
+            if (w > 0.001f) set_expr(m, st, (UniExprSlot)e, w);
+        }
+    } else if (st->gesture_kind == 11) {
+        /* Preset 11: Clean T-Pose / Rest-Pose Calibration */
+    } else {
+        /* 1. Natural breathing + gentle anime idle sway (attenuated when manual_pose_lock is active) */
+        float idle_k = st->manual_pose_lock ? 0.15f : 1.0f;
+        float breath = sinf(t * 1.85f) * idle_k;
+        float sway   = sinf(t * 0.85f) * idle_k;
+        float sway2  = cosf(t * 1.15f) * idle_k;
 
-    /* Character faces +Z, left arm is along +X, right arm is along -X.
-     * Rotating around +Z by negative angle drops +X arm down toward -Y; positive angle drops -X arm down toward -Y. */
-    float l_arm_roll  = -add_drop_l - breath * 0.025f;
-    float r_arm_roll  =  add_drop_r + breath * 0.025f;
-    float l_arm_yaw   =  0.08f + sway * 0.025f;
-    float r_arm_yaw   = -0.08f + sway * 0.025f;
-    float l_fore_yaw  =  0.18f + breath * 0.02f;
-    float r_fore_yaw  = -0.18f - breath * 0.02f;
-    float l_fore_roll =  0.06f;
-    float r_fore_roll = -0.06f;
+        if (h_hips >= 0) {
+            st->bone_t[3*h_hips + 1] += breath * 0.0045f;
+            apply_world_euler(m, st, h_hips, sway * 0.025f, 0.0f, sway * 0.015f);
+        }
+        if (h_spine >= 0) {
+            apply_world_euler(m, st, h_spine, -sway * 0.02f + st->cur_look_yaw * 0.14f,
+                              breath * 0.018f + st->cur_look_pitch * 0.12f, -sway * 0.018f);
+        }
+        if (h_chest >= 0 && h_chest != h_spine) {
+            apply_world_euler(m, st, h_chest, st->cur_look_yaw * 0.16f,
+                              breath * 0.022f + st->cur_look_pitch * 0.12f, sway2 * 0.014f);
+        }
+        if (h_neck >= 0) {
+            apply_world_euler(m, st, h_neck, st->cur_look_yaw * 0.28f,
+                              st->cur_look_pitch * 0.28f - breath * 0.010f, sway * 0.012f);
+        }
+        if (h_head >= 0) {
+            apply_world_euler(m, st, h_head, st->cur_look_yaw * 0.42f + sinf(t * 0.55f) * 0.03f * idle_k,
+                              st->cur_look_pitch * 0.42f + cosf(t * 0.72f) * 0.02f * idle_k, sinf(t * 0.62f) * 0.028f * idle_k);
+        }
+        if (h_le >= 0) apply_world_euler(m, st, h_le, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
+        if (h_re >= 0) apply_world_euler(m, st, h_re, st->cur_look_yaw * 0.18f, st->cur_look_pitch * 0.14f, 0.0f);
 
-    /* 3. Interactive Gestures (Wave / Nod / Cheer / Shy / Think) */
-    if (st->gesture_kind > 0) {
-        st->gesture_timer += dt;
-        float env = smooth_env(st->gesture_timer, st->gesture_duration, 0.32, 0.45);
-        if (st->gesture_timer >= st->gesture_duration) {
-            st->gesture_kind = 0;
-        } else if (st->gesture_kind == 1) {
-            /* Cheerful Right-Hand Wave (arm raised outward to the side, forearm waving cleanly beside face) */
-            float wave = sinf((float)st->gesture_timer * 7.5f);
-            r_arm_roll  = r_arm_roll * (1.0f - env) + (-0.52f) * env;
-            r_arm_yaw   = r_arm_yaw  * (1.0f - env) + ( 0.28f) * env;
-            r_fore_roll = r_fore_roll * (1.0f - env) + (-0.72f + 0.28f * wave) * env;
-            r_fore_yaw  = r_fore_yaw  * (1.0f - env) + ( 0.55f) * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, -0.05f * env, 0.10f * env);
-            if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.22f * wave * env);
-        } else if (st->gesture_kind == 2) {
-            /* Warm Friendly Nod */
-            float nod = sinf((float)st->gesture_timer * 5.2f) * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.0f, 0.20f * nod, 0.06f * env);
-            if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.0f, 0.06f * env, 0.0f);
-        } else if (st->gesture_kind == 3) {
-            /* Surprised / Energetic Jump-Bounce */
-            float pop = sinf((float)st->gesture_timer * 6.0f) * env;
-            if (h_hips >= 0) st->bone_t[3*h_hips + 1] += fabsf(pop) * 0.025f;
-            l_arm_roll += 0.38f * env;
-            r_arm_roll -= 0.38f * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.0f, -0.10f * env, 0.0f);
-        } else if (st->gesture_kind == 4) {
-            /* Shy head tilt + hands close */
-            l_arm_yaw += 0.32f * env; r_arm_yaw -= 0.32f * env;
-            l_fore_yaw += 0.45f * env; r_fore_yaw -= 0.45f * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, -0.12f * env, 0.12f * env, -0.14f * env);
-        } else if (st->gesture_kind == 5) {
-            /* Thinking pose */
-            r_arm_yaw  += 0.45f * env;
-            r_arm_roll -= 0.55f * env;
-            r_fore_yaw += 0.85f * env;
-            if (h_head >= 0) apply_world_euler(m, st, h_head, 0.10f * env, 0.08f * env, 0.15f * env);
+        /* 2. Adaptive Arm Relaxation */
+        const float desired_drop = 1.15f;
+        float add_drop_l = um_clampf(desired_drop - m->arm_rest_drop_l, 0.0f, 1.25f);
+        float add_drop_r = um_clampf(desired_drop - m->arm_rest_drop_r, 0.0f, 1.25f);
+        float l_arm_roll  = -add_drop_l - breath * 0.025f;
+        float r_arm_roll  =  add_drop_r + breath * 0.025f;
+        float l_arm_yaw   =  0.08f + sway * 0.025f;
+        float r_arm_yaw   = -0.08f + sway * 0.025f;
+        float l_fore_yaw  =  0.18f + breath * 0.02f;
+        float r_fore_yaw  = -0.18f - breath * 0.02f;
+        float l_fore_roll =  0.06f;
+        float r_fore_roll = -0.06f;
+
+        /* 3. 11 Expressive Action & Pose Presets */
+        if (st->gesture_kind > 0) {
+            st->gesture_timer += dt;
+            float env = st->action_loop
+                ? um_clampf((float)(st->gesture_timer / 0.35), 0.0f, 1.0f)
+                : smooth_env(st->gesture_timer, st->gesture_duration, 0.30, 0.45);
+            if (!st->action_loop && st->gesture_timer >= st->gesture_duration) {
+                st->gesture_kind = 0;
+            } else {
+                float gt = (float)st->gesture_timer;
+                switch (st->gesture_kind) {
+                case 1: { /* 开心挥手 Wave */
+                    float wave = sinf(gt * 7.5f);
+                    r_arm_roll  = r_arm_roll  * (1.0f - env) + (-0.52f) * env;
+                    r_arm_yaw   = r_arm_yaw   * (1.0f - env) + ( 0.28f) * env;
+                    r_fore_roll = r_fore_roll * (1.0f - env) + (-0.72f + 0.28f * wave) * env;
+                    r_fore_yaw  = r_fore_yaw  * (1.0f - env) + ( 0.55f) * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * env, -0.05f * env, 0.10f * env);
+                    if (h_rh >= 0)   apply_world_euler(m, st, h_rh, 0.0f, 0.0f, 0.22f * wave * env);
+                    break;
+                }
+                case 2: { /* 温柔点头 Nod */
+                    float nod = sinf(gt * 5.2f) * env;
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, 0.0f, 0.20f * nod, 0.06f * env);
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, 0.0f, 0.06f * env, 0.0f);
+                    break;
+                }
+                case 3: { /* 元气欢呼 Cheer */
+                    float pop = fabsf(sinf(gt * 6.0f)) * env;
+                    if (h_hips >= 0) st->bone_t[3*h_hips + 1] += pop * 0.032f;
+                    l_arm_roll = l_arm_roll * (1.0f - env) + ( 0.65f + 0.12f * sinf(gt * 6.0f)) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + (-0.65f - 0.12f * sinf(gt * 6.0f)) * env;
+                    l_fore_roll = 0.25f * env; r_fore_roll = -0.25f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.0f, -0.10f * env, 0.06f * sinf(gt * 3.0f) * env);
+                    set_expr(m, st, UNI_E_HAPPY, 0.85f * env);
+                    break;
+                }
+                case 4: { /* 害羞抱臂 Shy */
+                    l_arm_yaw += 0.36f * env; r_arm_yaw -= 0.36f * env;
+                    l_fore_yaw += 0.58f * env; r_fore_yaw -= 0.58f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, -0.14f * env, 0.14f * env, -0.15f * env);
+                    set_expr(m, st, UNI_E_RELAXED, 0.55f * env);
+                    break;
+                }
+                case 5: { /* 托腮思考 Think */
+                    r_arm_yaw  += 0.45f * env;
+                    r_arm_roll -= 0.55f * env;
+                    r_fore_yaw += 0.90f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.10f * env, 0.08f * env, 0.16f * env);
+                    break;
+                }
+                case 6: { /* 优雅鞠躬 Bow */
+                    if (h_spine >= 0) apply_world_euler(m, st, h_spine, 0.0f, 0.32f * env, 0.0f);
+                    if (h_chest >= 0 && h_chest != h_spine) apply_world_euler(m, st, h_chest, 0.0f, 0.26f * env, 0.0f);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, 0.0f, 0.18f * env, 0.0f);
+                    l_arm_yaw += 0.28f * env; r_arm_yaw -= 0.28f * env;
+                    l_fore_yaw += 0.45f * env; r_fore_yaw -= 0.45f * env;
+                    set_expr(m, st, UNI_E_RELAXED, 0.70f * env);
+                    break;
+                }
+                case 7: { /* 叉腰得意 Sassy */
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.52f) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.52f) * env;
+                    l_fore_roll = -0.88f * env; r_fore_roll = 0.88f * env;
+                    l_fore_yaw  =  0.22f * env; r_fore_yaw  = -0.22f * env;
+                    if (h_hips >= 0)  apply_world_euler(m, st, h_hips, 0.14f * env, 0.0f, -0.08f * env);
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -0.10f * env, -0.05f * env, 0.06f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, -0.06f * env, -0.06f * env, 0.10f * env);
+                    set_expr(m, st, UNI_E_HAPPY, 0.60f * env);
+                    break;
+                }
+                case 8: { /* 乖巧坐姿 Sit */
+                    if (h_hips >= 0) st->bone_t[3*h_hips + 1] -= 0.38f * env;
+                    if (h_lul >= 0) apply_world_euler(m, st, h_lul,  0.08f * env, -1.42f * env,  0.06f * env);
+                    if (h_rul >= 0) apply_world_euler(m, st, h_rul, -0.08f * env, -1.42f * env, -0.06f * env);
+                    if (h_lll >= 0) apply_world_euler(m, st, h_lll,  0.0f,         1.45f * env,  0.0f);
+                    if (h_rll >= 0) apply_world_euler(m, st, h_rll,  0.0f,         1.45f * env,  0.0f);
+                    l_arm_yaw += 0.25f * env; r_arm_yaw -= 0.25f * env;
+                    l_fore_yaw += 0.35f * env; r_fore_yaw -= 0.35f * env;
+                    break;
+                }
+                case 9: { /* 猫爪卖萌 Cute */
+                    float bob = sinf(gt * 4.0f) * env;
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.45f) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.45f) * env;
+                    l_arm_yaw += 0.45f * env; r_arm_yaw -= 0.45f * env;
+                    l_fore_yaw += 1.05f * env; r_fore_yaw -= 1.05f * env;
+                    l_fore_roll = 0.55f * env; r_fore_roll = -0.55f * env;
+                    if (h_head >= 0) apply_world_euler(m, st, h_head, 0.08f * bob, 0.06f * env, 0.16f * env);
+                    set_expr(m, st, UNI_E_HAPPY, 0.80f * env);
+                    break;
+                }
+                case 10: { /* 律动轻舞 Dance Groove */
+                    float beat = sinf(gt * 5.2f);
+                    float half = sinf(gt * 2.6f);
+                    if (h_hips >= 0) {
+                        st->bone_t[3*h_hips + 1] += fabsf(beat) * 0.025f * env;
+                        apply_world_euler(m, st, h_hips, half * 0.18f * env, 0.0f, half * 0.10f * env);
+                    }
+                    if (h_chest >= 0) apply_world_euler(m, st, h_chest, -half * 0.14f * env, beat * 0.06f * env, -half * 0.08f * env);
+                    if (h_head >= 0)  apply_world_euler(m, st, h_head, half * 0.12f * env, beat * 0.08f * env, half * 0.14f * env);
+                    l_arm_roll = l_arm_roll * (1.0f - env) + (-0.55f + 0.45f * half) * env;
+                    r_arm_roll = r_arm_roll * (1.0f - env) + ( 0.55f + 0.45f * half) * env;
+                    l_fore_yaw += (0.55f + 0.35f * beat) * env;
+                    r_fore_yaw -= (0.55f - 0.35f * beat) * env;
+                    set_expr(m, st, UNI_E_HAPPY, 0.55f * env);
+                    break;
+                }
+                default: break;
+                }
+            }
+        }
+
+        if (h_lsh >= 0) apply_world_euler(m, st, h_lsh, 0.0f, 0.0f, -breath * 0.015f);
+        if (h_rsh >= 0) apply_world_euler(m, st, h_rsh, 0.0f, 0.0f,  breath * 0.015f);
+        if (h_lua >= 0) apply_world_euler(m, st, h_lua, l_arm_yaw, 0.0f, l_arm_roll);
+        if (h_rua >= 0) apply_world_euler(m, st, h_rua, r_arm_yaw, 0.0f, r_arm_roll);
+        if (h_lla >= 0) apply_world_euler(m, st, h_lla, l_fore_yaw, 0.0f, l_fore_roll);
+        if (h_rla >= 0) apply_world_euler(m, st, h_rla, r_fore_yaw, 0.0f, r_fore_roll);
+        if (h_lh  >= 0) apply_world_euler(m, st, h_lh,  0.0f, 0.0f, -0.05f);
+        if (h_rh  >= 0) apply_world_euler(m, st, h_rh,  0.0f, 0.0f,  0.05f);
+    }
+
+    /* 3.5 Interactive 3D Touch Recoil Impulse (damped spring oscillation!) */
+    if (st->touch_timer > 0.0) {
+        st->touch_timer += dt;
+        double tt = st->touch_timer;
+        if (tt > 1.4) {
+            st->touch_timer = 0.0;
+        } else {
+            float damp = expf((float)(-tt * 4.2)) * sinf((float)(tt * 11.5));
+            float hold = expf((float)(-tt * 2.5));
+            if (h_hips >= 0) st->bone_t[3*h_hips + 1] += st->touch_bounce * damp;
+            if (h_head >= 0) apply_world_euler(m, st, h_head,
+                                               st->touch_recoil_yaw * hold,
+                                               st->touch_recoil_pitch * hold,
+                                               st->touch_recoil_roll * hold);
+            if (h_chest >= 0) apply_world_euler(m, st, h_chest,
+                                                st->touch_recoil_yaw * 0.35f * damp,
+                                                st->touch_recoil_pitch * 0.45f * damp,
+                                                st->touch_recoil_roll * 0.35f * damp);
         }
     }
 
-    if (h_lsh >= 0) apply_world_euler(m, st, h_lsh, 0.0f, 0.0f, -breath * 0.015f);
-    if (h_rsh >= 0) apply_world_euler(m, st, h_rsh, 0.0f, 0.0f,  breath * 0.015f);
-    if (h_lua >= 0) apply_world_euler(m, st, h_lua, l_arm_yaw, 0.0f, l_arm_roll);
-    if (h_rua >= 0) apply_world_euler(m, st, h_rua, r_arm_yaw, 0.0f, r_arm_roll);
-    if (h_lla >= 0) apply_world_euler(m, st, h_lla, l_fore_yaw, 0.0f, l_fore_roll);
-    if (h_rla >= 0) apply_world_euler(m, st, h_rla, r_fore_yaw, 0.0f, r_fore_roll);
-    if (h_lh  >= 0) apply_world_euler(m, st, h_lh,  0.0f, 0.0f, -0.05f);
-    if (h_rh  >= 0) apply_world_euler(m, st, h_rh,  0.0f, 0.0f,  0.05f);
+    /* 3.8 Manual Pose Studio Bone & Hips Overrides (additive world-space delta!) */
+    if (h_hips >= 0 && fabsf(st->manual_hips_y) > 1e-4f) {
+        st->bone_t[3*h_hips + 1] += st->manual_hips_y;
+    }
+    for (int slot = 0; slot < UNI_H_COUNT; slot++) {
+        const float *mr = st->manual_rot[slot];
+        if (fabsf(mr[0]) + fabsf(mr[1]) + fabsf(mr[2]) > 1e-4f) {
+            int bi = m->human_bone[slot];
+            if (bi >= 0) apply_world_euler(m, st, bi, mr[0], mr[1], mr[2]);
+        }
+    }
 
-    /* 4. Facial Expressions (Auto-blink + Mood BlendShapes) */
+    /* 4. Facial Expressions (Auto-blink + Mood BlendShapes + Manual Studio Expressions) */
     if (st->auto_blink) {
         if (!st->blink_active) {
             st->blink_timer -= dt;
@@ -767,19 +997,15 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
                 st->blink_phase = 0.0;
             }
         } else {
-            st->blink_phase += dt / 0.18; /* crisp 180ms anime blink */
+            st->blink_phase += dt / 0.18;
             if (st->blink_phase >= 1.0) {
                 st->blink_active = 0;
                 st->blink_timer = 2.4 + urand01(&st->rng) * 3.8;
             } else {
                 float bw = sinf((float)(st->blink_phase * M_PI));
                 bw = bw * bw;
-                if (m->expr_morph[UNI_E_BLINK] >= 0) {
-                    set_expr(m, st, UNI_E_BLINK, bw);
-                } else {
-                    set_expr(m, st, UNI_E_BLINK_L, bw);
-                    set_expr(m, st, UNI_E_BLINK_R, bw);
-                }
+                if (m->expr_morph[UNI_E_BLINK] >= 0) set_expr(m, st, UNI_E_BLINK, bw);
+                else { set_expr(m, st, UNI_E_BLINK_L, bw); set_expr(m, st, UNI_E_BLINK_R, bw); }
             }
         }
     }
@@ -800,6 +1026,9 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             default: break;
             }
         }
+    }
+    for (int e = 0; e < UNI_E_COUNT; e++) {
+        if (st->manual_expr[e] > 0.001f) set_expr(m, st, (UniExprSlot)e, st->manual_expr[e]);
     }
 
     /* 5. Forward Kinematics (Pre-Physics) */

@@ -31,6 +31,7 @@ STRIP="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
   "$ROOT_DIR/engine/universal/uni_spring.c" \
   "$ROOT_DIR/engine/universal/glb_vrm_loader.c" \
   "$ROOT_DIR/engine/universal/pmx_loader.c" \
+  "$ROOT_DIR/engine/universal/vmd_loader.c" \
   "$ROOT_DIR/engine/universal/anydoll_demo.c" \
   "$ROOT_DIR/engine/universal/uni_gl.c" \
   "$ROOT_DIR/engine/bridge/anydoll_engine.c" \
@@ -47,8 +48,8 @@ echo "[2/6] Compiling Android resources with aapt2..."
   --java "$WORK_DIR/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 2 \
-  --version-name "1.1.0" \
+  --version-code 3 \
+  --version-name "2.0.0" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res_compiled/res.zip"
 
@@ -72,7 +73,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=AnyDoll3D,O=AnyDoll3D,C=CN" >/dev/null 2>&1
 fi
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$WORK_DIR/unaligned.apk" "$WORK_DIR/aligned.apk"
-APK_OUT="$OUT_DIR/AnyDoll3D_v1.1.0_arm64_debug.apk"
+APK_OUT="$OUT_DIR/AnyDoll3D_v2.0.0_arm64_debug.apk"
 "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey --out "$APK_OUT" "$WORK_DIR/aligned.apk"
 "$BUILD_TOOLS/apksigner" verify --verbose "$APK_OUT"

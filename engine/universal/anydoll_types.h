@@ -223,6 +223,17 @@ typedef struct UniModel {
     float arm_rest_drop_r;     /* measured rest angle of right arm below horizontal (radians) */
 } UniModel;
 
+typedef enum UniTouchZone {
+    UNI_ZONE_NONE  = 0,
+    UNI_ZONE_HEAD  = 1,   /* 摸头 */
+    UNI_ZONE_FACE  = 2,   /* 戳脸 */
+    UNI_ZONE_TORSO = 3,   /* 点身体/胸口 */
+    UNI_ZONE_HAND  = 4,   /* 牵手/手臂 */
+    UNI_ZONE_LEGS  = 5    /* 裙摆/腿部 */
+} UniTouchZone;
+
+typedef struct VmdMotion VmdMotion;
+
 typedef struct UniAnimState {
     double time;
     double blink_timer;
@@ -235,29 +246,51 @@ typedef struct UniAnimState {
     UniMood mood;
     double mood_timer;
     double mood_duration;
-    int gesture_kind;          /* 0=none, 1=wave, 2=nod, 3=cheer, 4=shy, 5=think */
+    int gesture_kind;          /* 0..11 action/pose presets */
+    int action_loop;           /* 1 = hold/loop current pose/action continuously */
     double gesture_timer;
     double gesture_duration;
 
-    float target_look_yaw;     /* radians, [-0.65, 0.65] */
-    float target_look_pitch;   /* radians, [-0.40, 0.40] */
+    /* 3D interactive touch spring recoil & hair/skirt swipe impulse */
+    UniTouchZone last_zone;
+    double touch_timer;
+    float touch_recoil_yaw;
+    float touch_recoil_pitch;
+    float touch_recoil_roll;
+    float touch_bounce;
+    float spring_impulse[3];
+
+    /* Manual Pose & Expression Studio overrides (user can pose ANY joint & expression!) */
+    float manual_rot[UNI_H_COUNT][3];   /* [yaw, pitch, roll] radians */
+    float manual_expr[UNI_E_COUNT];     /* [0..1] blendshape weight */
+    float manual_hips_y;                /* vertical body offset in meters */
+    int   manual_pose_lock;             /* 1 = pause idle sway for precise manual posing */
+
+    /* Active VMD motion/dance playback (optional, owned externally by engine) */
+    const VmdMotion *vmd;
+    double vmd_time;
+    int    vmd_playing;
+    int    vmd_loop;
+
+    float target_look_yaw;
+    float target_look_pitch;
     float cur_look_yaw;
     float cur_look_pitch;
-    float gyro_x;              /* smoothed phone tilt X */
-    float gyro_y;              /* smoothed phone tilt Y */
+    float gyro_x;
+    float gyro_y;
 
     uint32_t rng;
 
     /* Per-frame runtime arrays (sized to model) */
-    float *bone_t;             /* n_bones * 3 */
-    float *bone_q;             /* n_bones * 4 */
-    float *bone_s;             /* n_bones * 3 */
-    float *bone_world;         /* n_bones * 16 */
-    float *bone_skin;          /* n_bones * 16 */
-    float *morph_weights;      /* n_morphs */
-    float *morphed_pos;        /* n_verts * 3 */
-    float *skinned_pos;        /* n_verts * 3 */
-    float *skinned_nrm;        /* n_verts * 3 */
+    float *bone_t;
+    float *bone_q;
+    float *bone_s;
+    float *bone_world;
+    float *bone_skin;
+    float *morph_weights;
+    float *morphed_pos;
+    float *skinned_pos;
+    float *skinned_nrm;
 } UniAnimState;
 
 /* Lifecycle & model loaders */
@@ -269,12 +302,18 @@ int  uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, si
 int  uni_load_pmx_file(UniModel *m, const char *path, char *err, size_t errlen);
 int  uni_build_demo_mascot(UniModel *m, char *err, size_t errlen);
 
-/* Animation, retargeting, skinning & spring physics */
+/* Animation, retargeting, skinning, touch interaction, Pose Studio & spring physics */
 int  uni_anim_init(UniAnimState *st, const UniModel *m);
 void uni_anim_free(UniAnimState *st);
 void uni_anim_reset_springs(UniModel *m, const UniAnimState *st);
 void uni_anim_trigger_mood(UniAnimState *st, UniMood mood, double duration_s);
 void uni_anim_trigger_gesture(UniAnimState *st, int gesture_kind, double duration_s);
+void uni_anim_set_action_preset(UniAnimState *st, int preset_0_to_11, int hold_loop);
+void uni_anim_set_manual_bone(UniAnimState *st, int human_slot, float yaw, float pitch, float roll);
+void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight);
+void uni_anim_reset_manual(UniAnimState *st);
+void uni_anim_touch_zone(UniAnimState *st, UniTouchZone zone, float rel_x, float rel_y);
+void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz);
 void uni_anim_set_look(UniAnimState *st, float yaw_rad, float pitch_rad);
 void uni_anim_set_gyro(UniAnimState *st, float gx, float gy);
 void uni_anim_step(UniAnimState *st, UniModel *m, double dt);

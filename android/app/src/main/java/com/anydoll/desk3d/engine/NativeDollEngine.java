@@ -12,11 +12,22 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Pure-JNI wrapper around libanydoll_core.so (Robin-in-C ZZZ Native + Universal VRM/GLB/PMX Engine).
+ * Pure-JNI wrapper around libanydoll_core.so (v2.0.0: Robin-in-C ZZZ Native + Universal VRM/GLB/PMX/VMD Engine).
  */
 public final class NativeDollEngine {
     private static final String TAG = "AnyDoll3D";
-    private static final int MAX_TEX_DIM = 2048;
+    private static final int MAX_TEX_DIM = 4096;
+
+    public static final int MODE_NONE = 0;
+    public static final int MODE_UNIVERSAL = 1;
+    public static final int MODE_ROBIN_PACK = 2;
+
+    public static final int ZONE_NONE = 0;
+    public static final int ZONE_HEAD = 1;
+    public static final int ZONE_FACE = 2;
+    public static final int ZONE_TORSO = 3;
+    public static final int ZONE_HAND = 4;
+    public static final int ZONE_LEGS = 5;
 
     static {
         System.loadLibrary("anydoll_core");
@@ -55,6 +66,18 @@ public final class NativeDollEngine {
         return handle != 0L ? nativeLoadRobinPack(handle, packPath, lookSidePath) : "engine destroyed";
     }
 
+    public synchronized String loadVmd(String vmdPath) {
+        return handle != 0L ? nativeLoadVmd(handle, vmdPath) : "engine destroyed";
+    }
+
+    public synchronized void stopVmd() {
+        if (handle != 0L) nativeStopVmd(handle);
+    }
+
+    public synchronized boolean hasVmd() {
+        return handle != 0L && nativeHasVmd(handle);
+    }
+
     public synchronized String glInit(int w, int h, int gpuTier) {
         return handle != 0L ? nativeGlInit(handle, w, h, gpuTier) : "engine destroyed";
     }
@@ -87,6 +110,24 @@ public final class NativeDollEngine {
         if (handle != 0L) nativePreset(handle, p);
     }
 
+    public synchronized float[] getCamera() {
+        if (handle == 0L) return new float[5];
+        float[] c = nativeGetCamera(handle);
+        return (c != null && c.length == 5) ? c : new float[5];
+    }
+
+    public synchronized void setCamera(float yaw, float pitch, float zoom, float panX, float panY) {
+        if (handle != 0L) nativeSetCamera(handle, yaw, pitch, zoom, panX, panY);
+    }
+
+    public synchronized int touchAt(float normX, float normY) {
+        return handle != 0L ? nativeTouchAt(handle, normX, normY) : ZONE_NONE;
+    }
+
+    public synchronized void swipeImpulse(float dx, float dy) {
+        if (handle != 0L) nativeSwipeImpulse(handle, dx, dy);
+    }
+
     public synchronized void triggerMood(int mood) {
         if (handle != 0L) nativeTriggerMood(handle, mood);
     }
@@ -97,6 +138,58 @@ public final class NativeDollEngine {
 
     public synchronized void tapReact() {
         if (handle != 0L) nativeTapReact(handle);
+    }
+
+    public synchronized void setActionPreset(int preset, boolean loop) {
+        if (handle != 0L) nativeSetActionPreset(handle, preset, loop);
+    }
+
+    public synchronized int getClipCount() {
+        return handle != 0L ? nativeClipCount(handle) : 0;
+    }
+
+    public synchronized String getClipName(int idx) {
+        return handle != 0L ? nativeClipName(handle, idx) : "";
+    }
+
+    public synchronized int getFaceCount() {
+        return handle != 0L ? nativeFaceCount(handle) : 0;
+    }
+
+    public synchronized String getFaceName(int idx) {
+        return handle != 0L ? nativeFaceName(handle, idx) : "";
+    }
+
+    public synchronized void playFace(int idx) {
+        if (handle != 0L) nativePlayFace(handle, idx);
+    }
+
+    public synchronized void setPaused(boolean paused) {
+        if (handle != 0L) nativeSetPaused(handle, paused);
+    }
+
+    public synchronized void setManualBone(int slot, float yaw, float pitch, float roll) {
+        if (handle != 0L) nativeSetManualBone(handle, slot, yaw, pitch, roll);
+    }
+
+    public synchronized void setManualExpr(int slot, float weight) {
+        if (handle != 0L) nativeSetManualExpr(handle, slot, weight);
+    }
+
+    public synchronized void setManualHipsY(float y) {
+        if (handle != 0L) nativeSetManualHipsY(handle, y);
+    }
+
+    public synchronized void setPoseLock(boolean lock) {
+        if (handle != 0L) nativeSetPoseLock(handle, lock);
+    }
+
+    public synchronized void resetManual() {
+        if (handle != 0L) nativeResetManual(handle);
+    }
+
+    public synchronized void setQuality(int level, float sharpen) {
+        if (handle != 0L) nativeSetQuality(handle, level, sharpen);
     }
 
     public synchronized void setGyro(float gx, float gy) {
@@ -112,6 +205,10 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeSetOptions(handle, bgTheme, floor, outline, physics, blink, look);
     }
 
+    public synchronized int getMode() {
+        return handle != 0L ? nativeMode(handle) : MODE_NONE;
+    }
+
     public synchronized String getSummary() {
         return handle != 0L ? nativeSummary(handle) : "";
     }
@@ -119,7 +216,6 @@ public final class NativeDollEngine {
     /**
      * Decodes all embedded (GLB/VRM) or external (PMX/Robin WebP/PNG/JPG/BMP/TGA) textures
      * using Android's hardware-accelerated BitmapFactory (+ pure-Java TGA fallback) and uploads to GL.
-     * Pass flipY=true for Robin-in-C WebP textures (stored top-to-bottom while Robin UVs expect bottom-to-top).
      */
     public synchronized int uploadAllTextures(File modelDir, boolean flipY) {
         if (handle == 0L) return 0;
@@ -200,15 +296,11 @@ public final class NativeDollEngine {
 
     private static Bitmap decodeFileSafe(File file) {
         String lower = file.getName().toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".tga")) {
-            return decodeTga(file);
-        }
+        if (lower.endsWith(".tga")) return decodeTga(file);
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return decodeTga(file);
-        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return decodeTga(file);
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = computeSampleSize(bounds.outWidth, bounds.outHeight);
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
@@ -261,7 +353,6 @@ public final class NativeDollEngine {
         File f = idx.get(lower);
         if (f != null) return f;
 
-        /* Robin-in-C pack references textures/*.rtex while web/mobile packs use *.webp or *.png */
         if (lower.endsWith(".rtex")) {
             String baseNoExt = lower.substring(0, lower.length() - 5);
             String[] exts = {".webp", ".png", ".jpg", ".jpeg"};
@@ -281,7 +372,6 @@ public final class NativeDollEngine {
         return idx.get("stem:" + stem);
     }
 
-    /** Minimal pure-Java uncompressed/RLE 24/32-bit TGA decoder for legacy MMD PMX textures. */
     private static Bitmap decodeTga(File file) {
         try (FileInputStream fis = new FileInputStream(file)) {
             byte[] data = new byte[(int) Math.min(file.length(), 32 * 1024 * 1024)];
@@ -309,15 +399,11 @@ public final class NativeDollEngine {
             int total = w * h;
             if (imgType == 2) {
                 while (pxIdx < total && pos + bytesPerPx <= read) {
-                    int b = data[pos] & 0xFF;
-                    int g = data[pos + 1] & 0xFF;
-                    int r = data[pos + 2] & 0xFF;
+                    int b = data[pos] & 0xFF, g = data[pos + 1] & 0xFF, r = data[pos + 2] & 0xFF;
                     int a = bytesPerPx == 4 ? (data[pos + 3] & 0xFF) : 255;
                     pos += bytesPerPx;
-                    int row = pxIdx / w;
-                    int col = pxIdx % w;
-                    int dstRow = topDown ? row : (h - 1 - row);
-                    pixels[dstRow * w + col] = (a << 24) | (r << 16) | (g << 8) | b;
+                    int row = pxIdx / w, col = pxIdx % w;
+                    pixels[(topDown ? row : (h - 1 - row)) * w + col] = (a << 24) | (r << 16) | (g << 8) | b;
                     pxIdx++;
                 }
             } else {
@@ -358,6 +444,9 @@ public final class NativeDollEngine {
     private static native String nativeLoadGlbVrm(long h, String path);
     private static native String nativeLoadPmx(long h, String path);
     private static native String nativeLoadRobinPack(long h, String packPath, String lookSidePath);
+    private static native String nativeLoadVmd(long h, String vmdPath);
+    private static native void nativeStopVmd(long h);
+    private static native boolean nativeHasVmd(long h);
     private static native String nativeGlInit(long h, int w, int hgt, int tier);
     private static native void nativeGlResize(long h, int w, int hgt);
     private static native void nativeGlRelease(long h);
@@ -371,12 +460,30 @@ public final class NativeDollEngine {
     private static native void nativePan(long h, float dx, float dy);
     private static native void nativeZoom(long h, float delta);
     private static native void nativePreset(long h, int preset);
+    private static native float[] nativeGetCamera(long h);
+    private static native void nativeSetCamera(long h, float yaw, float pitch, float zoom, float panX, float panY);
+    private static native int nativeTouchAt(long h, float nx, float ny);
+    private static native void nativeSwipeImpulse(long h, float dx, float dy);
     private static native void nativeTriggerMood(long h, int mood);
     private static native void nativeTriggerGesture(long h, int g);
     private static native void nativeTapReact(long h);
+    private static native void nativeSetActionPreset(long h, int preset, boolean loop);
+    private static native int nativeClipCount(long h);
+    private static native String nativeClipName(long h, int idx);
+    private static native int nativeFaceCount(long h);
+    private static native String nativeFaceName(long h, int idx);
+    private static native void nativePlayFace(long h, int idx);
+    private static native void nativeSetPaused(long h, boolean paused);
+    private static native void nativeSetManualBone(long h, int slot, float yaw, float pitch, float roll);
+    private static native void nativeSetManualExpr(long h, int slot, float weight);
+    private static native void nativeSetManualHipsY(long h, float y);
+    private static native void nativeSetPoseLock(long h, boolean lock);
+    private static native void nativeResetManual(long h);
+    private static native void nativeSetQuality(long h, int level, float sharpen);
     private static native void nativeSetGyro(long h, float gx, float gy);
     private static native void nativeSetLook(long h, float yaw, float pitch);
     private static native void nativeSetOptions(long h, int bg, boolean floor, boolean outline,
                                                 boolean physics, boolean blink, boolean look);
+    private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }

@@ -1,4 +1,4 @@
-/* uni_gl.c: OpenGL ES 3.0 / OpenGL 3.3 renderer for universal VRM / GLB / PMX / Demo models. */
+/* uni_gl.c: 2K/4K Crisp OpenGL ES 3.0 / GL 3.3 Renderer with 2K PCF Shadows, 4x MSAA, 16x Aniso & CAS Resolve. */
 #include "uni_gl.h"
 #include "uni_gl_shaders.h"
 #include "uni_math.h"
@@ -26,32 +26,69 @@
   typedef int GLint;
 #endif
 
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+  #define GL_TEXTURE_MAX_ANISOTROPY_EXT     0x84FE
+  #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+
 #define UNI_MAX_TEX 256
 
 struct UniGL {
-    int w, h;
-    int bg_theme;     /* 0=Cyber Dark, 1=Studio Light, 2=Sakura Night, 3=Transparent */
+    int w, h, rw, rh;
+    int bg_theme;
     int show_floor;
     int show_outline;
+    int shadow_size;
+    int msaa_samples;
+    float render_scale;
+    float sharpen;
+    float max_aniso;
     uint32_t n_verts;
     uint32_t n_tex;
-    float *dyn_vb;    /* n_verts * 6 floats (pos3 + nrm3) */
+    float *dyn_vb;
 
     GLuint vao_mesh, vao_empty;
     GLuint vb_dyn, vb_uv, ib;
     GLuint tex[UNI_MAX_TEX];
     GLuint tex_white;
 
-    GLuint prog_bg, prog_floor, prog_toon, prog_outline;
-    /* Uniform locations */
+    GLuint shadow_fbo, shadow_tex;
+    GLuint msaa_fbo, msaa_col_rb, msaa_dep_rb;
+    GLuint res_fbo, res_tex, res_dep_rb;
+
+    GLuint prog_bg, prog_shadow, prog_floor, prog_toon, prog_outline, prog_resolve;
     GLint bg_top, bg_bot;
+    GLint sh_lvp;
     GLint fl_vp, fl_y, fl_col;
-    GLint tn_vp, tn_cam, tn_light, tn_base, tn_shade, tn_rim, tn_emis, tn_shd, tn_flg, tn_tex;
+    GLint tn_vp, tn_lvp, tn_cam, tn_light, tn_base, tn_shade, tn_rim, tn_emis, tn_shd, tn_flg, tn_tex, tn_shtex, tn_shon;
     GLint ol_vp, ol_cam, ol_w, ol_col, ol_flg, ol_shd, ol_tex;
+    GLint rs_tex, rs_cfg;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
     if (err && n) snprintf(err, n, "%s", msg ? msg : "");
+}
+
+void uni_cam_compute_vp(const UniCamera *cam, float aspect, float out_eye[3], float out_view[16], float out_vp[16]) {
+    float asp = aspect > 0.1f ? aspect : 0.5625f;
+    float z = um_clampf(cam->zoom, 0.0f, 1.0f);
+    float dist = cam->dist_full * powf(fmaxf(cam->dist_face / fmaxf(cam->dist_full, 0.2f), 0.05f), z);
+    float cy = cam->center_y + (cam->face_y - cam->center_y) * z;
+    float target[3] = { cam->pan[0], cy + cam->pan[1], 0.0f };
+    float cp = cosf(cam->pitch), sp = sinf(cam->pitch);
+    float sy = sinf(cam->yaw), cyaw = cosf(cam->yaw);
+    float eye[3] = {
+        target[0] + dist * cp * sy,
+        target[1] + dist * sp,
+        target[2] + dist * cp * cyaw
+    };
+    float up[3] = {0.0f, 1.0f, 0.0f};
+    float view[16], proj[16];
+    um_m4_lookat(view, eye, target, up);
+    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, asp, 0.05f, 50.0f);
+    if (out_eye) memcpy(out_eye, eye, 12);
+    if (out_view) memcpy(out_view, view, 64);
+    if (out_vp) um_m4_mul(out_vp, proj, view);
 }
 
 #if UNI_GL_ES || defined(__APPLE__)
@@ -95,6 +132,107 @@ static GLuint make_prog(const char *vs_src, const char *fs_src, char *err, size_
     return p;
 }
 
+static void destroy_fbos(UniGL *g) {
+    GLuint fbs[3] = {g->shadow_fbo, g->msaa_fbo, g->res_fbo};
+    GLuint rbs[3] = {g->msaa_col_rb, g->msaa_dep_rb, g->res_dep_rb};
+    GLuint txs[2] = {g->shadow_tex, g->res_tex};
+    glDeleteFramebuffers(3, fbs);
+    glDeleteRenderbuffers(3, rbs);
+    glDeleteTextures(2, txs);
+    g->shadow_fbo = g->msaa_fbo = g->res_fbo = 0;
+    g->msaa_col_rb = g->msaa_dep_rb = g->res_dep_rb = 0;
+    g->shadow_tex = g->res_tex = 0;
+}
+
+static void rebuild_fbos(UniGL *g) {
+    destroy_fbos(g);
+    int maxd = 4096;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxd);
+    if (maxd > 4096) maxd = 4096;
+
+    /* 1. 2K Shadow Depth FBO */
+    int ssz = g->shadow_size > 256 ? g->shadow_size : 2048;
+    if (ssz > maxd) ssz = maxd;
+    glGenFramebuffers(1, &g->shadow_fbo);
+    glGenTextures(1, &g->shadow_tex);
+    glBindTexture(GL_TEXTURE_2D, g->shadow_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    while (glGetError() != GL_NO_ERROR) {}
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, ssz, ssz, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, g->shadow_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g->shadow_tex, 0);
+    GLenum none = GL_NONE; glDrawBuffers(1, &none); glReadBuffer(GL_NONE);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || glGetError() != GL_NO_ERROR) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, ssz, ssz, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, NULL);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g->shadow_tex, 0);
+    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glDeleteFramebuffers(1, &g->shadow_fbo); glDeleteTextures(1, &g->shadow_tex);
+        g->shadow_fbo = g->shadow_tex = 0;
+    }
+
+    /* 2. Supersampled Color + 4x MSAA FBO */
+    float sc = um_clampf(g->render_scale, 0.75f, 1.5f);
+    int rw = (int)roundf((float)g->w * sc), rh = (int)roundf((float)g->h * sc);
+    if (rw > maxd) { rh = (int)((long long)rh * maxd / rw); rw = maxd; }
+    if (rh > maxd) { rw = (int)((long long)rw * maxd / rh); rh = maxd; }
+    if (rw < 1) rw = 1;
+    if (rh < 1) rh = 1;
+    g->rw = rw; g->rh = rh;
+
+    GLint max_s = 0; glGetIntegerv(GL_MAX_SAMPLES, &max_s);
+    int samples = max_s >= 4 ? 4 : (max_s >= 2 ? 2 : 0);
+
+    glGenFramebuffers(1, &g->res_fbo);
+    glGenTextures(1, &g->res_tex);
+    glBindTexture(GL_TEXTURE_2D, g->res_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, g->res_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->res_tex, 0);
+
+    g->msaa_samples = 0;
+    if (samples >= 2) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glGenFramebuffers(1, &g->msaa_fbo);
+        glGenRenderbuffers(1, &g->msaa_col_rb);
+        glGenRenderbuffers(1, &g->msaa_dep_rb);
+        glBindFramebuffer(GL_FRAMEBUFFER, g->msaa_fbo);
+        glBindRenderbuffer(GL_RENDERBUFFER, g->msaa_col_rb);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, rw, rh);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g->msaa_col_rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, g->msaa_dep_rb);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, rw, rh);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g->msaa_dep_rb);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR) {
+            g->msaa_samples = samples;
+        } else {
+            glDeleteFramebuffers(1, &g->msaa_fbo);
+            glDeleteRenderbuffers(1, &g->msaa_col_rb);
+            glDeleteRenderbuffers(1, &g->msaa_dep_rb);
+            g->msaa_fbo = g->msaa_col_rb = g->msaa_dep_rb = 0;
+        }
+    }
+    if (g->msaa_samples == 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, g->res_fbo);
+        glGenRenderbuffers(1, &g->res_dep_rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, g->res_dep_rb);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, rw, rh);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g->res_dep_rb);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+}
+
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen) {
     if (!m || m->n_verts == 0 || m->n_indices == 0) { set_err(err, errlen, "empty model"); return NULL; }
     UniGL *g = calloc(1, sizeof(UniGL));
@@ -104,25 +242,40 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->bg_theme = 0;
     g->show_floor = 1;
     g->show_outline = 1;
+    g->shadow_size = 2048;
+    g->render_scale = 1.25f;
+    g->sharpen = 0.55f;
+    g->max_aniso = 1.0f;
+    {
+        while (glGetError() != GL_NO_ERROR) {}
+        GLfloat ma = 1.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &ma);
+        if (glGetError() == GL_NO_ERROR && ma > 1.0f) g->max_aniso = ma > 16.0f ? 16.0f : ma;
+    }
+
     g->n_verts = m->n_verts;
     g->n_tex = m->n_textures < UNI_MAX_TEX ? m->n_textures : UNI_MAX_TEX;
     g->dyn_vb = calloc((size_t)m->n_verts * 6, sizeof(float));
     if (!g->dyn_vb) { uni_gl_destroy(g); set_err(err, errlen, "OOM dyn_vb"); return NULL; }
 
     g->prog_bg      = make_prog(UNI_VS_BG, UNI_FS_BG, err, errlen);
+    g->prog_shadow  = make_prog(UNI_VS_SHADOW, UNI_FS_SHADOW, err, errlen);
     g->prog_floor   = make_prog(UNI_VS_FLOOR, UNI_FS_FLOOR, err, errlen);
     g->prog_toon    = make_prog(UNI_VS_SURF, UNI_FS_TOON, err, errlen);
     g->prog_outline = make_prog(UNI_VS_OUTLINE, UNI_FS_OUTLINE, err, errlen);
-    if (!g->prog_bg || !g->prog_floor || !g->prog_toon || !g->prog_outline) {
+    g->prog_resolve = make_prog(UNI_VS_BG, UNI_FS_RESOLVE, err, errlen);
+    if (!g->prog_bg || !g->prog_shadow || !g->prog_floor || !g->prog_toon || !g->prog_outline || !g->prog_resolve) {
         uni_gl_destroy(g); return NULL;
     }
 
     g->bg_top   = glGetUniformLocation(g->prog_bg, "u_bg_top");
     g->bg_bot   = glGetUniformLocation(g->prog_bg, "u_bg_bot");
+    g->sh_lvp   = glGetUniformLocation(g->prog_shadow, "u_light_vp");
     g->fl_vp    = glGetUniformLocation(g->prog_floor, "u_vp");
     g->fl_y     = glGetUniformLocation(g->prog_floor, "u_floor_y");
     g->fl_col   = glGetUniformLocation(g->prog_floor, "u_floor_col");
     g->tn_vp    = glGetUniformLocation(g->prog_toon, "u_vp");
+    g->tn_lvp   = glGetUniformLocation(g->prog_toon, "u_light_vp");
     g->tn_cam   = glGetUniformLocation(g->prog_toon, "u_cam_pos");
     g->tn_light = glGetUniformLocation(g->prog_toon, "u_light_dir");
     g->tn_base  = glGetUniformLocation(g->prog_toon, "u_base_color");
@@ -132,6 +285,8 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->tn_shd   = glGetUniformLocation(g->prog_toon, "u_shading");
     g->tn_flg   = glGetUniformLocation(g->prog_toon, "u_flags");
     g->tn_tex   = glGetUniformLocation(g->prog_toon, "t_base");
+    g->tn_shtex = glGetUniformLocation(g->prog_toon, "t_shadow");
+    g->tn_shon  = glGetUniformLocation(g->prog_toon, "u_shadow_on");
     g->ol_vp    = glGetUniformLocation(g->prog_outline, "u_vp");
     g->ol_cam   = glGetUniformLocation(g->prog_outline, "u_cam_pos");
     g->ol_w     = glGetUniformLocation(g->prog_outline, "u_outline_w");
@@ -139,6 +294,8 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->ol_flg   = glGetUniformLocation(g->prog_outline, "u_flags");
     g->ol_shd   = glGetUniformLocation(g->prog_outline, "u_shading");
     g->ol_tex   = glGetUniformLocation(g->prog_outline, "t_base");
+    g->rs_tex   = glGetUniformLocation(g->prog_resolve, "t_color");
+    g->rs_cfg   = glGetUniformLocation(g->prog_resolve, "u_res");
 
     glGenVertexArrays(1, &g->vao_mesh);
     glGenVertexArrays(1, &g->vao_empty);
@@ -172,7 +329,8 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    /* Upload any pre-decoded RGBA textures (e.g., procedural demo mascot face) */
+    rebuild_fbos(g);
+
     for (uint32_t i = 0; i < g->n_tex; i++) {
         if (m->textures[i].rgba && m->textures[i].width > 0 && m->textures[i].height > 0) {
             uni_gl_set_texture_rgba(g, (int)i, (int)m->textures[i].width, (int)m->textures[i].height,
@@ -184,10 +342,13 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
 
 void uni_gl_destroy(UniGL *g) {
     if (!g) return;
+    destroy_fbos(g);
     if (g->prog_bg) glDeleteProgram(g->prog_bg);
+    if (g->prog_shadow) glDeleteProgram(g->prog_shadow);
     if (g->prog_floor) glDeleteProgram(g->prog_floor);
     if (g->prog_toon) glDeleteProgram(g->prog_toon);
     if (g->prog_outline) glDeleteProgram(g->prog_outline);
+    if (g->prog_resolve) glDeleteProgram(g->prog_resolve);
     if (g->vao_mesh) glDeleteVertexArrays(1, &g->vao_mesh);
     if (g->vao_empty) glDeleteVertexArrays(1, &g->vao_empty);
     if (g->vb_dyn) glDeleteBuffers(1, &g->vb_dyn);
@@ -201,8 +362,22 @@ void uni_gl_destroy(UniGL *g) {
 
 void uni_gl_resize(UniGL *g, int width, int height) {
     if (!g) return;
-    g->w = width > 0 ? width : 1;
-    g->h = height > 0 ? height : 1;
+    int nw = width > 0 ? width : 1, nh = height > 0 ? height : 1;
+    if (g->w == nw && g->h == nh) return;
+    g->w = nw; g->h = nh;
+    rebuild_fbos(g);
+}
+
+void uni_gl_set_quality(UniGL *g, float render_scale, float sharpen, int shadow_size) {
+    if (!g) return;
+    g->sharpen = um_clampf(sharpen, 0.0f, 1.0f);
+    float ns = um_clampf(render_scale, 0.75f, 1.5f);
+    int nsh = shadow_size >= 512 ? shadow_size : 2048;
+    if (fabsf(ns - g->render_scale) > 0.02f || nsh != g->shadow_size) {
+        g->render_scale = ns;
+        g->shadow_size = nsh;
+        rebuild_fbos(g);
+    }
 }
 
 void uni_gl_set_texture_rgba(UniGL *g, int ti, int w, int h, int is_srgb, const uint8_t *rgba) {
@@ -223,6 +398,10 @@ void uni_gl_set_texture_rgba(UniGL *g, int ti, int w, int h, int is_srgb, const 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    if (mip && g->max_aniso > 1.0f) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, g->max_aniso);
+        while (glGetError() != GL_NO_ERROR) {}
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -253,10 +432,17 @@ static void draw_prim_toon(const UniGL *g, const UniModel *m, const UniPrim *pr)
                    (const void *)((uintptr_t)pr->index_start * sizeof(uint32_t)));
 }
 
+static void make_ortho(float m[16], float r, float zn, float zf) {
+    memset(m, 0, 64);
+    m[0] = 1.0f / r; m[5] = 1.0f / r;
+    m[10] = -2.0f / (zf - zn);
+    m[14] = -(zf + zn) / (zf - zn);
+    m[15] = 1.0f;
+}
+
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) {
     if (!g || !m || !st || !cam) return;
 
-    /* Interleave skinned pos + normal into dynamic VBO */
     for (uint32_t v = 0; v < g->n_verts; v++) {
         float *o = g->dyn_vb + 6*(size_t)v;
         memcpy(o,     st->skinned_pos + 3*(size_t)v, 12);
@@ -267,26 +453,10 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), g->dyn_vb);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    /* Compute orbit camera view-projection matrix */
     float aspect = (g->w > 0 && g->h > 0) ? (float)g->w / (float)g->h : 1.0f;
-    float z = um_clampf(cam->zoom, 0.0f, 1.0f);
-    float dist = cam->dist_full * powf(fmaxf(cam->dist_face / fmaxf(cam->dist_full, 0.2f), 0.05f), z);
-    float cy = cam->center_y + (cam->face_y - cam->center_y) * z;
-    float target[3] = { cam->pan[0], cy + cam->pan[1], 0.0f };
-    float cp = cosf(cam->pitch), sp = sinf(cam->pitch);
-    float sy = sinf(cam->yaw), cyaw = cosf(cam->yaw);
-    float eye[3] = {
-        target[0] + dist * cp * sy,
-        target[1] + dist * sp,
-        target[2] + dist * cp * cyaw
-    };
-    float up[3] = {0.0f, 1.0f, 0.0f};
-    float view[16], proj[16], vp[16];
-    um_m4_lookat(view, eye, target, up);
-    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, aspect, 0.05f, 50.0f);
-    um_m4_mul(vp, proj, view);
+    float eye[3], view[16], vp[16];
+    uni_cam_compute_vp(cam, aspect, eye, view, vp);
 
-    /* Camera-relative key light slightly upper-right front so face is always flatteringly lit */
     float right[3] = {view[0], view[4], view[8]};
     float cam_up[3] = {view[1], view[5], view[9]};
     float cam_fwd[3] = {view[2], view[6], view[10]};
@@ -297,23 +467,56 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     };
     um_v3_norm(light);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, g->w, g->h);
+    /* Orthographic Light View-Projection for 2K self-shadow map */
+    float lcenter[3] = {0.0f, 0.85f, 0.0f};
+    float leye[3] = {lcenter[0] + light[0]*3.0f, lcenter[1] + light[1]*3.0f, lcenter[2] + light[2]*3.0f};
+    float lup[3] = {0.0f, 1.0f, 0.0f};
+    if (fabsf(light[1]) > 0.95f) { lup[1] = 0.0f; lup[2] = 1.0f; }
+    float lview[16], lproj[16], lvp[16];
+    um_m4_lookat(lview, leye, lcenter, lup);
+    make_ortho(lproj, 1.25f, 0.5f, 6.0f);
+    um_m4_mul(lvp, lproj, lview);
+
+    /* Pass 0: 2K Shadow Depth Map */
+    if (g->shadow_fbo && g->shadow_tex) {
+        glBindFramebuffer(GL_FRAMEBUFFER, g->shadow_fbo);
+        glViewport(0, 0, g->shadow_size, g->shadow_size);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
+        glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+        glClearDepthf(1.0f); glClear(GL_DEPTH_BUFFER_BIT);
+        glUseProgram(g->prog_shadow);
+        glUniformMatrix4fv(g->sh_lvp, 1, GL_FALSE, lvp);
+        glBindVertexArray(g->vao_mesh);
+        for (uint32_t i = 0; i < m->n_prims; i++) {
+            const UniPrim *pr = &m->prims[i];
+            if (pr->index_count == 0 || m->materials[pr->material].alpha_mode == UNI_ALPHA_BLEND) continue;
+            glDrawElements(GL_TRIANGLES, (GLsizei)pr->index_count, GL_UNSIGNED_INT,
+                           (const void *)((uintptr_t)pr->index_start * sizeof(uint32_t)));
+        }
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+
+    /* Pass 1: Supersampled Offscreen Main Render (MSAA if supported) */
+    int rw = g->rw > 0 ? g->rw : g->w, rh = g->rh > 0 ? g->rh : g->h;
+    glBindFramebuffer(GL_FRAMEBUFFER, g->msaa_samples >= 2 ? g->msaa_fbo : g->res_fbo);
+    glViewport(0, 0, rw, rh);
     glClearColor(0.0f, 0.0f, 0.0f, g->bg_theme == 3 ? 0.0f : 1.0f);
+    glClearDepthf(1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glFrontFace(GL_CCW);
 
-    /* Pass 0: Gradient Studio Backdrop (unless transparent) */
     if (g->bg_theme != 3) {
+        /* Linear-space backdrop colors (sRGB encoded in final CAS resolve pass!) */
         static const float TOP[3][4] = {
-            {0.055f, 0.085f, 0.165f, 1.0f}, /* 0: Cyber Dark */
-            {0.935f, 0.945f, 0.968f, 1.0f}, /* 1: Studio Light */
-            {0.125f, 0.070f, 0.175f, 1.0f}  /* 2: Sakura Night */
+            {0.008f, 0.015f, 0.042f, 1.0f}, /* 0: Cyber Dark */
+            {0.850f, 0.875f, 0.925f, 1.0f}, /* 1: Studio Light */
+            {0.025f, 0.010f, 0.045f, 1.0f}  /* 2: Sakura Night */
         };
         static const float BOT[3][4] = {
-            {0.028f, 0.040f, 0.082f, 1.0f},
-            {0.835f, 0.862f, 0.910f, 1.0f},
-            {0.055f, 0.035f, 0.088f, 1.0f}
+            {0.003f, 0.006f, 0.016f, 1.0f},
+            {0.660f, 0.710f, 0.800f, 1.0f},
+            {0.009f, 0.005f, 0.018f, 1.0f}
         };
         int ti = (g->bg_theme >= 0 && g->bg_theme < 3) ? g->bg_theme : 0;
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
@@ -324,44 +527,40 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(GL_TRUE);
 
-    /* Pass 1: Soft Ground Shadow Ring */
     if (g->show_floor) {
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDepthMask(GL_FALSE);
-        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE);
         glUseProgram(g->prog_floor);
         glUniformMatrix4fv(g->fl_vp, 1, GL_FALSE, vp);
         glUniform1f(g->fl_y, 0.001f);
-        float fc[4] = {0.32f, 0.72f, 0.98f, g->bg_theme == 1 ? 0.55f : 0.85f};
+        float fc[4] = {0.14f, 0.48f, 0.92f, g->bg_theme == 1 ? 0.48f : 0.85f};
         glUniform4fv(g->fl_col, 1, fc);
         glBindVertexArray(g->vao_empty);
         glDrawArrays(GL_TRIANGLES, 0, 6);
-        glDepthMask(GL_TRUE);
-        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     }
 
-    /* Pass 2: Opaque + Alpha-Cutout Surface Primitives */
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, g->shadow_tex ? g->shadow_tex : g->tex_white);
+
     glUseProgram(g->prog_toon);
     glUniformMatrix4fv(g->tn_vp, 1, GL_FALSE, vp);
+    glUniformMatrix4fv(g->tn_lvp, 1, GL_FALSE, lvp);
     glUniform3fv(g->tn_cam, 1, eye);
     glUniform3fv(g->tn_light, 1, light);
+    glUniform1i(g->tn_shtex, 1);
+    glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
     glBindVertexArray(g->vao_mesh);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
-        if (pr->index_count == 0) continue;
-        if (m->materials[pr->material].alpha_mode == UNI_ALPHA_BLEND) continue;
+        if (pr->index_count == 0 || m->materials[pr->material].alpha_mode == UNI_ALPHA_BLEND) continue;
         draw_prim_toon(g, m, pr);
     }
 
-    /* Pass 3: Inverted-Hull Anime Outlines */
     if (g->show_outline) {
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_FRONT);
+        glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
         glUseProgram(g->prog_outline);
         glUniformMatrix4fv(g->ol_vp, 1, GL_FALSE, vp);
         glUniform3fv(g->ol_cam, 1, eye);
@@ -383,30 +582,46 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         }
     }
 
-    /* Pass 4: Alpha-Blend Primitives (transparent hair, ribbons, glass, eye highlights) */
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     glUseProgram(g->prog_toon);
     glUniformMatrix4fv(g->tn_vp, 1, GL_FALSE, vp);
+    glUniformMatrix4fv(g->tn_lvp, 1, GL_FALSE, lvp);
     glUniform3fv(g->tn_cam, 1, eye);
     glUniform3fv(g->tn_light, 1, light);
+    glUniform1i(g->tn_shtex, 1);
+    glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
-        if (pr->index_count == 0) continue;
-        if (m->materials[pr->material].alpha_mode != UNI_ALPHA_BLEND) continue;
+        if (pr->index_count == 0 || m->materials[pr->material].alpha_mode != UNI_ALPHA_BLEND) continue;
         draw_prim_toon(g, m, pr);
     }
+    glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
 
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    /* Pass 2: MSAA Blit + SSAA Downscale + CAS Crisp Sharpen + sRGB OETF to Screen */
+    if (g->msaa_samples >= 2) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, g->msaa_fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g->res_fbo);
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, g->w, g->h);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g->res_tex);
+    glUseProgram(g->prog_resolve);
+    glUniform1i(g->rs_tex, 0);
+    float eff_scale = g->w > 0 ? ((float)rw / (float)g->w) : 1.0f;
+    glUniform4f(g->rs_cfg, g->sharpen, eff_scale, g->bg_theme == 3 ? 1.0f : 0.0f, 0.0f);
+    glBindVertexArray(g->vao_empty);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glUseProgram(0);
 }
 #else
-/* Headless Linux test stub when compiling CLI unit tests without GL3 headers */
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen) {
     (void)m; (void)width; (void)height; set_err(err, errlen, "headless stub"); return NULL;
 }
@@ -414,6 +629,7 @@ void uni_gl_destroy(UniGL *g) { free(g); }
 void uni_gl_resize(UniGL *g, int w, int h) { (void)g; (void)w; (void)h; }
 void uni_gl_set_texture_rgba(UniGL *g, int ti, int w, int h, int s, const uint8_t *p) { (void)g; (void)ti; (void)w; (void)h; (void)s; (void)p; }
 void uni_gl_set_background(UniGL *g, int t, int f, int o) { (void)g; (void)t; (void)f; (void)o; }
+void uni_gl_set_quality(UniGL *g, float rs, float sh, int ss) { (void)g; (void)rs; (void)sh; (void)ss; }
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) { (void)g; (void)m; (void)st; (void)cam; }
 #endif
 
@@ -440,8 +656,8 @@ void uni_cam_fit(UniCamera *c, const UniModel *m, float aspect) {
 void uni_cam_preset(UniCamera *c, int p) {
     if (!c) return;
     c->pan[0] = 0.0f; c->pan[1] = 0.0f;
-    if (p == 0) { c->yaw = 0.0f; c->pitch = 0.04f; c->zoom = 0.0f; }        /* Full */
-    else if (p == 1) { c->yaw = 0.0f; c->pitch = 0.02f; c->zoom = 0.48f; }  /* Waist */
-    else if (p == 2) { c->yaw = 0.0f; c->pitch = 0.00f; c->zoom = 0.92f; }  /* Face */
-    else if (p == 3) { c->yaw = (float)M_PI; c->pitch = 0.05f; c->zoom = 0.0f; } /* Behind */
+    if (p == 0) { c->yaw = 0.0f; c->pitch = 0.04f; c->zoom = 0.0f; }
+    else if (p == 1) { c->yaw = 0.0f; c->pitch = 0.02f; c->zoom = 0.48f; }
+    else if (p == 2) { c->yaw = 0.0f; c->pitch = 0.00f; c->zoom = 0.92f; }
+    else if (p == 3) { c->yaw = (float)M_PI; c->pitch = 0.05f; c->zoom = 0.0f; }
 }

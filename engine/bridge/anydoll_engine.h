@@ -1,7 +1,7 @@
-/* anydoll_engine.h: Unified pure-C11 dual-pipeline 3D character engine facade.
+/* anydoll_engine.h: Unified pure-C11 dual-pipeline 3D character engine facade (v2.0.0).
  * Seamlessly runs BOTH:
  *  - Mode A: Native Robin-in-C ZZZ 4-map PBR-Toon CharPack (.pack + look.side + WebP/PNG/RTEX)
- *  - Mode B: Universal Anime Doll Engine (direct .vrm 0.x/1.0, .glb 2.0, .pmx 2.0/2.1, built-in demo)
+ *  - Mode B: Universal Anime Doll Engine (direct .vrm 0.x/1.0, .glb 2.0, .pmx 2.0/2.1, .vmd motion, built-in demo)
  */
 #ifndef ANYDOLL_ENGINE_H
 #define ANYDOLL_ENGINE_H
@@ -24,11 +24,14 @@ typedef struct AnyDollEngine AnyDollEngine;
 AnyDollEngine *anydoll_create(void);
 void           anydoll_destroy(AnyDollEngine *e);
 
-/* Model Loading (can be called before or after GL context creation) */
+/* Model & Motion Loading (can be called before or after GL context creation) */
 int  anydoll_load_demo(AnyDollEngine *e, char *err, size_t errlen);
 int  anydoll_load_glb_vrm(AnyDollEngine *e, const char *path, char *err, size_t errlen);
 int  anydoll_load_pmx(AnyDollEngine *e, const char *path, char *err, size_t errlen);
 int  anydoll_load_robin_pack(AnyDollEngine *e, const char *pack_path, const char *look_side_path, char *err, size_t errlen);
+int  anydoll_load_vmd(AnyDollEngine *e, const char *vmd_path, char *err, size_t errlen);
+void anydoll_stop_vmd(AnyDollEngine *e);
+int  anydoll_has_vmd(const AnyDollEngine *e);
 
 /* GL Lifecycle (safe across Android EGL surface recreate / wallpaper resize) */
 int  anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char *err, size_t errlen);
@@ -43,17 +46,38 @@ int            anydoll_texture_is_srgb(const AnyDollEngine *e, int idx);
 const uint8_t *anydoll_texture_embedded(const AnyDollEngine *e, int idx, size_t *out_len);
 void           anydoll_upload_texture_rgba(AnyDollEngine *e, int idx, int w, int h, int is_srgb, const uint8_t *rgba);
 
-/* Camera & Interaction */
+/* Camera & 1:1 Sync */
 void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_pan(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_zoom(AnyDollEngine *e, float delta);
 void anydoll_preset(AnyDollEngine *e, int preset_0_to_3);
 void anydoll_reset_cam(AnyDollEngine *e);
+void anydoll_get_camera(const AnyDollEngine *e, float out5[5]);
+void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, float pan_x, float pan_y);
 
-/* Animation, Moods, Gestures & Sensors */
+/* 3D Interactive Touch, Gestures, Clips, Pose Studio & Sensors */
+int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
+void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_trigger_mood(AnyDollEngine *e, int mood_0_to_6);
 void anydoll_trigger_gesture(AnyDollEngine *e, int gesture_idx);
 void anydoll_tap_react(AnyDollEngine *e);
+void anydoll_set_action_preset(AnyDollEngine *e, int preset_idx, int hold_loop);
+int  anydoll_clip_count(const AnyDollEngine *e);
+const char *anydoll_clip_name(const AnyDollEngine *e, int idx);
+int  anydoll_face_count(const AnyDollEngine *e);
+const char *anydoll_face_name(const AnyDollEngine *e, int idx);
+void anydoll_play_face(AnyDollEngine *e, int idx);
+void anydoll_set_paused(AnyDollEngine *e, int paused);
+
+/* Pose & Expression Studio (full joint & morph freedom) */
+void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);
+void anydoll_set_manual_expr(AnyDollEngine *e, int expr_slot, float weight);
+void anydoll_set_manual_hips_y(AnyDollEngine *e, float y_meters);
+void anydoll_set_pose_lock(AnyDollEngine *e, int lock);
+void anydoll_reset_manual(AnyDollEngine *e);
+
+/* Quality, Sensors & Options */
+void anydoll_set_quality(AnyDollEngine *e, int quality_level, float sharpen);
 void anydoll_set_gyro(AnyDollEngine *e, float gx, float gy);
 void anydoll_set_look(AnyDollEngine *e, float yaw_rad, float pitch_rad);
 void anydoll_set_options(AnyDollEngine *e, int bg_theme, int show_floor, int show_outline,

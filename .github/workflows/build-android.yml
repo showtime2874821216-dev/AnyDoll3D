@@ -23,6 +23,7 @@ jobs:
             engine/robin_core/draw_gl.c \
             engine/universal/uni_retarget.c engine/universal/uni_spring.c \
             engine/universal/glb_vrm_loader.c engine/universal/pmx_loader.c \
+            engine/universal/vmd_loader.c \
             engine/universal/anydoll_demo.c engine/universal/uni_gl.c \
             engine/bridge/anydoll_engine.c engine/tests/test_engine.c \
             -lm -o test_engine

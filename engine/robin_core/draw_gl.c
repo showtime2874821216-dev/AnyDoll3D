@@ -131,13 +131,13 @@ enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_COUNT }
 
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
-    int w, h, n_tex, has_vb, shadow_valid;
-    float bg_rgba[4];
+    int w, h, rw, rh, n_tex, has_vb, shadow_valid;
+    float bg_rgba[4], render_scale, sharpen;
     int show_floor, want_alpha_rt;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vb_static, vb_dyn, ib, ib_shell, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
-    GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, prog[P_COUNT];
+    GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
@@ -317,11 +317,11 @@ static GLuint make_sampler(GLint minf, GLint magf, GLint wrap, float aniso, int 
     GLuint s = 0; glGenSamplers(1, &s);
     glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, minf); glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, magf);
     glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap); glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap);
-#if !ROBIN_GL_ES
-    if (aniso > 1.0f) glSamplerParameterf(s, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso);
-#else
-    (void)aniso;
-#endif
+    if (aniso > 1.0f) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glSamplerParameterf(s, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso);
+        while (glGetError() != GL_NO_ERROR) {}
+    }
     if (no_cmp) glSamplerParameteri(s, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     return s;
 }
@@ -392,7 +392,11 @@ static int build_color_fbos(DrawGL *d, int w, int h, int hdr_mode, int samples)
     glGenFramebuffers(1, &d->resolve_fbo); glGenTextures(1, &d->resolve_tex);
     glBindTexture(GL_TEXTURE_2D, d->resolve_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, (GLint)IFMT[hdr_mode], w, h, 0, FMT[hdr_mode], TYPE[hdr_mode], NULL);
-    set_tex_nearest(0); glBindTexture(GL_TEXTURE_2D, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, d->resolve_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, d->resolve_tex, 0);
     if (samples < 2) d->resolve_depth_rb = attach_depth_rb(w, h, 0);
@@ -414,23 +418,32 @@ static int create_color_fbos_adaptive(DrawGL *d)
     destroy_color_fbos(d);
     if (d->w < 1) d->w = 1;
     if (d->h < 1) d->h = 1;
+    float sc = d->render_scale >= 0.75f ? (d->render_scale <= 1.65f ? d->render_scale : 1.65f) : 1.0f;
+    int rw = (int)roundf((float)d->w * sc), rh = (int)roundf((float)d->h * sc);
+    int maxd = d->caps.max_tex_size > 0 ? d->caps.max_tex_size : 4096;
+    if (maxd > 4096) maxd = 4096;
+    if (rw > maxd) { rh = (int)((long long)rh * maxd / rw); rw = maxd; }
+    if (rh > maxd) { rw = (int)((long long)rw * maxd / rh); rh = maxd; }
+    if (rw < 1) rw = 1;
+    if (rh < 1) rh = 1;
+    d->rw = rw; d->rh = rh;
     int s = d->profile.msaa_samples;
     if (d->profile.use_hdr_f16) {
-        int tries[3] = { s, s > 4 ? 4 : (s > 2 ? 2 : 0), 0 }, nt = ROBIN_GL_ES ? 1 : 3;
+        int tries[3] = { s, s > 4 ? 4 : (s > 2 ? 2 : 0), 0 }, nt = ROBIN_GL_ES ? 2 : 3;
         for (int k = 0; k < nt; k++) {
             int ms = tries[k];
             if (k > 0 && ms == tries[k - 1]) continue;
             int allow_r11f = !d->want_alpha_rt && d->caps.has_r11f_rt && !(d->caps.is_mobile && ms >= 2);
-            if (allow_r11f && build_color_fbos(d, d->w, d->h, 2, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
+            if (allow_r11f && build_color_fbos(d, rw, rh, 2, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
             destroy_color_fbos(d);
-            if (d->caps.has_rgba16f_rt && build_color_fbos(d, d->w, d->h, 1, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
+            if (d->caps.has_rgba16f_rt && build_color_fbos(d, rw, rh, 1, ms) == 0) { d->profile.msaa_samples = ms; return 0; }
             destroy_color_fbos(d);
         }
         d->profile.use_hdr_f16 = 0;
     }
-    if (build_color_fbos(d, d->w, d->h, 0, s) == 0) return 0;
+    if (build_color_fbos(d, rw, rh, 0, s) == 0) return 0;
     destroy_color_fbos(d);
-    if (s >= 2) { d->profile.msaa_samples = 0; if (build_color_fbos(d, d->w, d->h, 0, 0) == 0) return 0; destroy_color_fbos(d); }
+    if (s >= 2) { d->profile.msaa_samples = 0; if (build_color_fbos(d, rw, rh, 0, 0) == 0) return 0; destroy_color_fbos(d); }
     return -1;
 }
 
@@ -453,6 +466,7 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     DrawGL *d = (DrawGL *)calloc(1, sizeof(DrawGL));
     if (!d) { set_err(err, el, "OOM"); return NULL; }
     d->w = width > 0 ? width : 1; d->h = height > 0 ? height : 1;
+    d->render_scale = 1.25f; d->sharpen = 0.55f;
     d->bg_rgba[0] = 0.055f; d->bg_rgba[1] = 0.070f; d->bg_rgba[2] = 0.105f; d->bg_rgba[3] = 1.0f;
     d->show_floor = 1; d->want_alpha_rt = 0;
     d->n_tex = (int)(pk->n_textures <= ROBIN_MAX_TEX ? pk->n_textures : ROBIN_MAX_TEX);
@@ -466,6 +480,7 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     d->samp_lin_nomip = make_sampler(GL_LINEAR, GL_LINEAR, GL_REPEAT, 1.0f, 0);
     d->samp_nearest   = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 0);
     d->samp_shadow    = make_sampler(GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, 1.0f, 1);
+    d->samp_resolve   = make_sampler(GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, 1.0f, 0);
 
     static const uint8_t WHITE[4] = {255, 255, 255, 255}, NEUTRAL[4] = {0, 0, 0, 255};
     glGenTextures(1, &d->tex_white); glBindTexture(GL_TEXTURE_2D, d->tex_white); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -485,8 +500,8 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < P_COUNT; i++) if (d->prog[i]) glDeleteProgram(d->prog[i]);
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
-    GLuint samps[4] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
-    glDeleteSamplers(4, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
+    GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
+    glDeleteSamplers(5, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -575,6 +590,19 @@ void draw_gl_set_background(DrawGL *d, float r, float g, float b, float a, int s
         create_color_fbos_adaptive(d);
     }
 }
+void draw_gl_set_crispness(DrawGL *d, float render_scale, float sharpen)
+{
+    if (!d) return;
+    if (render_scale < 0.75f) render_scale = 0.75f;
+    if (render_scale > 1.65f) render_scale = 1.65f;
+    if (sharpen < 0.0f) sharpen = 0.0f;
+    if (sharpen > 1.0f) sharpen = 1.0f;
+    d->sharpen = sharpen;
+    if (fabsf(render_scale - d->render_scale) > 0.02f) {
+        d->render_scale = render_scale;
+        create_color_fbos_adaptive(d);
+    }
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -610,8 +638,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->has_vb = 1; d->shadow_valid = 0;
     }
 
+    int rw = d->rw > 0 ? d->rw : d->w, rh = d->rh > 0 ? d->rh : d->h;
     FrameCB fcb;
-    geom_fill_frame_cb(&d->sc, pk, fr, v, d->w, d->h, d->profile.shadow_size, 1, &fcb);
+    geom_fill_frame_cb(&d->sc, pk, fr, v, rw, rh, d->profile.shadow_size, 1, &fcb);
     if (!d->want_alpha_rt) {
         fcb.floor[0] = d->bg_rgba[0]; fcb.floor[1] = d->bg_rgba[1]; fcb.floor[2] = d->bg_rgba[2];
     }
@@ -634,9 +663,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         memcpy(d->last_light, fcb.light, sizeof d->last_light); d->shadow_valid = 1;
     }
 
-    /* Pass 2: Main shaded pass */
+    /* Pass 2: Main shaded pass (supersampled rw x rh + MSAA) */
     glBindFramebuffer(GL_FRAMEBUFFER, d->profile.msaa_samples >= 2 ? d->msaa_fbo : d->resolve_fbo);
-    glViewport(0, 0, d->w, d->h);
+    glViewport(0, 0, rw, rh);
     glClearColor(d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], d->bg_rgba[3]); CLEAR_DEPTH_1();
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS); glFrontFace(GL_CCW); glDisable(GL_BLEND);
@@ -674,16 +703,17 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);
 
-    /* Pass 3: MSAA blit + EEVEE Gaussian film resolve & sRGB OETF */
+    /* Pass 3: MSAA blit + SSAA Downscale + CAS Crisp Sharpen & sRGB OETF */
     if (d->profile.msaa_samples >= 2) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, d->msaa_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->resolve_fbo);
-        glReadBuffer(GL_COLOR_ATTACHMENT0); glBlitFramebuffer(0, 0, d->w, d->h, 0, 0, d->w, d->h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glReadBuffer(GL_COLOR_ATTACHMENT0); glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, d->w, d->h);
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, d->resolve_tex); glBindSampler(0, d->samp_nearest);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, d->resolve_tex); glBindSampler(0, d->samp_resolve);
     glUseProgram(d->prog[P_RESOLVE]);
-    if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, ROBIN_FILTER_RADIUS, 1.0f, (float)d->profile.film_radius_px, d->want_alpha_rt ? 1.0f : 0.0f);
+    float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
+    if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
     return 0;

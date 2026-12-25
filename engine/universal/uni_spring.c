@@ -155,10 +155,15 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
     if (!m || !st || m->n_springs == 0) return;
     float fdt = (float)(dt > 0.033 ? 0.033 : (dt < 0.001 ? 0.001 : dt));
 
-    /* Gentle ambient breeze + phone gyro gravity deflection */
+    /* Gentle ambient breeze + phone gyro gravity deflection + interactive touch swipe impulse! */
     float t = (float)st->time;
-    float wind_x = sinf(t * 1.45f) * 0.18f + cosf(t * 2.9f) * 0.06f + st->gyro_x * 1.4f;
-    float wind_z = cosf(t * 1.10f) * 0.10f + st->gyro_y * 0.8f;
+    float wind_x = sinf(t * 1.45f) * 0.18f + cosf(t * 2.9f) * 0.06f + st->gyro_x * 1.4f + st->spring_impulse[0];
+    float wind_y = st->spring_impulse[1];
+    float wind_z = cosf(t * 1.10f) * 0.10f + st->gyro_y * 0.8f + st->spring_impulse[2];
+    float imp_decay = expf(-fdt * 6.5f);
+    st->spring_impulse[0] *= imp_decay;
+    st->spring_impulse[1] *= imp_decay;
+    st->spring_impulse[2] *= imp_decay;
 
     /* Precompute collider world positions */
     float col_pos[64][3];
@@ -211,7 +216,7 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
 
         float next[3];
         next[0] = sn->cur_tail[0] + vx + (rest_tail[0] - sn->cur_tail[0]) * stiff * fdt * 12.0f + wind_x * sn->gravity_power * fdt * fdt;
-        next[1] = sn->cur_tail[1] + vy + (rest_tail[1] - sn->cur_tail[1]) * stiff * fdt * 12.0f - 2.4f * sn->gravity_power * fdt * fdt;
+        next[1] = sn->cur_tail[1] + vy + (rest_tail[1] - sn->cur_tail[1]) * stiff * fdt * 12.0f + (wind_y - 2.4f) * sn->gravity_power * fdt * fdt;
         next[2] = sn->cur_tail[2] + vz + (rest_tail[2] - sn->cur_tail[2]) * stiff * fdt * 12.0f + wind_z * sn->gravity_power * fdt * fdt;
 
         /* Distance constraint to bone head */

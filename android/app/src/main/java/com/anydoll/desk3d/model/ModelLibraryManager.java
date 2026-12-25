@@ -12,6 +12,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.Charset;
@@ -22,14 +23,16 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Manages the user's imported 3D character library (.vrm, .glb, .pmx, .pack, .zip)
- * and persists active model + rendering preferences shared between Preview Activity and Live Wallpaper.
+ * Manages imported 3D characters (.vrm, .glb, .pmx, .pack, .zip), MMD dance motions (.vmd),
+ * saved custom poses, 2K quality settings, and 1:1 Preview <-> Live Wallpaper camera/pose sync.
  */
 public final class ModelLibraryManager {
     private static final String TAG = "AnyDollLib";
     public static final String PREFS_NAME = "anydoll_desk3d_prefs";
     public static final String KEY_ACTIVE_ID = "active_model_id";
     public static final String KEY_MODELS_JSON = "models_json";
+    public static final String KEY_VMDS_JSON = "vmds_json";
+    public static final String KEY_ACTIVE_VMD_PATH = "active_vmd_path";
     public static final String KEY_BG_THEME = "bg_theme";
     public static final String KEY_SHOW_FLOOR = "show_floor";
     public static final String KEY_SHOW_OUTLINE = "show_outline";
@@ -39,6 +42,19 @@ public final class ModelLibraryManager {
     public static final String KEY_GYRO = "gyro_on";
     public static final String KEY_FPS_CAP = "fps_cap";
     public static final String KEY_PRESET = "cam_preset";
+    public static final String KEY_QUALITY_LEVEL = "quality_level";
+    public static final String KEY_SHARPEN = "sharpen_strength";
+    public static final String KEY_ACTION_PRESET = "action_preset";
+    public static final String KEY_ACTION_LOOP = "action_loop";
+    public static final String KEY_HAS_CUSTOM_CAM = "has_custom_cam";
+    public static final String KEY_CAM_YAW = "cam_yaw";
+    public static final String KEY_CAM_PITCH = "cam_pitch";
+    public static final String KEY_CAM_ZOOM = "cam_zoom";
+    public static final String KEY_CAM_PAN_X = "cam_pan_x";
+    public static final String KEY_CAM_PAN_Y = "cam_pan_y";
+    public static final String KEY_MANUAL_POSE_JSON = "manual_pose_json";
+    public static final String KEY_SAVED_POSES_JSON = "saved_poses_json";
+    public static final String KEY_WP_DOUBLE_TAP = "wp_double_tap_action";
     public static final String KEY_CONFIG_REV = "config_rev";
 
     public static final String BUILTIN_DEMO_ID = "builtin_demo";
@@ -53,7 +69,7 @@ public final class ModelLibraryManager {
         public final String name;
         public final String type;
         public final String mainPath;
-        public final String auxPath;   /* look.side for Robin packs */
+        public final String auxPath;
         public final String dirPath;
 
         public ModelEntry(String id, String name, String type, String mainPath, String auxPath, String dirPath) {
@@ -88,8 +104,32 @@ public final class ModelLibraryManager {
         }
     }
 
+    public static final class VmdEntry {
+        public final String id;
+        public final String name;
+        public final String path;
+
+        public VmdEntry(String id, String name, String path) {
+            this.id = id;
+            this.name = name;
+            this.path = path;
+        }
+
+        public JSONObject toJson() throws Exception {
+            JSONObject o = new JSONObject();
+            o.put("id", id);
+            o.put("name", name);
+            o.put("path", path);
+            return o;
+        }
+
+        public static VmdEntry fromJson(JSONObject o) {
+            return new VmdEntry(o.optString("id", ""), o.optString("name", "Dance.vmd"), o.optString("path", ""));
+        }
+    }
+
     public static final class RenderOptions {
-        public int bgTheme = 0;        /* 0=深空蓝, 1=浅色棚, 2=樱夜紫, 3=透明 */
+        public int bgTheme = 0;         /* 0=深空蓝, 1=浅色棚, 2=樱夜紫, 3=透明 */
         public boolean showFloor = true;
         public boolean showOutline = true;
         public boolean physicsOn = true;
@@ -98,6 +138,15 @@ public final class ModelLibraryManager {
         public boolean gyroOn = true;
         public int fpsCap = 60;
         public int camPreset = 0;
+        public int qualityLevel = 2;    /* 0=标准1080P, 1=超清1.25x+2K影, 2=2K极致1.5x+4K影+CAS */
+        public float sharpen = 0.60f;
+        public int actionPreset = 0;
+        public boolean actionLoop = false;
+        public boolean hasCustomCam = false;
+        public float camYaw = 0f, camPitch = 0f, camZoom = 0f, camPanX = 0f, camPanY = 0f;
+        public String activeVmdPath = "";
+        public String manualPoseJson = "";
+        public int wpDoubleTapAction = 0; /* 0=切换下一动作, 1=切换镜头预设, 2=触发开心互动 */
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -116,6 +165,19 @@ public final class ModelLibraryManager {
         o.gyroOn = p.getBoolean(KEY_GYRO, true);
         o.fpsCap = p.getInt(KEY_FPS_CAP, 60);
         o.camPreset = p.getInt(KEY_PRESET, 0);
+        o.qualityLevel = p.getInt(KEY_QUALITY_LEVEL, 2);
+        o.sharpen = p.getFloat(KEY_SHARPEN, 0.60f);
+        o.actionPreset = p.getInt(KEY_ACTION_PRESET, 0);
+        o.actionLoop = p.getBoolean(KEY_ACTION_LOOP, false);
+        o.hasCustomCam = p.getBoolean(KEY_HAS_CUSTOM_CAM, false);
+        o.camYaw = p.getFloat(KEY_CAM_YAW, 0f);
+        o.camPitch = p.getFloat(KEY_CAM_PITCH, 0f);
+        o.camZoom = p.getFloat(KEY_CAM_ZOOM, 0f);
+        o.camPanX = p.getFloat(KEY_CAM_PAN_X, 0f);
+        o.camPanY = p.getFloat(KEY_CAM_PAN_Y, 0f);
+        o.activeVmdPath = p.getString(KEY_ACTIVE_VMD_PATH, "");
+        o.manualPoseJson = p.getString(KEY_MANUAL_POSE_JSON, "");
+        o.wpDoubleTapAction = p.getInt(KEY_WP_DOUBLE_TAP, 0);
         return o;
     }
 
@@ -131,6 +193,19 @@ public final class ModelLibraryManager {
                 .putBoolean(KEY_GYRO, o.gyroOn)
                 .putInt(KEY_FPS_CAP, o.fpsCap)
                 .putInt(KEY_PRESET, o.camPreset)
+                .putInt(KEY_QUALITY_LEVEL, o.qualityLevel)
+                .putFloat(KEY_SHARPEN, o.sharpen)
+                .putInt(KEY_ACTION_PRESET, o.actionPreset)
+                .putBoolean(KEY_ACTION_LOOP, o.actionLoop)
+                .putBoolean(KEY_HAS_CUSTOM_CAM, o.hasCustomCam)
+                .putFloat(KEY_CAM_YAW, o.camYaw)
+                .putFloat(KEY_CAM_PITCH, o.camPitch)
+                .putFloat(KEY_CAM_ZOOM, o.camZoom)
+                .putFloat(KEY_CAM_PAN_X, o.camPanX)
+                .putFloat(KEY_CAM_PAN_Y, o.camPanY)
+                .putString(KEY_ACTIVE_VMD_PATH, o.activeVmdPath != null ? o.activeVmdPath : "")
+                .putString(KEY_MANUAL_POSE_JSON, o.manualPoseJson != null ? o.manualPoseJson : "")
+                .putInt(KEY_WP_DOUBLE_TAP, o.wpDoubleTapAction)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }
@@ -155,6 +230,57 @@ public final class ModelLibraryManager {
             Log.e(TAG, "Failed parsing models JSON", t);
         }
         return list;
+    }
+
+    public static List<VmdEntry> listVmds(Context ctx) {
+        List<VmdEntry> list = new ArrayList<>();
+        String raw = prefs(ctx).getString(KEY_VMDS_JSON, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                VmdEntry e = VmdEntry.fromJson(arr.getJSONObject(i));
+                if (!e.path.isEmpty() && new File(e.path).isFile()) list.add(e);
+            }
+        } catch (Throwable ignored) {}
+        return list;
+    }
+
+    public static void addVmdEntry(Context ctx, VmdEntry vmd) {
+        List<VmdEntry> list = listVmds(ctx);
+        list.add(vmd);
+        JSONArray arr = new JSONArray();
+        for (VmdEntry e : list) {
+            try { arr.put(e.toJson()); } catch (Throwable ignored) {}
+        }
+        SharedPreferences p = prefs(ctx);
+        p.edit()
+                .putString(KEY_VMDS_JSON, arr.toString())
+                .putString(KEY_ACTIVE_VMD_PATH, vmd.path)
+                .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
+                .apply();
+    }
+
+    public static void saveNamedPose(Context ctx, String poseName, String poseJson) {
+        try {
+            JSONArray arr = new JSONArray(prefs(ctx).getString(KEY_SAVED_POSES_JSON, "[]"));
+            JSONObject o = new JSONObject();
+            o.put("name", poseName);
+            o.put("pose", poseJson);
+            arr.put(o);
+            prefs(ctx).edit().putString(KEY_SAVED_POSES_JSON, arr.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    public static List<String[]> listSavedPoses(Context ctx) {
+        List<String[]> out = new ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(prefs(ctx).getString(KEY_SAVED_POSES_JSON, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                out.add(new String[]{ o.optString("name", "姿态 " + (i + 1)), o.optString("pose", "") });
+            }
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     private static void saveImportedModels(Context ctx, List<ModelEntry> all) {
@@ -182,6 +308,7 @@ public final class ModelLibraryManager {
         SharedPreferences p = prefs(ctx);
         p.edit()
                 .putString(KEY_ACTIVE_ID, id)
+                .putBoolean(KEY_HAS_CUSTOM_CAM, false)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }
@@ -205,17 +332,34 @@ public final class ModelLibraryManager {
 
     public static final class ImportResult {
         public final ModelEntry entry;
+        public final VmdEntry vmdEntry;
         public final String error;
-        public ImportResult(ModelEntry entry, String error) { this.entry = entry; this.error = error; }
+
+        public ImportResult(ModelEntry entry, String error) {
+            this.entry = entry;
+            this.vmdEntry = null;
+            this.error = error;
+        }
+
+        public ImportResult(ModelEntry entry, VmdEntry vmdEntry, String error) {
+            this.entry = entry;
+            this.vmdEntry = vmdEntry;
+            this.error = error;
+        }
     }
 
     /**
-     * Imports ANY supported 3D model file (.vrm, .glb, .pmx, .pack, or .zip bundle) from Android SAF Uri.
+     * Imports ANY supported 3D model (.vrm, .glb, .pmx, .pack, .zip) OR MMD dance motion (.vmd) from SAF Uri.
      */
     public static ImportResult importFromUri(Context ctx, Uri uri) {
         String fileName = queryDisplayName(ctx, uri);
-        if (fileName == null || fileName.trim().isEmpty()) fileName = "model_" + System.currentTimeMillis();
+        if (fileName == null || fileName.trim().isEmpty()) fileName = "file_" + System.currentTimeMillis();
         String lower = fileName.toLowerCase(Locale.ROOT);
+
+        if (lower.endsWith(".vmd")) {
+            return importVmdFromUri(ctx, uri, fileName);
+        }
+
         String id = "m_" + System.currentTimeMillis();
         File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
         if (!modelDir.exists() && !modelDir.mkdirs()) {
@@ -225,13 +369,7 @@ public final class ModelLibraryManager {
         try {
             if (lower.endsWith(".zip") || lower.endsWith(".charpack")) {
                 unzipSmart(ctx, uri, modelDir);
-                ModelEntry detected = scanDirectoryForModel(id, stripExt(fileName), modelDir);
-                if (detected == null) {
-                    deleteRecursive(modelDir);
-                    return new ImportResult(null, "压缩包内未找到 .vrm / .glb / .pmx / .pack 模型文件（若为 .fbx 请先用仓库 tools/fbx_to_glb.py 转换）");
-                }
-                registerAndActivate(ctx, detected);
-                return new ImportResult(detected, null);
+                return finalizeExtractedDir(ctx, id, stripExt(fileName), modelDir);
             } else if (lower.endsWith(".vrm") || lower.endsWith(".glb")) {
                 File dst = new File(modelDir, sanitizeName(fileName));
                 copyUriToFile(ctx, uri, dst);
@@ -255,7 +393,7 @@ public final class ModelLibraryManager {
                 return new ImportResult(e, null);
             } else {
                 deleteRecursive(modelDir);
-                return new ImportResult(null, "暂不支持该扩展名 (" + fileName + ")，请导入 .vrm / .glb / .pmx / .pack / .zip");
+                return new ImportResult(null, "暂不支持该扩展名 (" + fileName + ")，支持 .vrm / .glb / .pmx / .vmd / .pack / .zip");
             }
         } catch (Throwable t) {
             Log.e(TAG, "Import failed", t);
@@ -264,33 +402,178 @@ public final class ModelLibraryManager {
         }
     }
 
-    public interface ProgressCallback {
-        void onProgress(String msg);
+    private static ImportResult importVmdFromUri(Context ctx, Uri uri, String fileName) {
+        String id = "vmd_" + System.currentTimeMillis();
+        File vmdDir = new File(ctx.getFilesDir(), "vmds");
+        if (!vmdDir.exists()) vmdDir.mkdirs();
+        File dst = new File(vmdDir, id + "_" + sanitizeName(fileName));
+        try {
+            copyUriToFile(ctx, uri, dst);
+            VmdEntry v = new VmdEntry(id, stripExt(fileName), dst.getAbsolutePath());
+            addVmdEntry(ctx, v);
+            return new ImportResult(null, v, null);
+        } catch (Throwable t) {
+            dst.delete();
+            return new ImportResult(null, "导入 VMD 失败: " + t.getMessage());
+        }
     }
 
-    /** Downloads a real high-poly .vrm / .glb model directly from a URL into the local model library. */
-    public static ImportResult downloadOnlineVrm(Context ctx, String displayName, String urlStr, ProgressCallback cb) {
-        String id = "web_" + System.currentTimeMillis();
-        File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
-        if (!modelDir.exists() && !modelDir.mkdirs()) {
-            return new ImportResult(null, "无法创建模型目录");
+    /**
+     * Downloads ANY direct file (.vrm, .glb, .pmx, .vmd, .pack, .zip) with optional cookies/User-Agent
+     * (used by both Direct API Search and WebView Model Sniffer across BOOTH/模之屋/VRoid/BowlRoll/GitHub).
+     */
+    public static ImportResult downloadSmartUrl(Context ctx, String urlStr, String suggestedName,
+                                                String cookieHeader, String userAgent, ProgressCallback cb) {
+        String fileName = suggestedName;
+        if (fileName == null || fileName.trim().isEmpty()) {
+            int q = urlStr.indexOf('?');
+            String clean = q > 0 ? urlStr.substring(0, q) : urlStr;
+            int sl = clean.lastIndexOf('/');
+            fileName = sl >= 0 ? clean.substring(sl + 1) : "download.vrm";
         }
+        if (fileName.isEmpty()) fileName = "download.bin";
+        String lower = fileName.toLowerCase(Locale.ROOT);
+
+        File tmpDir = new File(ctx.getCacheDir(), "dl_" + System.currentTimeMillis());
+        if (!tmpDir.exists()) tmpDir.mkdirs();
+        File tmpFile = new File(tmpDir, sanitizeName(fileName));
+
         try {
-            File dst = new File(modelDir, "avatar.vrm");
-            if (cb != null) cb.onProgress("正在下载 " + displayName + "...");
-            downloadUrlToFile(urlStr, dst, cb, displayName);
-            ModelEntry entry = new ModelEntry(id, displayName, ModelEntry.TYPE_GLB_VRM,
-                    dst.getAbsolutePath(), "", modelDir.getAbsolutePath());
-            registerAndActivate(ctx, entry);
-            return new ImportResult(entry, null);
+            if (cb != null) cb.onProgress("正在连接下载 " + fileName + "...");
+            String resolvedName = downloadUrlToFileWithHeaders(urlStr, tmpFile, cookieHeader, userAgent, cb, fileName);
+            if (resolvedName != null && !resolvedName.isEmpty()) {
+                fileName = resolvedName;
+                lower = fileName.toLowerCase(Locale.ROOT);
+            }
+            /* Sniff magic header if extension missing */
+            String magicExt = sniffFileExtension(tmpFile);
+            if (!lower.endsWith(".vrm") && !lower.endsWith(".glb") && !lower.endsWith(".pmx")
+                    && !lower.endsWith(".vmd") && !lower.endsWith(".pack") && !lower.endsWith(".zip")) {
+                if (magicExt != null) {
+                    fileName = fileName + magicExt;
+                    lower = fileName.toLowerCase(Locale.ROOT);
+                }
+            }
+
+            if (lower.endsWith(".vmd")) {
+                String id = "vmd_" + System.currentTimeMillis();
+                File vmdDir = new File(ctx.getFilesDir(), "vmds");
+                if (!vmdDir.exists()) vmdDir.mkdirs();
+                File dst = new File(vmdDir, id + "_" + sanitizeName(fileName));
+                copyFile(tmpFile, dst);
+                deleteRecursive(tmpDir);
+                VmdEntry v = new VmdEntry(id, stripExt(fileName), dst.getAbsolutePath());
+                addVmdEntry(ctx, v);
+                return new ImportResult(null, v, null);
+            }
+
+            String id = "web_" + System.currentTimeMillis();
+            File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
+            if (!modelDir.exists() && !modelDir.mkdirs()) {
+                deleteRecursive(tmpDir);
+                return new ImportResult(null, "无法创建模型目录");
+            }
+
+            if (lower.endsWith(".zip") || lower.endsWith(".charpack")) {
+                if (cb != null) cb.onProgress("正在解压模型包 " + fileName + "...");
+                unzipFileSmart(tmpFile, modelDir);
+                deleteRecursive(tmpDir);
+                return finalizeExtractedDir(ctx, id, stripExt(fileName), modelDir);
+            } else if (lower.endsWith(".vrm") || lower.endsWith(".glb")) {
+                File dst = new File(modelDir, sanitizeName(fileName));
+                copyFile(tmpFile, dst);
+                deleteRecursive(tmpDir);
+                ModelEntry e = new ModelEntry(id, stripExt(fileName), ModelEntry.TYPE_GLB_VRM,
+                        dst.getAbsolutePath(), "", modelDir.getAbsolutePath());
+                registerAndActivate(ctx, e);
+                return new ImportResult(e, null);
+            } else if (lower.endsWith(".pmx")) {
+                File dst = new File(modelDir, sanitizeName(fileName));
+                copyFile(tmpFile, dst);
+                deleteRecursive(tmpDir);
+                ModelEntry e = new ModelEntry(id, stripExt(fileName), ModelEntry.TYPE_PMX,
+                        dst.getAbsolutePath(), "", modelDir.getAbsolutePath());
+                registerAndActivate(ctx, e);
+                return new ImportResult(e, null);
+            } else if (lower.endsWith(".pack")) {
+                File dst = new File(modelDir, sanitizeName(fileName));
+                copyFile(tmpFile, dst);
+                deleteRecursive(tmpDir);
+                ModelEntry e = new ModelEntry(id, stripExt(fileName), ModelEntry.TYPE_ROBIN,
+                        dst.getAbsolutePath(), "", modelDir.getAbsolutePath());
+                registerAndActivate(ctx, e);
+                return new ImportResult(e, null);
+            } else {
+                deleteRecursive(tmpDir);
+                deleteRecursive(modelDir);
+                return new ImportResult(null, "下载的文件不是支持的 3D 模型或压缩包 (" + fileName + ")");
+            }
         } catch (Throwable t) {
-            Log.e(TAG, "Online VRM download failed", t);
-            deleteRecursive(modelDir);
+            Log.e(TAG, "Smart download failed", t);
+            deleteRecursive(tmpDir);
             return new ImportResult(null, "下载失败: " + t.getMessage());
         }
     }
 
-    /** Downloads Robin-in-C (robin.pack + look.side + 17 WebP textures) directly from user's GitHub fork. */
+    private static ImportResult finalizeExtractedDir(Context ctx, String id, String title, File modelDir) {
+        ModelEntry detected = scanDirectoryForModel(id, title, modelDir);
+        VmdEntry detectedVmd = scanDirectoryForVmd(ctx, modelDir);
+        if (detected != null) {
+            registerAndActivate(ctx, detected);
+            return new ImportResult(detected, detectedVmd, null);
+        }
+        if (detectedVmd != null) {
+            deleteRecursive(modelDir);
+            return new ImportResult(null, detectedVmd, null);
+        }
+        deleteRecursive(modelDir);
+        return new ImportResult(null, "压缩包内未找到 .vrm / .glb / .pmx / .vmd / .pack 文件");
+    }
+
+    private static VmdEntry scanDirectoryForVmd(Context ctx, File root) {
+        List<File> files = new ArrayList<>();
+        collectFiles(root, files);
+        File best = null;
+        for (File f : files) {
+            if (f.getName().toLowerCase(Locale.ROOT).endsWith(".vmd")) {
+                if (best == null || f.length() > best.length()) best = f;
+            }
+        }
+        if (best == null) return null;
+        try {
+            String vid = "vmd_" + System.currentTimeMillis();
+            File vmdDir = new File(ctx.getFilesDir(), "vmds");
+            if (!vmdDir.exists()) vmdDir.mkdirs();
+            File dst = new File(vmdDir, vid + "_" + sanitizeName(best.getName()));
+            copyFile(best, dst);
+            VmdEntry v = new VmdEntry(vid, stripExt(best.getName()), dst.getAbsolutePath());
+            addVmdEntry(ctx, v);
+            return v;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String sniffFileExtension(File f) {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] h = new byte[32];
+            int n = fis.read(h);
+            if (n >= 4 && h[0] == 'g' && h[1] == 'l' && h[2] == 'T' && h[3] == 'F') return ".vrm";
+            if (n >= 4 && h[0] == 'P' && h[1] == 'K' && h[2] == 3 && h[3] == 4) return ".zip";
+            if (n >= 4 && h[0] == 'P' && h[1] == 'M' && h[2] == 'X' && h[3] == ' ') return ".pmx";
+            if (n >= 20 && new String(h, 0, 20, Charset.forName("ASCII")).startsWith("Vocaloid Motion Data")) return ".vmd";
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public interface ProgressCallback {
+        void onProgress(String msg);
+    }
+
+    public static ImportResult downloadOnlineVrm(Context ctx, String displayName, String urlStr, ProgressCallback cb) {
+        return downloadSmartUrl(ctx, urlStr, displayName + ".vrm", null, null, cb);
+    }
+
     public static ImportResult downloadOnlineRobinPack(Context ctx, String baseUrl, ProgressCallback cb) {
         String id = "robin_" + System.currentTimeMillis();
         File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
@@ -302,11 +585,10 @@ public final class ModelLibraryManager {
             if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
             if (cb != null) cb.onProgress("正在读取 Robin 资源清单...");
             File manifestFile = new File(modelDir, "manifest.json");
-            downloadUrlToFile(baseUrl + "manifest.json", manifestFile, null, "");
+            downloadUrlToFileWithHeaders(baseUrl + "manifest.json", manifestFile, null, null, null, "");
 
-            /* Parse texture webp filenames from manifest.json */
             byte[] mBytes = new byte[(int) manifestFile.length()];
-            try (java.io.FileInputStream fis = new java.io.FileInputStream(manifestFile)) {
+            try (FileInputStream fis = new FileInputStream(manifestFile)) {
                 int off = 0;
                 while (off < mBytes.length) {
                     int r = fis.read(mBytes, off, mBytes.length - off);
@@ -330,19 +612,19 @@ public final class ModelLibraryManager {
 
             File lookFile = new File(modelDir, "look.side");
             if (cb != null) cb.onProgress("下载切线数据 look.side (824KB)...");
-            downloadUrlToFile(baseUrl + "look.side", lookFile, null, "");
+            downloadUrlToFileWithHeaders(baseUrl + "look.side", lookFile, null, null, null, "");
 
             for (int i = 0; i < webpList.size(); i++) {
                 String rel = webpList.get(i);
                 if (cb != null) cb.onProgress("下载贴图 (" + (i + 1) + "/" + webpList.size() + ")...");
                 File out = new File(modelDir, rel);
                 if (out.getParentFile() != null) out.getParentFile().mkdirs();
-                downloadUrlToFile(baseUrl + rel, out, null, "");
+                downloadUrlToFileWithHeaders(baseUrl + rel, out, null, null, null, "");
             }
 
             File packFile = new File(modelDir, "robin.pack");
             if (cb != null) cb.onProgress("下载主资产包 robin.pack (67.7MB)...");
-            downloadUrlToFile(baseUrl + "robin.pack", packFile, cb, "robin.pack");
+            downloadUrlToFileWithHeaders(baseUrl + "robin.pack", packFile, null, null, cb, "robin.pack");
 
             ModelEntry entry = new ModelEntry(id, "知更鸟 Robin (ZZZ 原生高精度)", ModelEntry.TYPE_ROBIN,
                     packFile.getAbsolutePath(), lookFile.getAbsolutePath(), modelDir.getAbsolutePath());
@@ -355,16 +637,31 @@ public final class ModelLibraryManager {
         }
     }
 
-    private static void downloadUrlToFile(String urlStr, File dst, ProgressCallback cb, String label) throws Exception {
+    private static String downloadUrlToFileWithHeaders(String urlStr, File dst, String cookie, String ua,
+                                                       ProgressCallback cb, String label) throws Exception {
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
         conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
+        conn.setReadTimeout(45000);
         conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("User-Agent", "AnyDoll3D/1.1");
+        conn.setRequestProperty("User-Agent", (ua != null && !ua.isEmpty()) ? ua : "AnyDoll3D/2.0 (Android)");
+        if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
         int code = conn.getResponseCode();
         if (code != 200) {
             conn.disconnect();
             throw new Exception("HTTP " + code + " (" + urlStr + ")");
+        }
+        String dispName = null;
+        String cd = conn.getHeaderField("Content-Disposition");
+        if (cd != null && cd.contains("filename=")) {
+            int idx = cd.indexOf("filename=");
+            String sub = cd.substring(idx + 9).trim();
+            if (sub.startsWith("\"")) {
+                int end = sub.indexOf('"', 1);
+                if (end > 1) dispName = sub.substring(1, end);
+            } else {
+                int semi = sub.indexOf(';');
+                dispName = (semi > 0 ? sub.substring(0, semi) : sub).trim();
+            }
         }
         long total = conn.getContentLengthLong();
         byte[] buf = new byte[65536];
@@ -376,18 +673,23 @@ public final class ModelLibraryManager {
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
                 got += n;
-                if (cb != null && total > 0) {
+                if (cb != null) {
                     long now = System.currentTimeMillis();
-                    if (now - lastNotify > 250L) {
+                    if (now - lastNotify > 220L) {
                         lastNotify = now;
-                        int pct = (int) Math.min(100L, (got * 100L) / total);
-                        cb.onProgress("正在下载 " + label + " · " + pct + "% (" + (got / 1048576) + "/" + (total / 1048576) + "MB)");
+                        if (total > 0) {
+                            int pct = (int) Math.min(100L, (got * 100L) / total);
+                            cb.onProgress("下载 " + label + " · " + pct + "% (" + (got / 1048576) + "/" + (total / 1048576) + "MB)");
+                        } else {
+                            cb.onProgress("下载 " + label + " · " + (got / 1048576) + "MB");
+                        }
                     }
                 }
             }
         } finally {
             conn.disconnect();
         }
+        return dispName;
     }
 
     private static void registerAndActivate(Context ctx, ModelEntry entry) {
@@ -405,8 +707,8 @@ public final class ModelLibraryManager {
             String n = f.getName().toLowerCase(Locale.ROOT);
             if (n.endsWith(".pack") && packFile == null) packFile = f;
             else if (n.equals("look.side") && lookSide == null) lookSide = f;
-            else if (n.endsWith(".vrm") && vrmFile == null) vrmFile = f;
-            else if (n.endsWith(".glb") && glbFile == null) glbFile = f;
+            else if (n.endsWith(".vrm") && (vrmFile == null || f.length() > vrmFile.length())) vrmFile = f;
+            else if (n.endsWith(".glb") && (glbFile == null || f.length() > glbFile.length())) glbFile = f;
             else if (n.endsWith(".pmx") && (pmxFile == null || f.length() > pmxFile.length())) pmxFile = f;
         }
         if (packFile != null) {
@@ -430,7 +732,6 @@ public final class ModelLibraryManager {
     }
 
     private static void unzipSmart(Context ctx, Uri uri, File dstDir) throws Exception {
-        /* Try UTF-8 first, fallback to Shift-JIS/GBK if Japanese/Chinese MMD zip throws IllegalArgumentException */
         Charset[] charsets = {
                 Charset.forName("UTF-8"),
                 Charset.isSupported("Shift_JIS") ? Charset.forName("Shift_JIS") : Charset.forName("UTF-8"),
@@ -440,6 +741,25 @@ public final class ModelLibraryManager {
         for (Charset cs : charsets) {
             try (InputStream raw = ctx.getContentResolver().openInputStream(uri)) {
                 if (raw == null) throw new Exception("无法读取所选文件");
+                unzipWithCharset(raw, dstDir, cs);
+                return;
+            } catch (IllegalArgumentException e) {
+                lastErr = e;
+                deleteContents(dstDir);
+            }
+        }
+        if (lastErr != null) throw lastErr;
+    }
+
+    private static void unzipFileSmart(File zipFile, File dstDir) throws Exception {
+        Charset[] charsets = {
+                Charset.forName("UTF-8"),
+                Charset.isSupported("Shift_JIS") ? Charset.forName("Shift_JIS") : Charset.forName("UTF-8"),
+                Charset.isSupported("GBK") ? Charset.forName("GBK") : Charset.forName("UTF-8")
+        };
+        Exception lastErr = null;
+        for (Charset cs : charsets) {
+            try (InputStream raw = new FileInputStream(zipFile)) {
                 unzipWithCharset(raw, dstDir, cs);
                 return;
             } catch (IllegalArgumentException e) {
@@ -487,6 +807,15 @@ public final class ModelLibraryManager {
         }
     }
 
+    private static void copyFile(File src, File dst) throws Exception {
+        byte[] buf = new byte[65536];
+        try (InputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
     private static void collectFiles(File dir, List<File> out) {
         File[] list = dir.listFiles();
         if (list == null) return;
@@ -505,7 +834,7 @@ public final class ModelLibraryManager {
     }
 
     private static String sanitizeName(String n) {
-        return n.replace('/', '_').replace('\\', '_');
+        return n.replace('/', '_').replace('\\', '_').replace(':', '_');
     }
 
     private static String stripExt(String n) {

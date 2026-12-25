@@ -29,6 +29,7 @@ void draw_gl_set_external_tex(DrawGL *d, int tex_idx, uint32_t gl_tex_id);
 int  draw_gl_resize(DrawGL *d, int width, int height);
 int  draw_gl_set_tier(DrawGL *d, RobinGpuTier tier);
 void draw_gl_set_background(DrawGL *d, float r, float g, float b, float a, int show_floor);
+void draw_gl_set_crispness(DrawGL *d, float render_scale, float sharpen);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

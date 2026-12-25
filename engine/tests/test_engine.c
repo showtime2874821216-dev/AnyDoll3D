@@ -202,24 +202,90 @@ int main(void) {
     anydoll_summary(e, sum, sizeof sum);
     printf("  OK: %s\n", sum);
 
-    /* 4. Test REAL 67.7MB Robin-in-C Pack if present */
+    /* 4. Test v2.0.0 VMD Loader, 3D Hit-Zone Touch, Pose Studio, 12 Presets & Camera Sync */
+    printf("[4/5] Testing v2.0.0 VMD Motion, 3D Hit-Zone Touch, Pose Studio & Camera Sync...\n");
+    assert(anydoll_load_demo(e, err, sizeof err) == 0);
+    /* Build minimal valid binary VMD ("Vocaloid Motion Data 0002") with Shift-JIS Head bone & Blink morph */
+    {
+        const char *vmd_path = "/tmp/test_anydoll.vmd";
+        FILE *vf = fopen(vmd_path, "wb");
+        assert(vf != NULL);
+        char hdr[30] = {0};
+        memcpy(hdr, "Vocaloid Motion Data 0002", 25);
+        fwrite(hdr, 1, 30, vf);
+        char mname[20] = "TestModel";
+        fwrite(mname, 1, 20, vf);
+        uint32_t nb = 2; fwrite(&nb, 4, 1, vf);
+        /* 2 bone keyframes for "頭" (Shift-JIS: 0x93, 0xAA) at frame 0 and frame 30 */
+        for (int k = 0; k < 2; k++) {
+            uint8_t bname[15] = {0x93, 0xAA, 0};
+            uint32_t fr = (uint32_t)(k * 30);
+            float p[3] = {0, 0, 0};
+            float q[4] = {0, k == 0 ? 0.0f : 0.25f, 0, k == 0 ? 1.0f : 0.9682f}; /* x,y,z,w in VMD */
+            uint8_t interp[64] = {0};
+            fwrite(bname, 1, 15, vf);
+            fwrite(&fr, 4, 1, vf);
+            fwrite(p, 4, 3, vf);
+            fwrite(q, 4, 4, vf);
+            fwrite(interp, 1, 64, vf);
+        }
+        uint32_t nm = 1; fwrite(&nm, 4, 1, vf);
+        /* 1 morph keyframe for "まばたき" (Shift-JIS: 82 DC 82 CE 82 BD 82 AB) */
+        {
+            uint8_t mkn[15] = {0x82, 0xDC, 0x82, 0xCE, 0x82, 0xBD, 0x82, 0xAB, 0};
+            uint32_t fr = 15;
+            float w = 0.85f;
+            fwrite(mkn, 1, 15, vf);
+            fwrite(&fr, 4, 1, vf);
+            fwrite(&w, 4, 1, vf);
+        }
+        fclose(vf);
+        assert(anydoll_load_vmd(e, vmd_path, err, sizeof err) == 0);
+        assert(anydoll_has_vmd(e) == 1);
+        anydoll_stop_vmd(e);
+        assert(anydoll_has_vmd(e) == 0);
+    }
+    /* Test all 12 action presets + Pose Studio manual sliders + 3D hit-zone touch + swipe impulse + camera sync */
+    assert(anydoll_clip_count(e) == 12);
+    assert(anydoll_face_count(e) == 7);
+    for (int p = 0; p < 12; p++) anydoll_set_action_preset(e, p, p == 8 ? 1 : 0);
+    anydoll_set_manual_bone(e, UNI_H_HEAD, 0.25f, -0.15f, 0.10f);
+    anydoll_set_manual_expr(e, UNI_E_HAPPY, 0.75f);
+    anydoll_set_manual_hips_y(e, -0.05f);
+    anydoll_set_pose_lock(e, 1);
+    anydoll_swipe_impulse(e, 45.0f, -12.0f);
+    int z = anydoll_touch_at(e, 0.5f, 0.28f);
+    printf("  OK: VMD + 12 Presets + Pose Studio + HitZone(0.5,0.28)=%d\n", z);
+    anydoll_set_camera(e, 0.42f, -0.15f, 0.35f, 0.08f, -0.04f);
+    float cam[5] = {0};
+    anydoll_get_camera(e, cam);
+    assert(fabsf(cam[0] - 0.42f) < 1e-4f && fabsf(cam[2] - 0.35f) < 1e-4f);
+    anydoll_reset_manual(e);
+
+    /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
     const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
     const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
     FILE *chk = fopen(robin_pack, "rb");
     if (chk) {
         fclose(chk);
-        printf("[4/4] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
+        printf("[5/5] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
         if (anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) != 0) {
             fprintf(stderr, "FAIL Robin pack: %s\n", err);
             return 1;
         }
         anydoll_summary(e, sum, sizeof sum);
-        printf("  OK: %s (textures=%d)\n", sum, anydoll_texture_count(e));
+        printf("  OK: %s (textures=%d, sets=%d, faces=%d)\n",
+               sum, anydoll_texture_count(e), anydoll_clip_count(e), anydoll_face_count(e));
         assert(anydoll_texture_count(e) == 17);
+        assert(anydoll_clip_count(e) > 0);
         anydoll_trigger_mood(e, 2);
-        anydoll_orbit(e, 20.0f, -10.0f);
+        anydoll_set_action_preset(e, 0, 0);
+        anydoll_play_face(e, 0);
+        anydoll_set_camera(e, 0.25f, 0.05f, 0.40f, 0.0f, 0.0f);
+        anydoll_get_camera(e, cam);
+        assert(fabsf(cam[0] - 0.25f) < 1e-4f && fabsf(cam[2] - 0.40f) < 1e-4f);
     } else {
-        printf("[4/4] Skipping real Robin pack (not present).\n");
+        printf("[5/5] Skipping real Robin pack (not present).\n");
     }
 
     anydoll_destroy(e);

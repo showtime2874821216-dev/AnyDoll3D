@@ -21,6 +21,7 @@ add_library(anydoll_core SHARED
     ${ENGINE_ROOT}/universal/uni_spring.c
     ${ENGINE_ROOT}/universal/glb_vrm_loader.c
     ${ENGINE_ROOT}/universal/pmx_loader.c
+    ${ENGINE_ROOT}/universal/vmd_loader.c
     ${ENGINE_ROOT}/universal/anydoll_demo.c
     ${ENGINE_ROOT}/universal/uni_gl.c
     ${ENGINE_ROOT}/bridge/anydoll_engine.c
