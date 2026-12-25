@@ -1,0 +1,51 @@
+name: Build AnyDoll3D (C11 Tests + Android APK)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test-c11-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile & Run C11 ASan/UBSan Engine Tests
+        run: |
+          gcc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-function -Wno-misleading-indentation \
+            -fsanitize=address,undefined \
+            -Iengine/robin_core -Iengine/universal -Iengine/bridge \
+            engine/robin_core/body.c engine/robin_core/geom.c engine/robin_core/live_app.c \
+            engine/robin_core/motion.c engine/robin_core/motion_ik.c engine/robin_core/motion_layers.c \
+            engine/robin_core/motion_spring.c engine/robin_core/pupil.c engine/robin_core/skirt_touch.c \
+            engine/robin_core/draw_gl.c \
+            engine/universal/uni_retarget.c engine/universal/uni_spring.c \
+            engine/universal/glb_vrm_loader.c engine/universal/pmx_loader.c \
+            engine/universal/anydoll_demo.c engine/universal/uni_gl.c \
+            engine/bridge/anydoll_engine.c engine/tests/test_engine.c \
+            -lm -o test_engine
+          ./test_engine
+
+  build-android-apk:
+    needs: test-c11-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android NDK 27.2 & SDK 35
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+      - name: Build Signed arm64-v8a APK
+        run: |
+          chmod +x tools/build_apk_local.sh
+          ./tools/build_apk_local.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnyDoll3D-arm64-v8a-APK
+          path: dist/*.apk

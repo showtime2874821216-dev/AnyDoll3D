@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnyDoll3D</string>
+    <string name="wallpaper_label">AnyDoll3D 3D角色动态壁纸</string>
+    <string name="wallpaper_desc">纯 C11 + GLES 3.0 通用二次元 3D 角色动态壁纸 (VRM / GLB / PMX / ZZZ CharPack)</string>
+</resources>

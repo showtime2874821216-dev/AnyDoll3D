@@ -1,0 +1,219 @@
+/* android_jni.c: JNI bridge between com.anydoll.desk3d.engine.NativeDollEngine and pure-C11 AnyDollEngine. */
+#ifdef __ANDROID__
+
+#include <jni.h>
+#include <android/log.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "anydoll_engine.h"
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "AnyDoll3D", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "AnyDoll3D", __VA_ARGS__)
+
+static inline AnyDollEngine *eng(jlong handle) { return (AnyDollEngine *)(intptr_t)handle; }
+
+JNIEXPORT jlong JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeCreate(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    AnyDollEngine *e = anydoll_create();
+    return (jlong)(intptr_t)e;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeDestroy(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_destroy(eng(h));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadDemo(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    char err[256] = "";
+    if (anydoll_load_demo(eng(h), err, sizeof err) != 0) {
+        LOGE("loadDemo failed: %s", err);
+        return (*env)->NewStringUTF(env, err[0] ? err : "loadDemo failed");
+    }
+    return NULL;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadGlbVrm(JNIEnv *env, jclass cls, jlong h, jstring jpath) {
+    (void)cls;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    char err[256] = "";
+    int rc = anydoll_load_glb_vrm(eng(h), path, err, sizeof err);
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (rc != 0) {
+        LOGE("loadGlbVrm failed: %s", err);
+        return (*env)->NewStringUTF(env, err[0] ? err : "GLB/VRM load failed");
+    }
+    return NULL;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadPmx(JNIEnv *env, jclass cls, jlong h, jstring jpath) {
+    (void)cls;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    char err[256] = "";
+    int rc = anydoll_load_pmx(eng(h), path, err, sizeof err);
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (rc != 0) {
+        LOGE("loadPmx failed: %s", err);
+        return (*env)->NewStringUTF(env, err[0] ? err : "PMX load failed");
+    }
+    return NULL;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeLoadRobinPack(JNIEnv *env, jclass cls, jlong h,
+                                                                    jstring jpack, jstring jlook) {
+    (void)cls;
+    const char *pack = (*env)->GetStringUTFChars(env, jpack, NULL);
+    const char *look = jlook ? (*env)->GetStringUTFChars(env, jlook, NULL) : NULL;
+    char err[256] = "";
+    int rc = anydoll_load_robin_pack(eng(h), pack, look, err, sizeof err);
+    (*env)->ReleaseStringUTFChars(env, jpack, pack);
+    if (look) (*env)->ReleaseStringUTFChars(env, jlook, look);
+    if (rc != 0) {
+        LOGE("loadRobinPack failed: %s", err);
+        return (*env)->NewStringUTF(env, err[0] ? err : "Robin pack load failed");
+    }
+    return NULL;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGlInit(JNIEnv *env, jclass cls, jlong h,
+                                                             jint w, jint hgt, jint tier) {
+    (void)cls;
+    char err[256] = "";
+    if (anydoll_gl_init(eng(h), w, hgt, tier, err, sizeof err) != 0) {
+        LOGE("glInit failed: %s", err);
+        return (*env)->NewStringUTF(env, err[0] ? err : "GL init failed");
+    }
+    return NULL;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGlResize(JNIEnv *env, jclass cls, jlong h, jint w, jint hgt) {
+    (void)env; (void)cls;
+    anydoll_gl_resize(eng(h), w, hgt);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGlRelease(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_gl_release(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStepRender(JNIEnv *env, jclass cls, jlong h, jdouble dt) {
+    (void)env; (void)cls;
+    anydoll_step_and_render(eng(h), dt);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTextureCount(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return anydoll_texture_count(eng(h));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTextureName(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)cls;
+    return (*env)->NewStringUTF(env, anydoll_texture_name(eng(h), idx));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTextureIsSrgb(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)env; (void)cls;
+    return anydoll_texture_is_srgb(eng(h), idx) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTextureEmbedded(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)cls;
+    size_t sz = 0;
+    const uint8_t *p = anydoll_texture_embedded(eng(h), idx, &sz);
+    if (!p || sz == 0) return NULL;
+    jbyteArray arr = (*env)->NewByteArray(env, (jsize)sz);
+    if (arr) (*env)->SetByteArrayRegion(env, arr, 0, (jsize)sz, (const jbyte *)p);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeUploadTextureRgba(JNIEnv *env, jclass cls, jlong h,
+                                                                        jint idx, jint w, jint hgt,
+                                                                        jboolean srgb, jbyteArray jrgba) {
+    (void)cls;
+    if (!jrgba) return;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, jrgba, NULL);
+    if (bytes) {
+        anydoll_upload_texture_rgba(eng(h), idx, w, hgt, srgb ? 1 : 0, (const uint8_t *)bytes);
+        (*env)->ReleaseByteArrayElements(env, jrgba, bytes, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeOrbit(JNIEnv *env, jclass cls, jlong h, jfloat dx, jfloat dy) {
+    (void)env; (void)cls; anydoll_orbit(eng(h), dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePan(JNIEnv *env, jclass cls, jlong h, jfloat dx, jfloat dy) {
+    (void)env; (void)cls; anydoll_pan(eng(h), dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeZoom(JNIEnv *env, jclass cls, jlong h, jfloat delta) {
+    (void)env; (void)cls; anydoll_zoom(eng(h), delta);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePreset(JNIEnv *env, jclass cls, jlong h, jint preset) {
+    (void)env; (void)cls; anydoll_preset(eng(h), preset);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTriggerMood(JNIEnv *env, jclass cls, jlong h, jint mood) {
+    (void)env; (void)cls; anydoll_trigger_mood(eng(h), mood);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTriggerGesture(JNIEnv *env, jclass cls, jlong h, jint g) {
+    (void)env; (void)cls; anydoll_trigger_gesture(eng(h), g);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTapReact(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls; anydoll_tap_react(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetGyro(JNIEnv *env, jclass cls, jlong h, jfloat gx, jfloat gy) {
+    (void)env; (void)cls; anydoll_set_gyro(eng(h), gx, gy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetLook(JNIEnv *env, jclass cls, jlong h, jfloat yaw, jfloat pitch) {
+    (void)env; (void)cls; anydoll_set_look(eng(h), yaw, pitch);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetOptions(JNIEnv *env, jclass cls, jlong h,
+                                                                 jint bg, jboolean floor, jboolean outline,
+                                                                 jboolean physics, jboolean blink, jboolean look) {
+    (void)env; (void)cls;
+    anydoll_set_options(eng(h), bg, floor ? 1 : 0, outline ? 1 : 0, physics ? 1 : 0, blink ? 1 : 0, look ? 1 : 0);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSummary(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    char buf[320] = "";
+    anydoll_summary(eng(h), buf, sizeof buf);
+    return (*env)->NewStringUTF(env, buf);
+}
+
+#endif /* __ANDROID__ */

@@ -1,0 +1,228 @@
+/* test_engine.c: End-to-end C11 verification of Demo mascot, synthetic VRM 0.x, synthetic PMX 2.0, and real Robin pack. */
+#include "../bridge/anydoll_engine.h"
+#include "../universal/anydoll_types.h"
+#include "../robin_core/body.h"
+#include "../robin_core/live_app.h"
+
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int build_synthetic_vrm(const char *path) {
+    /* Minimal valid VRM 0.x GLB with 2 bones (Hips, Head), 3 verts, 1 triangle, 1 morph target (blink) */
+    const char *json =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"byteLength\":188}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"   /* 0: pos 3*vec3 */
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"  /* 1: nrm 3*vec3 */
+        "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":24},"  /* 2: uv  3*vec2 */
+        "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":12},"  /* 3: joints 3*u8x4 */
+        "{\"buffer\":0,\"byteOffset\":108,\"byteLength\":48}," /* 4: weights 3*f32x4 */
+        "{\"buffer\":0,\"byteOffset\":156,\"byteLength\":6},"  /* 5: indices 3*u16 */
+        "{\"buffer\":0,\"byteOffset\":164,\"byteLength\":24}"  /* 6: morph delta? actually pad to 36 below */
+        "],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+        "{\"bufferView\":3,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":4,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":5,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+        "],"
+        "\"materials\":[{\"name\":\"Face\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.9,0.85,1]}}],"
+        "\"meshes\":[{\"name\":\"Body\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2,\"JOINTS_0\":3,\"WEIGHTS_0\":4},\"indices\":5,\"material\":0}]}],"
+        "\"nodes\":["
+        "{\"name\":\"Hips\",\"translation\":[0,0.9,0],\"children\":[1]},"
+        "{\"name\":\"Head\",\"translation\":[0,0.6,0],\"children\":[2]},"
+        "{\"name\":\"Hair_Back\",\"translation\":[0,-0.1,-0.1]},"
+        "{\"name\":\"MeshNode\",\"mesh\":0,\"skin\":0}"
+        "],"
+        "\"skins\":[{\"joints\":[0,1,2]}],"
+        "\"extensions\":{\"VRM\":{\"meta\":{\"title\":\"UnitTestVRM\"},"
+        "\"humanoid\":{\"humanBones\":[{\"bone\":\"hips\",\"node\":0},{\"bone\":\"head\",\"node\":1}]},"
+        "\"secondaryAnimation\":{\"boneGroups\":[{\"stiffiness\":0.8,\"dragForce\":0.4,\"gravityPower\":0.3,\"hitRadius\":0.02,\"bones\":[2]}]}"
+        "}}}";
+
+    size_t jlen = strlen(json);
+    size_t jpad = (jlen + 3u) & ~3u;
+    uint8_t bin[192];
+    memset(bin, 0, sizeof bin);
+    float pos[9] = {0.0f, 0.0f, 0.0f,  0.5f, 1.6f, 0.0f,  -0.5f, 1.6f, 0.0f};
+    float nrm[9] = {0,0,-1, 0,0,-1, 0,0,-1};
+    float uv[6]  = {0.5f,0.0f, 1.0f,1.0f, 0.0f,1.0f};
+    uint8_t jnt[12] = {0,0,0,0, 1,0,0,0, 1,0,0,0};
+    float wgt[12] = {1,0,0,0, 1,0,0,0, 1,0,0,0};
+    uint16_t idx[3] = {0, 1, 2};
+    memcpy(bin + 0, pos, 36);
+    memcpy(bin + 36, nrm, 36);
+    memcpy(bin + 72, uv, 24);
+    memcpy(bin + 96, jnt, 12);
+    memcpy(bin + 108, wgt, 48);
+    memcpy(bin + 156, idx, 6);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    uint32_t total = (uint32_t)(12 + 8 + jpad + 8 + sizeof bin);
+    uint32_t hdr[3] = {0x46546C67u, 2u, total};
+    fwrite(hdr, 4, 3, f);
+    uint32_t jh[2] = {(uint32_t)jpad, 0x4E4F534Au};
+    fwrite(jh, 4, 2, f);
+    fwrite(json, 1, jlen, f);
+    for (size_t i = jlen; i < jpad; i++) fputc(' ', f);
+    uint32_t bh[2] = {(uint32_t)sizeof bin, 0x004E4942u};
+    fwrite(bh, 4, 2, f);
+    fwrite(bin, 1, sizeof bin, f);
+    fclose(f);
+    return 0;
+}
+
+static void write_pmx_utf8(FILE *f, const char *s) {
+    int32_t n = (int32_t)strlen(s);
+    fwrite(&n, 4, 1, f);
+    if (n > 0) fwrite(s, 1, (size_t)n, f);
+}
+
+static int build_synthetic_pmx(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fwrite("PMX ", 1, 4, f);
+    float ver = 2.0f; fwrite(&ver, 4, 1, f);
+    uint8_t g[9] = {8, 1, 0, 2, 1, 1, 1, 1, 1}; /* UTF-8, 0 addUV, 2B vert idx, 1B others */
+    fwrite(g, 1, 9, f);
+    write_pmx_utf8(f, "テスト娘PMX");
+    write_pmx_utf8(f, "TestPMX");
+    write_pmx_utf8(f, ""); write_pmx_utf8(f, "");
+
+    /* 3 vertices */
+    int32_t nv = 3; fwrite(&nv, 4, 1, f);
+    float vpos[3][3] = {{0,0,0}, {5,20,0}, {-5,20,0}};
+    for (int i = 0; i < 3; i++) {
+        float n[3] = {0,0,-1}, uv[2] = {0.5f, 0.5f}, edge = 1.0f;
+        uint8_t wt = 0; int8_t b = (i == 0 ? 0 : 1);
+        fwrite(vpos[i], 4, 3, f); fwrite(n, 4, 3, f); fwrite(uv, 4, 2, f);
+        fwrite(&wt, 1, 1, f); fwrite(&b, 1, 1, f); fwrite(&edge, 4, 1, f);
+    }
+    /* 3 indices */
+    int32_t ni = 3; fwrite(&ni, 4, 1, f);
+    uint16_t idx[3] = {0, 1, 2}; fwrite(idx, 2, 3, f);
+    /* 1 texture */
+    int32_t nt = 1; fwrite(&nt, 4, 1, f);
+    write_pmx_utf8(f, "tex\\face.png");
+    /* 1 material */
+    int32_t nm = 1; fwrite(&nm, 4, 1, f);
+    write_pmx_utf8(f, "顔"); write_pmx_utf8(f, "Face");
+    float col4[4] = {1,1,1,1}, spec4[4] = {0,0,0,5}, amb[3] = {0.8f,0.7f,0.7f}, edge4[4] = {0.1f,0.1f,0.1f,1}, esz = 1.0f;
+    uint8_t fl = 0x11, sphm = 0, toonf = 1, tooni = 0; int8_t ti = 0, si = -1; int32_t fc = 3;
+    fwrite(col4, 4, 4, f); fwrite(spec4, 4, 4, f); fwrite(amb, 4, 3, f);
+    fwrite(&fl, 1, 1, f); fwrite(edge4, 4, 4, f); fwrite(&esz, 4, 1, f);
+    fwrite(&ti, 1, 1, f); fwrite(&si, 1, 1, f); fwrite(&sphm, 1, 1, f); fwrite(&toonf, 1, 1, f); fwrite(&tooni, 1, 1, f);
+    write_pmx_utf8(f, "");
+    fwrite(&fc, 4, 1, f);
+
+    /* 3 bones (deliberately out of order: child before parent to verify topological sort!) */
+    int32_t nb = 3; fwrite(&nb, 4, 1, f);
+    const char *bnames[3] = {"頭", "センター", "髪1"};
+    float bpos[3][3] = {{0,18,0}, {0,10,0}, {0,17,2}};
+    int8_t bpar[3] = {1, -1, 0};
+    for (int b = 0; b < 3; b++) {
+        write_pmx_utf8(f, bnames[b]); write_pmx_utf8(f, "");
+        fwrite(bpos[b], 4, 3, f);
+        fwrite(&bpar[b], 1, 1, f);
+        int32_t lay = 0; uint16_t bf = 0; float tail[3] = {0,1,0};
+        fwrite(&lay, 4, 1, f); fwrite(&bf, 2, 1, f); fwrite(tail, 4, 3, f);
+    }
+    /* 1 vertex morph ("まばたき") */
+    int32_t nmo = 1; fwrite(&nmo, 4, 1, f);
+    write_pmx_utf8(f, "まばたき"); write_pmx_utf8(f, "blink");
+    uint8_t pan = 2, mty = 1; int32_t oc = 1; uint16_t vi = 1; float dv[3] = {0,-0.2f,0};
+    fwrite(&pan, 1, 1, f); fwrite(&mty, 1, 1, f); fwrite(&oc, 4, 1, f);
+    fwrite(&vi, 2, 1, f); fwrite(dv, 4, 3, f);
+
+    fclose(f);
+    return 0;
+}
+
+int main(void) {
+    char err[256] = "", sum[320] = "";
+
+    /* 1. Test Built-in Procedural Demo Mascot */
+    printf("[1/4] Testing Built-in Demo Mascot...\n");
+    AnyDollEngine *e = anydoll_create();
+    assert(e != NULL);
+    assert(anydoll_load_demo(e, err, sizeof err) == 0);
+    anydoll_summary(e, sum, sizeof sum);
+    printf("  OK: %s\n", sum);
+    assert(anydoll_texture_count(e) == 1);
+    anydoll_trigger_mood(e, 2);
+    anydoll_set_gyro(e, 0.3f, -0.2f);
+    /* Step universal animation directly via UniModel too */
+    UniModel dm;
+    assert(uni_build_demo_mascot(&dm, err, sizeof err) == 0);
+    assert(dm.human_bone[UNI_H_HEAD] >= 0);
+    assert(dm.human_bone[UNI_H_R_UPPER_ARM] >= 0);
+    assert(dm.n_springs >= 4);
+    UniAnimState dst;
+    assert(uni_anim_init(&dst, &dm) == 0);
+    uni_anim_trigger_mood(&dst, UNI_MOOD_CHEERFUL, 2.0);
+    for (int f = 0; f < 120; f++) {
+        uni_anim_step(&dst, &dm, 1.0 / 60.0);
+    }
+    for (uint32_t v = 0; v < dm.n_verts * 3; v++) {
+        assert(isfinite(dst.skinned_pos[v]) && isfinite(dst.skinned_nrm[v]));
+    }
+    uni_anim_free(&dst);
+    uni_model_free(&dm);
+
+    /* 2. Test Synthetic VRM 0.x */
+    printf("[2/4] Testing Synthetic VRM 0.x Loader & Retargeter...\n");
+    const char *vrm_path = "/tmp/test_anydoll.vrm";
+    assert(build_synthetic_vrm(vrm_path) == 0);
+    assert(anydoll_load_glb_vrm(e, vrm_path, err, sizeof err) == 0);
+    anydoll_summary(e, sum, sizeof sum);
+    printf("  OK: %s\n", sum);
+    assert(strstr(sum, "UnitTestVRM") != NULL);
+    assert(strstr(sum, "VRM 0.x") != NULL);
+
+    /* 3. Test Synthetic PMX 2.0 (Out-of-Order Bones + UTF-8 Japanese + Morph + Auto-Spring) */
+    printf("[3/4] Testing Synthetic MMD PMX 2.0 Loader...\n");
+    const char *pmx_path = "/tmp/test_anydoll.pmx";
+    assert(build_synthetic_pmx(pmx_path) == 0);
+    UniModel pm;
+    assert(uni_load_pmx_file(&pm, pmx_path, err, sizeof err) == 0);
+    assert(pm.human_bone[UNI_H_HIPS] >= 0 && pm.human_bone[UNI_H_HEAD] >= 0);
+    assert(pm.bones[pm.human_bone[UNI_H_HEAD]].parent < pm.human_bone[UNI_H_HEAD]);
+    assert(pm.expr_morph[UNI_E_BLINK] >= 0);
+    assert(pm.n_springs >= 1);
+    assert(strcmp(pm.textures[0].name, "tex/face.png") == 0);
+    uni_model_free(&pm);
+    assert(anydoll_load_pmx(e, pmx_path, err, sizeof err) == 0);
+    anydoll_summary(e, sum, sizeof sum);
+    printf("  OK: %s\n", sum);
+
+    /* 4. Test REAL 67.7MB Robin-in-C Pack if present */
+    const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
+    const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+    FILE *chk = fopen(robin_pack, "rb");
+    if (chk) {
+        fclose(chk);
+        printf("[4/4] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
+        if (anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) != 0) {
+            fprintf(stderr, "FAIL Robin pack: %s\n", err);
+            return 1;
+        }
+        anydoll_summary(e, sum, sizeof sum);
+        printf("  OK: %s (textures=%d)\n", sum, anydoll_texture_count(e));
+        assert(anydoll_texture_count(e) == 17);
+        anydoll_trigger_mood(e, 2);
+        anydoll_orbit(e, 20.0f, -10.0f);
+    } else {
+        printf("[4/4] Skipping real Robin pack (not present).\n");
+    }
+
+    anydoll_destroy(e);
+    printf("ALL C11 ENGINE TESTS PASSED!\n");
+    return 0;
+}

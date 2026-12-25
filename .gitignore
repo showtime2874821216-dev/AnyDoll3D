@@ -1,0 +1,16 @@
+# Build artifacts & caches
+dist/
+build/
+.gradle/
+android/.gradle/
+android/app/build/
+android/app/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.so
+*.o
+*.keystore
+test_engine
+__pycache__/
+.DS_Store

@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(anydoll_core LANGUAGES C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+set(ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../engine")
+
+add_library(anydoll_core SHARED
+    ${ENGINE_ROOT}/robin_core/body.c
+    ${ENGINE_ROOT}/robin_core/geom.c
+    ${ENGINE_ROOT}/robin_core/live_app.c
+    ${ENGINE_ROOT}/robin_core/motion.c
+    ${ENGINE_ROOT}/robin_core/motion_ik.c
+    ${ENGINE_ROOT}/robin_core/motion_layers.c
+    ${ENGINE_ROOT}/robin_core/motion_spring.c
+    ${ENGINE_ROOT}/robin_core/pupil.c
+    ${ENGINE_ROOT}/robin_core/skirt_touch.c
+    ${ENGINE_ROOT}/robin_core/draw_gl.c
+    ${ENGINE_ROOT}/universal/uni_retarget.c
+    ${ENGINE_ROOT}/universal/uni_spring.c
+    ${ENGINE_ROOT}/universal/glb_vrm_loader.c
+    ${ENGINE_ROOT}/universal/pmx_loader.c
+    ${ENGINE_ROOT}/universal/anydoll_demo.c
+    ${ENGINE_ROOT}/universal/uni_gl.c
+    ${ENGINE_ROOT}/bridge/anydoll_engine.c
+    ${ENGINE_ROOT}/bridge/android_jni.c
+)
+
+target_include_directories(anydoll_core PRIVATE
+    ${ENGINE_ROOT}/robin_core
+    ${ENGINE_ROOT}/universal
+    ${ENGINE_ROOT}/bridge
+)
+
+target_compile_options(anydoll_core PRIVATE
+    -O3
+    -ffast-math
+    -fvisibility=hidden
+    -Wall
+    -Wextra
+    -Wno-unused-function
+    -Wno-misleading-indentation
+)
+
+target_link_options(anydoll_core PRIVATE
+    -Wl,-z,max-page-size=16384
+)
+
+target_link_libraries(anydoll_core
+    GLESv3
+    EGL
+    log
+    m
+)

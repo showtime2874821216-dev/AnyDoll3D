@@ -1,0 +1,40 @@
+/* uni_gl.h: OpenGL ES 3.0 / OpenGL 3.3 renderer for Universal VRM / GLB / PMX / Demo models. */
+#ifndef ANYDOLL_UNI_GL_H
+#define ANYDOLL_UNI_GL_H
+
+#include "anydoll_types.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct UniGL UniGL;
+
+typedef struct UniCamera {
+    float yaw;          /* radians around Y */
+    float pitch;        /* radians, [-1.2, 1.2] */
+    float zoom;         /* 0 = full body, 1 = face close-up */
+    float pan[2];       /* x, y meters */
+    float dist_full;
+    float dist_face;
+    float center_y;
+    float face_y;
+    float fov_deg;
+} UniCamera;
+
+UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen);
+void   uni_gl_destroy(UniGL *g);
+void   uni_gl_resize(UniGL *g, int width, int height);
+void   uni_gl_set_texture_rgba(UniGL *g, int tex_idx, int w, int h, int is_srgb, const uint8_t *rgba);
+void   uni_gl_set_background(UniGL *g, int theme_id, int show_floor, int show_outline);
+void   uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam);
+
+void   uni_cam_fit(UniCamera *c, const UniModel *m, float aspect);
+void   uni_cam_preset(UniCamera *c, int preset_0_to_3);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* ANYDOLL_UNI_GL_H */

@@ -1,0 +1,276 @@
+/* uni_spring.c: Universal Verlet spring-bone physics (hair, skirt, ribbon, cape, tail) + auto-detection. */
+#include "anydoll_types.h"
+#include "uni_math.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int ci_has(const char *h, const char *n) {
+    if (!h || !n || !n[0]) return 0;
+    size_t nl = strlen(n);
+    for (; *h; h++) {
+        size_t i = 0;
+        while (i < nl && h[i] && tolower((unsigned char)h[i]) == tolower((unsigned char)n[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static int is_human_bone(const UniModel *m, int b) {
+    for (int i = 0; i < UNI_H_COUNT; i++) if (m->human_bone[i] == b) return 1;
+    return 0;
+}
+
+static int name_looks_dynamic(const char *n) {
+    static const char *const KW[] = {
+        "hair", "bang", "ponytail", "twin", "braid", "ahoge", "skirt", "dress", "ribbon",
+        "cape", "cloak", "mantle", "tail", "sleeve", "tie", "scarf", "wing", "ear", "cloth",
+        "bust", "breast", "coat", "frill", "bow", "tassel", "cord",
+        "髪", "ヘア", "前髪", "後ろ髪", "ツイン", "もみあげ", "スカート", "リボン",
+        "マント", "尻尾", "しっぽ", "袖", "ネクタイ", "マフラー", "耳", "羽", "翼", "裙", "发", "飘",
+        NULL
+    };
+    for (int i = 0; KW[i]; i++) if (ci_has(n, KW[i]) || strstr(n, KW[i])) return 1;
+    return 0;
+}
+
+static void add_default_collider(UniModel *m, uint32_t *cap, int bone, float ox, float oy, float oz, float rad) {
+    if (bone < 0) return;
+    if (m->n_colliders >= *cap) {
+        uint32_t nc = *cap ? (*cap * 2) : 16;
+        UniCollider *p = realloc(m->colliders, nc * sizeof(UniCollider));
+        if (!p) return;
+        m->colliders = p; *cap = nc;
+    }
+    UniCollider *c = &m->colliders[m->n_colliders++];
+    c->bone = bone;
+    c->offset[0] = ox; c->offset[1] = oy; c->offset[2] = oz;
+    c->radius = rad;
+}
+
+void uni_spring_autodetect(UniModel *m) {
+    if (!m || m->n_bones == 0) return;
+
+    /* 1. If model didn't provide explicit VRM/PMX spring chains, heuristically detect hair/skirt/ribbon chains */
+    if (m->n_springs == 0) {
+        uint32_t cap = 0;
+        for (uint32_t b = 0; b < m->n_bones; b++) {
+            if (is_human_bone(m, (int)b)) continue;
+            int dyn = name_looks_dynamic(m->bones[b].name);
+            /* Also propagate to children of already-marked spring bones */
+            if (!dyn && m->bones[b].parent >= 0 && m->bones[m->bones[b].parent].is_spring) dyn = 1;
+            if (!dyn) continue;
+            if (m->n_springs >= cap) {
+                uint32_t nc = cap ? cap * 2 : 32;
+                UniSpringNode *p = realloc(m->springs, nc * sizeof(UniSpringNode));
+                if (!p) break;
+                m->springs = p; cap = nc;
+            }
+            m->bones[b].is_spring = 1;
+            UniSpringNode *sn = &m->springs[m->n_springs++];
+            memset(sn, 0, sizeof *sn);
+            sn->bone = (int32_t)b;
+            sn->child_bone = -1;
+            int is_skirt = ci_has(m->bones[b].name, "skirt") || strstr(m->bones[b].name, "スカート") || strstr(m->bones[b].name, "裙");
+            sn->stiffness     = is_skirt ? 1.15f : 0.72f;
+            sn->drag          = is_skirt ? 0.35f : 0.28f;
+            sn->gravity_power = is_skirt ? 0.35f : 0.28f;
+            sn->hit_radius    = is_skirt ? 0.025f : 0.018f;
+        }
+    }
+
+    /* 2. Compute local tail vector for every spring node from first child (or default downward vector) */
+    for (uint32_t i = 0; i < m->n_springs; i++) {
+        UniSpringNode *sn = &m->springs[i];
+        int b = sn->bone;
+        if (b < 0 || (uint32_t)b >= m->n_bones) continue;
+        m->bones[b].is_spring = 1;
+        int child = -1;
+        for (uint32_t c = (uint32_t)b + 1; c < m->n_bones; c++) {
+            if (m->bones[c].parent == b) { child = (int)c; break; }
+        }
+        sn->child_bone = child;
+        if (child >= 0) {
+            float d[3] = {
+                m->bones[child].rest_t[0],
+                m->bones[child].rest_t[1],
+                m->bones[child].rest_t[2]
+            };
+            float len = um_v3_len(d);
+            if (len < 0.015f) {
+                /* Fallback using world positions */
+                float dw[3] = {
+                    m->bones[child].rest_world[12] - m->bones[b].rest_world[12],
+                    m->bones[child].rest_world[13] - m->bones[b].rest_world[13],
+                    m->bones[child].rest_world[14] - m->bones[b].rest_world[14]
+                };
+                float binv[16]; um_m4_inv(binv, m->bones[b].rest_world);
+                um_m4_vec(d, binv, dw);
+                len = um_v3_len(d);
+            }
+            if (len >= 0.01f) {
+                sn->tail_local[0] = d[0]; sn->tail_local[1] = d[1]; sn->tail_local[2] = d[2];
+                sn->bone_len = len;
+            } else {
+                sn->tail_local[0] = 0.0f; sn->tail_local[1] = -0.07f; sn->tail_local[2] = 0.0f;
+                sn->bone_len = 0.07f;
+            }
+        } else {
+            /* Leaf bone: extend along world -Y mapped into bone local space */
+            float binv[16]; um_m4_inv(binv, m->bones[b].rest_world);
+            float down[3] = {0.0f, -0.07f, 0.0f};
+            um_m4_vec(sn->tail_local, binv, down);
+            sn->bone_len = um_v3_len(sn->tail_local);
+            if (sn->bone_len < 0.01f) {
+                sn->tail_local[0] = 0.0f; sn->tail_local[1] = -0.07f; sn->tail_local[2] = 0.0f;
+                sn->bone_len = 0.07f;
+            }
+        }
+        sn->initialized = 0;
+    }
+
+    /* 3. Add sensible body colliders if none were provided by VRM */
+    if (m->n_colliders == 0 && m->n_springs > 0) {
+        uint32_t cap = 0;
+        add_default_collider(m, &cap, m->human_bone[UNI_H_HEAD],  0.0f, 0.07f, 0.0f, 0.105f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_NECK],  0.0f, 0.02f, 0.0f, 0.065f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_CHEST], 0.0f, 0.04f, 0.0f, 0.125f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_SPINE], 0.0f, 0.02f, 0.0f, 0.110f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_HIPS],  0.0f, 0.00f, 0.0f, 0.125f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_L_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
+        add_default_collider(m, &cap, m->human_bone[UNI_H_R_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
+    }
+}
+
+void uni_anim_reset_springs(UniModel *m, const UniAnimState *st) {
+    if (!m || !st) return;
+    for (uint32_t i = 0; i < m->n_springs; i++) {
+        m->springs[i].initialized = 0;
+    }
+}
+
+void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
+    if (!m || !st || m->n_springs == 0) return;
+    float fdt = (float)(dt > 0.033 ? 0.033 : (dt < 0.001 ? 0.001 : dt));
+
+    /* Gentle ambient breeze + phone gyro gravity deflection */
+    float t = (float)st->time;
+    float wind_x = sinf(t * 1.45f) * 0.18f + cosf(t * 2.9f) * 0.06f + st->gyro_x * 1.4f;
+    float wind_z = cosf(t * 1.10f) * 0.10f + st->gyro_y * 0.8f;
+
+    /* Precompute collider world positions */
+    float col_pos[64][3];
+    float col_rad[64];
+    uint32_t nc = m->n_colliders < 64 ? m->n_colliders : 64;
+    for (uint32_t c = 0; c < nc; c++) {
+        int cb = m->colliders[c].bone;
+        if (cb >= 0 && (uint32_t)cb < m->n_bones) {
+            um_m4_pt(col_pos[c], st->bone_world + 16*cb, m->colliders[c].offset);
+            col_rad[c] = m->colliders[c].radius;
+        } else {
+            col_rad[c] = 0.0f;
+        }
+    }
+
+    for (uint32_t i = 0; i < m->n_springs; i++) {
+        UniSpringNode *sn = &m->springs[i];
+        int b = sn->bone;
+        if (b < 0 || (uint32_t)b >= m->n_bones) continue;
+
+        /* Parent world matrix (may have already been updated by an earlier spring bone in the chain!) */
+        int p = m->bones[b].parent;
+        float rest_mat[16];
+        float loc_rest[16];
+        um_m4_trs(loc_rest, m->bones[b].rest_t, m->bones[b].rest_q, m->bones[b].rest_s);
+        if (p >= 0 && (uint32_t)p < m->n_bones) {
+            um_m4_mul(rest_mat, st->bone_world + 16*p, loc_rest);
+        } else {
+            memcpy(rest_mat, loc_rest, 64);
+        }
+
+        float head[3] = {rest_mat[12], rest_mat[13], rest_mat[14]};
+        float rest_tail[3];
+        um_m4_pt(rest_tail, rest_mat, sn->tail_local);
+
+        if (!sn->initialized) {
+            memcpy(sn->cur_tail, rest_tail, 12);
+            memcpy(sn->prev_tail, rest_tail, 12);
+            sn->initialized = 1;
+            memcpy(st->bone_world + 16*b, rest_mat, 64);
+            continue;
+        }
+
+        /* Verlet integration: inertia + spring stiffness toward rest tail + gravity/wind */
+        float drag = um_clampf(sn->drag, 0.05f, 0.95f);
+        float stiff = um_clampf(sn->stiffness, 0.05f, 3.0f);
+        float vx = (sn->cur_tail[0] - sn->prev_tail[0]) * (1.0f - drag);
+        float vy = (sn->cur_tail[1] - sn->prev_tail[1]) * (1.0f - drag);
+        float vz = (sn->cur_tail[2] - sn->prev_tail[2]) * (1.0f - drag);
+
+        float next[3];
+        next[0] = sn->cur_tail[0] + vx + (rest_tail[0] - sn->cur_tail[0]) * stiff * fdt * 12.0f + wind_x * sn->gravity_power * fdt * fdt;
+        next[1] = sn->cur_tail[1] + vy + (rest_tail[1] - sn->cur_tail[1]) * stiff * fdt * 12.0f - 2.4f * sn->gravity_power * fdt * fdt;
+        next[2] = sn->cur_tail[2] + vz + (rest_tail[2] - sn->cur_tail[2]) * stiff * fdt * 12.0f + wind_z * sn->gravity_power * fdt * fdt;
+
+        /* Distance constraint to bone head */
+        float dir[3] = {next[0]-head[0], next[1]-head[1], next[2]-head[2]};
+        if (um_v3_norm(dir) < 1e-6f) {
+            dir[0] = rest_tail[0]-head[0]; dir[1] = rest_tail[1]-head[1]; dir[2] = rest_tail[2]-head[2];
+            um_v3_norm(dir);
+        }
+        next[0] = head[0] + dir[0] * sn->bone_len;
+        next[1] = head[1] + dir[1] * sn->bone_len;
+        next[2] = head[2] + dir[2] * sn->bone_len;
+
+        /* Push out of body sphere colliders */
+        for (uint32_t c = 0; c < nc; c++) {
+            if (col_rad[c] <= 0.0f) continue;
+            float r = col_rad[c] + sn->hit_radius;
+            float diff[3] = {next[0]-col_pos[c][0], next[1]-col_pos[c][1], next[2]-col_pos[c][2]};
+            float d2 = um_v3_dot(diff, diff);
+            if (d2 < r * r && d2 > 1e-10f) {
+                float d = sqrtf(d2);
+                float push = r / d;
+                next[0] = col_pos[c][0] + diff[0] * push;
+                next[1] = col_pos[c][1] + diff[1] * push;
+                next[2] = col_pos[c][2] + diff[2] * push;
+                /* Re-project onto bone length */
+                dir[0] = next[0]-head[0]; dir[1] = next[1]-head[1]; dir[2] = next[2]-head[2];
+                if (um_v3_norm(dir) > 1e-6f) {
+                    next[0] = head[0] + dir[0] * sn->bone_len;
+                    next[1] = head[1] + dir[1] * sn->bone_len;
+                    next[2] = head[2] + dir[2] * sn->bone_len;
+                }
+            }
+        }
+
+        memcpy(sn->prev_tail, sn->cur_tail, 12);
+        memcpy(sn->cur_tail, next, 12);
+
+        /* Rotate bone from rest_dir -> cur_dir */
+        float rest_dir[3] = {rest_tail[0]-head[0], rest_tail[1]-head[1], rest_tail[2]-head[2]};
+        float cur_dir[3]  = {next[0]-head[0], next[1]-head[1], next[2]-head[2]};
+        float q_delta_w[4];
+        um_q_from_to(q_delta_w, rest_dir, cur_dir);
+
+        float q_rest_w[4], q_new_w[4], rot_m[16];
+        um_m4_to_quat(q_rest_w, rest_mat);
+        um_q_mul(q_new_w, q_delta_w, q_rest_w);
+        um_q_norm(q_new_w);
+
+        float unit_s[3] = {1.0f, 1.0f, 1.0f};
+        um_m4_trs(rot_m, head, q_new_w, unit_s);
+        memcpy(st->bone_world + 16*b, rot_m, 64);
+
+        /* Recompute any non-spring descendant bones of this spring bone */
+        for (uint32_t d = (uint32_t)b + 1; d < m->n_bones; d++) {
+            if (m->bones[d].parent == b && !m->bones[d].is_spring) {
+                float dloc[16];
+                um_m4_trs(dloc, st->bone_t + 3*d, st->bone_q + 4*d, st->bone_s + 3*d);
+                um_m4_mul(st->bone_world + 16*d, st->bone_world + 16*b, dloc);
+            }
+        }
+    }
+}
