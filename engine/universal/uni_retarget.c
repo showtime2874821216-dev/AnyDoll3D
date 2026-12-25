@@ -407,6 +407,20 @@ int uni_model_finalize(UniModel *m, char *err, size_t errlen) {
         }
     }
     float height = hi[1] - lo[1];
+    {
+        int hb0 = m->human_bone[UNI_H_HEAD];
+        int lf0 = m->human_bone[UNI_H_L_FOOT];
+        int rf0 = m->human_bone[UNI_H_R_FOOT];
+        if (hb0 >= 0 && (lf0 >= 0 || rf0 >= 0)) {
+            float fy = (lf0 >= 0 && rf0 >= 0)
+                ? 0.5f * (m->bones[lf0].rest_world[13] + m->bones[rf0].rest_world[13])
+                : m->bones[lf0 >= 0 ? lf0 : rf0].rest_world[13];
+            float skel_h = (m->bones[hb0].rest_world[13] - fy) / 0.84f;
+            if (skel_h > 1e-3f && height > skel_h * 1.18f) {
+                height = skel_h;
+            }
+        }
+    }
     float target_h = 1.65f;
     float sc = (height > 1e-4f) ? (target_h / height) : 1.0f;
     float cx = 0.5f * (lo[0] + hi[0]);

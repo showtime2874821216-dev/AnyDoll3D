@@ -661,7 +661,7 @@ void uni_cam_fit(UniCamera *c, const UniModel *m, float aspect) {
     c->fov_deg = 34.0f;
     float h = m->bounds_max[1] - m->bounds_min[1];
     if (h < 0.2f) h = 1.65f;
-    float w = m->bounds_max[0] - m->bounds_min[0];
+    float w = fminf(m->bounds_max[0] - m->bounds_min[0], h * 1.15f);
     float asp = aspect > 0.1f ? aspect : 0.5625f;
     float th = tanf(c->fov_deg * 0.5f * (float)M_PI / 180.0f);
     float dy = (h * 0.56f) / th;

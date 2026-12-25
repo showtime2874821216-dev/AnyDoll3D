@@ -81,7 +81,7 @@ void uni_spring_autodetect(UniModel *m) {
         }
     }
 
-    /* 2. Compute local tail vector for every spring node from first child (or default downward vector) */
+    /* 2. Compute local tail vector & WORLD-SPACE bone_len (in meters!) for every spring node */
     for (uint32_t i = 0; i < m->n_springs; i++) {
         UniSpringNode *sn = &m->springs[i];
         int b = sn->bone;
@@ -92,41 +92,26 @@ void uni_spring_autodetect(UniModel *m) {
             if (m->bones[c].parent == b) { child = (int)c; break; }
         }
         sn->child_bone = child;
+        const float *rw = m->bones[b].rest_world;
+        float head_w[3] = { rw[12], rw[13], rw[14] };
+        float binv[16];
+        um_m4_inv(binv, rw);
+
+        float world_len = 0.0f;
         if (child >= 0) {
-            float d[3] = {
-                m->bones[child].rest_t[0],
-                m->bones[child].rest_t[1],
-                m->bones[child].rest_t[2]
-            };
-            float len = um_v3_len(d);
-            if (len < 0.015f) {
-                /* Fallback using world positions */
-                float dw[3] = {
-                    m->bones[child].rest_world[12] - m->bones[b].rest_world[12],
-                    m->bones[child].rest_world[13] - m->bones[b].rest_world[13],
-                    m->bones[child].rest_world[14] - m->bones[b].rest_world[14]
-                };
-                float binv[16]; um_m4_inv(binv, m->bones[b].rest_world);
-                um_m4_vec(d, binv, dw);
-                len = um_v3_len(d);
+            const float *cw = m->bones[child].rest_world;
+            float dw[3] = { cw[12] - head_w[0], cw[13] - head_w[1], cw[14] - head_w[2] };
+            world_len = um_v3_len(dw);
+            if (world_len >= 0.008f) {
+                um_m4_vec(sn->tail_local, binv, dw);
+                sn->bone_len = world_len;
             }
-            if (len >= 0.01f) {
-                sn->tail_local[0] = d[0]; sn->tail_local[1] = d[1]; sn->tail_local[2] = d[2];
-                sn->bone_len = len;
-            } else {
-                sn->tail_local[0] = 0.0f; sn->tail_local[1] = -0.07f; sn->tail_local[2] = 0.0f;
-                sn->bone_len = 0.07f;
-            }
-        } else {
-            /* Leaf bone: extend along world -Y mapped into bone local space */
-            float binv[16]; um_m4_inv(binv, m->bones[b].rest_world);
-            float down[3] = {0.0f, -0.07f, 0.0f};
-            um_m4_vec(sn->tail_local, binv, down);
-            sn->bone_len = um_v3_len(sn->tail_local);
-            if (sn->bone_len < 0.01f) {
-                sn->tail_local[0] = 0.0f; sn->tail_local[1] = -0.07f; sn->tail_local[2] = 0.0f;
-                sn->bone_len = 0.07f;
-            }
+        }
+        if (world_len < 0.008f) {
+            /* Leaf or zero-length bone: extend 0.06m downward in world space mapped into bone local space */
+            float down_w[3] = { 0.0f, -0.06f, 0.0f };
+            um_m4_vec(sn->tail_local, binv, down_w);
+            sn->bone_len = 0.06f;
         }
         sn->initialized = 0;
     }
@@ -297,7 +282,7 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
         memcpy(sn->prev_tail, sn->cur_tail, 12);
         memcpy(sn->cur_tail, next, 12);
 
-        /* Rotate bone from rest_dir -> cur_dir */
+        /* Rotate bone from rest_dir -> cur_dir while preserving exact world scale of rest_mat (critical for PMX!) */
         float q_delta_w[4];
         um_q_from_to(q_delta_w, rest_dir, cur_dir);
 
@@ -306,8 +291,15 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
         um_q_mul(q_new_w, q_delta_w, q_rest_w);
         um_q_norm(q_new_w);
 
-        float unit_s[3] = {1.0f, 1.0f, 1.0f};
-        um_m4_trs(rot_m, head, q_new_w, unit_s);
+        float ws[3] = {
+            um_v3_len(rest_mat + 0),
+            um_v3_len(rest_mat + 4),
+            um_v3_len(rest_mat + 8)
+        };
+        if (ws[0] < 1e-6f) ws[0] = 1.0f;
+        if (ws[1] < 1e-6f) ws[1] = 1.0f;
+        if (ws[2] < 1e-6f) ws[2] = 1.0f;
+        um_m4_trs(rot_m, head, q_new_w, ws);
         memcpy(st->bone_world + 16*b, rot_m, 64);
 
         /* Recompute any non-spring descendant bones of this spring bone */
