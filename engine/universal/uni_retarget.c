@@ -540,6 +540,7 @@ int uni_anim_init(UniAnimState *st, const UniModel *m) {
         uni_anim_free(st);
         return -1;
     }
+    for (int i = 0; i < UNI_H_COUNT; i++) st->manual_q[i][0] = 1.0f;
     return 0;
 }
 
@@ -641,6 +642,23 @@ void uni_anim_set_manual_bone(UniAnimState *st, int human_slot, float yaw, float
     st->manual_rot[human_slot][2] = um_clampf(roll, -2.6f, 2.6f);
 }
 
+void uni_anim_add_world_rot(UniAnimState *st, int human_slot, const float axis_world[3], float angle_rad) {
+    if (!st || human_slot < 0 || human_slot >= UNI_H_COUNT || !axis_world) return;
+    if (fabsf(angle_rad) < 1e-5f) return;
+    float l = sqrtf(axis_world[0]*axis_world[0] + axis_world[1]*axis_world[1] + axis_world[2]*axis_world[2]);
+    if (l < 1e-5f) return;
+    float ha = 0.5f * angle_rad, s = sinf(ha) / l;
+    float dq[4] = { cosf(ha), axis_world[0]*s, axis_world[1]*s, axis_world[2]*s };
+    float cur[4];
+    memcpy(cur, st->manual_q[human_slot], 16);
+    if (!st->manual_q_used[human_slot]) { cur[0] = 1.0f; cur[1] = cur[2] = cur[3] = 0.0f; }
+    float res[4];
+    um_q_mul(res, dq, cur); /* left-multiply in world space! */
+    um_q_norm(res);
+    memcpy(st->manual_q[human_slot], res, 16);
+    st->manual_q_used[human_slot] = 1;
+}
+
 void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight) {
     if (!st || expr_slot < 0 || expr_slot >= UNI_E_COUNT) return;
     st->manual_expr[expr_slot] = um_clampf(weight, 0.0f, 1.0f);
@@ -649,9 +667,29 @@ void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight) {
 void uni_anim_reset_manual(UniAnimState *st) {
     if (!st) return;
     memset(st->manual_rot, 0, sizeof st->manual_rot);
+    memset(st->manual_q_used, 0, sizeof st->manual_q_used);
+    for (int i = 0; i < UNI_H_COUNT; i++) {
+        st->manual_q[i][0] = 1.0f;
+        st->manual_q[i][1] = st->manual_q[i][2] = st->manual_q[i][3] = 0.0f;
+    }
     memset(st->manual_expr, 0, sizeof st->manual_expr);
+    st->manual_hips_pos[0] = st->manual_hips_pos[1] = st->manual_hips_pos[2] = 0.0f;
     st->manual_hips_y = 0.0f;
     st->manual_pose_lock = 0;
+}
+
+void uni_anim_fk_only(UniAnimState *st, const UniModel *m) {
+    if (!st || !m) return;
+    for (uint32_t b = 0; b < m->n_bones; b++) {
+        float loc[16];
+        um_m4_trs(loc, st->bone_t + 3*b, st->bone_q + 4*b, st->bone_s + 3*b);
+        int p = m->bones[b].parent;
+        if (p >= 0 && (uint32_t)p < b) {
+            um_m4_mul(st->bone_world + 16*b, st->bone_world + 16*p, loc);
+        } else {
+            memcpy(st->bone_world + 16*b, loc, 64);
+        }
+    }
 }
 
 void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz) {
@@ -976,15 +1014,21 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         }
     }
 
-    /* 3.8 Manual Pose Studio Bone & Hips Overrides (additive world-space delta!) */
-    if (h_hips >= 0 && fabsf(st->manual_hips_y) > 1e-4f) {
-        st->bone_t[3*h_hips + 1] += st->manual_hips_y;
+    /* 3.8 Manual Pose Studio & Direct On-Model 3D IK Overrides (additive world-space delta!) */
+    if (h_hips >= 0) {
+        st->bone_t[3*h_hips + 0] += st->manual_hips_pos[0];
+        st->bone_t[3*h_hips + 1] += st->manual_hips_y + st->manual_hips_pos[1];
+        st->bone_t[3*h_hips + 2] += st->manual_hips_pos[2];
     }
     for (int slot = 0; slot < UNI_H_COUNT; slot++) {
+        int bi = m->human_bone[slot];
+        if (bi < 0) continue;
         const float *mr = st->manual_rot[slot];
         if (fabsf(mr[0]) + fabsf(mr[1]) + fabsf(mr[2]) > 1e-4f) {
-            int bi = m->human_bone[slot];
-            if (bi >= 0) apply_world_euler(m, st, bi, mr[0], mr[1], mr[2]);
+            apply_world_euler(m, st, bi, mr[0], mr[1], mr[2]);
+        }
+        if (st->manual_q_used[slot]) {
+            apply_world_delta(m, st, bi, st->manual_q[slot]);
         }
     }
 

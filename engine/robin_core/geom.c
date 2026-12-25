@@ -665,11 +665,15 @@ int draw_view_orbit(const BodyPack *pk, const DrawOrbit *o, double aspect, DrawV
     memset(v, 0, sizeof *v);
     if (aspect <= 0.0) return -1;
     double th = orbit_tan_half(pk, aspect);
-    double z = r_clampd(o->zoom, 0.0, 1.0), df = o->dist_full, dc = o->dist_face;
+    double z = r_clampd(o->zoom, -0.8, 2.4), df = o->dist_full, dc = o->dist_face;
     double dist = (df > 0.0 && dc > 0.0) ? df * pow(dc / df, z) : df;
-    double k = r_clampd(df > dc ? (df - dist) / (df - dc) : z, 0.0, 1.0);
-    double pv[3], p = r_clampd(o->pitch, -ORBIT_PITCH_MAX, ORBIT_PITCH_MAX), yw = (double)o->base_yaw + o->yaw;
-    for (int i = 0; i < 3; i++) pv[i] = o->center[i] + (o->face[i] - o->center[i]) * k;
+    if (dist < 0.05) dist = 0.05;
+    if (dist > 14.0) dist = 14.0;
+    /* Only bias pivot slightly toward face for preset zooms when user has not manually panned away */
+    double pan_mag = hypot((double)o->pan[0], (double)o->pan[1]);
+    double face_w = r_clampd(z, 0.0, 1.0) * r_clampd(1.0 - pan_mag * 2.5, 0.0, 1.0);
+    double pv[3], p = r_clampd(o->pitch, -1.56, 1.56), yw = (double)o->base_yaw + o->yaw;
+    for (int i = 0; i < 3; i++) pv[i] = o->center[i] + (o->face[i] - o->center[i]) * face_w;
     double b[3] = {cos(yw)*cos(p), sin(yw)*cos(p), sin(p)}, f[3] = {-b[0], -b[1], -b[2]};
     double rt[3] = {-sin(yw), cos(yw), 0.0}, up[3] = {rt[1]*f[2], -rt[0]*f[2], rt[0]*f[1] - rt[1]*f[0]};
     float *M = v->cam;
@@ -679,7 +683,7 @@ int draw_view_orbit(const BodyPack *pk, const DrawOrbit *o, double aspect, DrawV
     }
     M[15] = 1.0f;
     v->tan_half_y = (float)th;
-    v->clip_near = (float)rsetting_num(pk, "camera.ZZZ_Camera", "clip", 0, 0.1);
+    v->clip_near = 0.015f; /* Ultra-close near clip so arbitrary close-up angles never clip prematurely */
     float L[3];
     if (il >= 0) {
         const float *Ll = pk->attach[il].local;

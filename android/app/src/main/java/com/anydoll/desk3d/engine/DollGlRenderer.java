@@ -103,6 +103,16 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void setManualHipsY(float y) { engine.setManualHipsY(y); }
     public void setPoseLock(boolean lock) { engine.setPoseLock(lock); }
     public void resetManual() { engine.resetManual(); }
+    public float[] getPoseHandles() { return engine.getPoseHandles(); }
+    public void dragHandle(int id, float nx, float ny, float dx, float dy) { engine.dragHandle(id, nx, ny, dx, dy); }
+    public void twistHandle(int id, float roll) { engine.twistHandle(id, roll); }
+    public void clearDirectPose() { engine.clearDirectPose(); }
+    public int grabDrag(float nx, float ny, float dx, float dy) { return engine.grabDrag(nx, ny, dx, dy); }
+    public int getPartCount() { return engine.getPartCount(); }
+    public String getPartName(int idx) { return engine.getPartName(idx); }
+    public boolean isPartVisible(int idx) { return engine.isPartVisible(idx); }
+    public void setPartVisible(int idx, boolean vis) { engine.setPartVisible(idx, vis); }
+    public void resetParts() { engine.resetParts(); }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }
     public String getSummary() { return engine.getSummary(); }

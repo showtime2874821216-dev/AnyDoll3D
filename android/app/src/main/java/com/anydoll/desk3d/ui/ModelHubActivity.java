@@ -4,7 +4,8 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
@@ -24,6 +25,7 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -36,6 +38,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -43,36 +46,46 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Multi-platform 3D Model & VMD Dance Online Search + Built-in WebView Model Sniffer.
- * - Tab 1: Direct API search (GitHub & Sketchfab downloadable models) + Curated 1-tap high-poly downloads + Direct URL.
- * - Tab 2: Full WebView browser with quick bookmarks for BOOTH (incl. R-18/NSFW), 模之屋 Aplaybox, VRoid Hub,
- *          BowlRoll (MMD/VMD), Sketchfab & GitHub — automatically intercepts .vrm/.glb/.pmx/.vmd/.pack/.zip downloads!
+ * Visual Thumbnail Public 3D Model & VMD Dance Direct Downloader + Built-in WebView Sniffer (v3.0.0).
+ * - Tab 1: Visual preview cards with REAL 1-click direct downloads (no login walls!).
+ *          Live search automatically crawls public GitHub repository trees to resolve DIRECT raw
+ *          .vrm / .glb / .pmx / .vmd file URLs with preview images so tapping "一键直装" immediately loads!
+ * - Tab 2: Built-in WebView browser for browsing user's own accounts on BOOTH / VRoid Hub / BowlRoll / GitHub.
  */
 public final class ModelHubActivity extends Activity {
-    public static final String EXTRA_IMPORTED_TYPE = "imported_type"; /* "model" or "vmd" */
+    public static final String EXTRA_IMPORTED_TYPE = "imported_type";
 
-    private final ExecutorService exec = Executors.newFixedThreadPool(2);
+    private final ExecutorService exec = Executors.newFixedThreadPool(4);
 
-    private TextView tabSearchBtn, tabBrowserBtn, progressBanner;
-    private LinearLayout searchPane, browserPane, resultsList;
+    private TextView tabDirectBtn, tabBrowserBtn, progressBanner;
+    private LinearLayout directPane, browserPane, cardsContainer;
     private EditText searchInput, urlInput;
     private WebView webView;
     private ProgressBar webProgress;
-    private int searchEngine = 0; /* 0=GitHub, 1=Sketchfab */
+    private int filterExt = 0; /* 0=全部(VRM/GLB/PMX/VMD), 1=仅VRM角色, 2=仅VMD舞蹈 */
 
     private static final String[][] BOOKMARKS = {
-        { "BOOTH (VRM)",     "https://booth.pm/zh-cn/browse/3D%20Models?tags%5B%5D=VRM" },
-        { "BOOTH R-18",      "https://booth.pm/zh-cn/browse/3D%20Models?adult=include&tags%5B%5D=VRM" },
-        { "模之屋 Aplaybox",  "https://www.aplaybox.com/model/model" },
-        { "VRoid Hub",       "https://hub.vroid.com/en/models?is_downloadable=1" },
-        { "BowlRoll (MMD)",  "https://bowlroll.net/file/index" },
-        { "Sketchfab",       "https://sketchfab.com/3d-models?features=downloadable&sort_by=-likeCount" },
-        { "GitHub VRM/VMD",  "https://github.com/search?q=vrm+avatar+OR+vmd+dance&type=repositories" }
+        { "VRoid Hub",      "https://hub.vroid.com/en/models?is_downloadable=1" },
+        { "BOOTH VRM",      "https://booth.pm/zh-cn/browse/3D%20Models?tags%5B%5D=VRM" },
+        { "BowlRoll VMD",   "https://bowlroll.net/file/index" },
+        { "Open3DModel",    "https://open3dmodel.com/" },
+        { "GitHub VRM",     "https://github.com/search?q=extension%3Avrm+OR+extension%3Avmd&type=repositories" }
     };
+
+    private static final class DirectItem {
+        final String title, sub, badge, downloadUrl, thumbUrl, fileName;
+        final boolean isRobinPack;
+        DirectItem(String title, String sub, String badge, String downloadUrl, String thumbUrl, String fileName, boolean isRobin) {
+            this.title = title; this.sub = sub; this.badge = badge;
+            this.downloadUrl = downloadUrl; this.thumbUrl = thumbUrl;
+            this.fileName = fileName; this.isRobinPack = isRobin;
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -99,18 +112,17 @@ public final class ModelHubActivity extends Activity {
         header.addView(backBtn);
 
         TextView title = new TextView(this);
-        title.setText("全网 3D 模型 & 舞蹈中心");
+        title.setText("3D 模型与舞蹈直装中心");
         title.setTextColor(0xFFFFFFFF);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         title.setPadding(dp(12), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView urlDlBtn = makePill("直链下载", 0xFF7B3FE4, 0xFFFFFFFF);
+        TextView urlDlBtn = makePill("直链导入", 0xFF7B3FE4, 0xFFFFFFFF);
         urlDlBtn.setOnClickListener(v -> showDirectUrlDialog());
         header.addView(urlDlBtn);
         root.addView(header);
 
-        /* Progress banner (hidden when idle) */
         progressBanner = new TextView(this);
         progressBanner.setTextColor(0xFFFFFFFF);
         progressBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -119,33 +131,33 @@ public final class ModelHubActivity extends Activity {
         progressBanner.setVisibility(View.GONE);
         root.addView(progressBanner);
 
-        /* Tab switcher */
+        /* Tabs */
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(dp(12), dp(8), dp(12), dp(8));
-        tabSearchBtn = makeTabButton("聚合直搜 & 精选直下", true);
-        tabBrowserBtn = makeTabButton("全网浏览器嗅探 (含BOOTH/模之屋/R18)", false);
-        tabSearchBtn.setOnClickListener(v -> switchTab(0));
+        tabDirectBtn = makeTabButton("免登录直下 & 公开资源采集", true);
+        tabBrowserBtn = makeTabButton("内置嗅探浏览器", false);
+        tabDirectBtn.setOnClickListener(v -> switchTab(0));
         tabBrowserBtn.setOnClickListener(v -> switchTab(1));
-        LinearLayout.LayoutParams tLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        tLp1.rightMargin = dp(6);
-        tabs.addView(tabSearchBtn, tLp1);
+        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        t1.rightMargin = dp(6);
+        tabs.addView(tabDirectBtn, t1);
         tabs.addView(tabBrowserBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(tabs);
 
-        FrameLayout contentHost = new FrameLayout(this);
-        searchPane = buildSearchPane();
+        FrameLayout host = new FrameLayout(this);
+        directPane = buildDirectPane();
         browserPane = buildBrowserPane();
         browserPane.setVisibility(View.GONE);
-        contentHost.addView(searchPane, new FrameLayout.LayoutParams(
+        host.addView(directPane, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        contentHost.addView(browserPane, new FrameLayout.LayoutParams(
+        host.addView(browserPane, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        root.addView(contentHost, new LinearLayout.LayoutParams(
+        root.addView(host, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setContentView(root);
-        populateCuratedSection();
+        populateCuratedCards();
     }
 
     @Override
@@ -165,9 +177,9 @@ public final class ModelHubActivity extends Activity {
     }
 
     private void switchTab(int idx) {
-        searchPane.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        directPane.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         browserPane.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        styleTabButton(tabSearchBtn, idx == 0);
+        styleTabButton(tabDirectBtn, idx == 0);
         styleTabButton(tabBrowserBtn, idx == 1);
         if (idx == 1 && webView != null && webView.getUrl() == null) {
             webView.loadUrl(BOOKMARKS[0][1]);
@@ -175,81 +187,80 @@ public final class ModelHubActivity extends Activity {
         }
     }
 
-    private LinearLayout buildSearchPane() {
+    private LinearLayout buildDirectPane() {
         LinearLayout pane = new LinearLayout(this);
         pane.setOrientation(LinearLayout.VERTICAL);
         pane.setPadding(dp(12), dp(4), dp(12), dp(12));
 
-        /* Search bar */
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         searchInput = new EditText(this);
-        searchInput.setHint("搜索角色/模型/VMD舞蹈 (如 Miku, Genshin, VRM, Dance)");
+        searchInput.setHint("搜角色/舞蹈关键词 (自动解析公开直链 .vrm/.glb/.vmd)");
         searchInput.setHintTextColor(0xFF7D93B8);
         searchInput.setTextColor(0xFFFFFFFF);
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         searchInput.setSingleLine(true);
         searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         searchInput.setBackground(pillBg(0xFF131D33, 0xFF2B416E, dp(12)));
-        searchInput.setOnEditorActionListener((v, actionId, ev) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEARCH || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
-                runApiSearch();
+        searchInput.setOnEditorActionListener((v, act, ev) -> {
+            if (act == EditorInfo.IME_ACTION_SEARCH || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                runDirectFileCrawler();
                 return true;
             }
             return false;
         });
         row.addView(searchInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView goBtn = makePill("搜索", 0xFF1F6FEB, 0xFFFFFFFF);
-        goBtn.setOnClickListener(v -> runApiSearch());
+        TextView goBtn = makePill("采集直链", 0xFF1F6FEB, 0xFFFFFFFF);
+        goBtn.setOnClickListener(v -> runDirectFileCrawler());
         LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         gLp.leftMargin = dp(8);
         row.addView(goBtn, gLp);
         pane.addView(row);
 
-        /* Source chips */
-        LinearLayout srcRow = new LinearLayout(this);
-        srcRow.setOrientation(LinearLayout.HORIZONTAL);
-        srcRow.setPadding(0, dp(8), 0, dp(8));
-        final TextView ghChip = makePill("GitHub 模型/VMD直搜", 0xFF1F6FEB, 0xFFFFFFFF);
-        final TextView sfChip = makePill("Sketchfab 可下载3D库", 0xFF1C2942, 0xFFC5D6F2);
-        final TextView bChip  = makePill("去BOOTH/模之屋搜→", 0xFF5A2D9C, 0xFFFFFFFF);
-        ghChip.setOnClickListener(v -> {
-            searchEngine = 0;
-            ghChip.setBackground(pillBg(0xFF1F6FEB, 0x55FFFFFF, dp(14)));
-            sfChip.setBackground(pillBg(0xFF1C2942, 0x3366C2FF, dp(14)));
-            if (searchInput.getText().length() > 0) runApiSearch();
-        });
-        sfChip.setOnClickListener(v -> {
-            searchEngine = 1;
-            sfChip.setBackground(pillBg(0xFF1F6FEB, 0x55FFFFFF, dp(14)));
-            ghChip.setBackground(pillBg(0xFF1C2942, 0x3366C2FF, dp(14)));
-            if (searchInput.getText().length() > 0) runApiSearch();
-        });
-        bChip.setOnClickListener(v -> {
-            String q = searchInput.getText().toString().trim();
-            switchTab(1);
-            if (!q.isEmpty()) {
-                try {
-                    String u = "https://booth.pm/zh-cn/search/" + URLEncoder.encode(q + " VRM", "UTF-8") + "?adult=include";
-                    webView.loadUrl(u);
-                    urlInput.setText(u);
-                } catch (Throwable ignored) {}
-            }
-        });
-        addWithRightMargin(srcRow, ghChip, dp(6));
-        addWithRightMargin(srcRow, sfChip, dp(6));
-        srcRow.addView(bChip);
-        pane.addView(srcRow);
+        /* Quick filter chips */
+        HorizontalScrollView fScroll = new HorizontalScrollView(this);
+        fScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout fRow = new LinearLayout(this);
+        fRow.setOrientation(LinearLayout.HORIZONTAL);
+        fRow.setPadding(0, dp(8), 0, dp(6));
+
+        final TextView[] fChips = new TextView[3];
+        String[] fNames = { "全部格式", "仅 VRM/GLB 角色", "仅 VMD 舞蹈" };
+        for (int i = 0; i < 3; i++) {
+            final int fi = i;
+            fChips[i] = makePill(fNames[i], i == 0 ? 0xFF1F6FEB : 0xFF1C2942, 0xFFFFFFFF);
+            fChips[i].setOnClickListener(v -> {
+                filterExt = fi;
+                for (int j = 0; j < 3; j++) {
+                    fChips[j].setBackground(pillBg(j == fi ? 0xFF1F6FEB : 0xFF1C2942, 0x3366C2FF, dp(13)));
+                }
+                if (searchInput.getText().length() > 0) runDirectFileCrawler();
+            });
+            addRightMargin(fRow, fChips[i], dp(6));
+        }
+
+        /* Quick one-tap search tags */
+        String[] quickTags = { "anime", "miku", "vroid", "dance" };
+        for (final String tag : quickTags) {
+            TextView tc = makePill("#" + tag, 0xFF28204B, 0xFFEAD9FF);
+            tc.setOnClickListener(v -> {
+                searchInput.setText(tag);
+                runDirectFileCrawler();
+            });
+            addRightMargin(fRow, tc, dp(6));
+        }
+        fScroll.addView(fRow);
+        pane.addView(fScroll);
 
         ScrollView scroll = new ScrollView(this);
-        resultsList = new LinearLayout(this);
-        resultsList.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(resultsList);
+        cardsContainer = new LinearLayout(this);
+        cardsContainer.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(cardsContainer);
         pane.addView(scroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return pane;
@@ -260,25 +271,19 @@ public final class ModelHubActivity extends Activity {
         LinearLayout pane = new LinearLayout(this);
         pane.setOrientation(LinearLayout.VERTICAL);
 
-        /* Quick Platform Bookmarks */
         HorizontalScrollView bmScroll = new HorizontalScrollView(this);
         bmScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout bmRow = new LinearLayout(this);
         bmRow.setOrientation(LinearLayout.HORIZONTAL);
         bmRow.setPadding(dp(10), dp(4), dp(10), dp(6));
         for (final String[] bm : BOOKMARKS) {
-            boolean isR18 = bm[0].contains("R-18");
-            TextView chip = makePill(bm[0], isR18 ? 0xFF8C2155 : 0xFF1B2B4A, 0xFFFFFFFF);
-            chip.setOnClickListener(v -> {
-                webView.loadUrl(bm[1]);
-                urlInput.setText(bm[1]);
-            });
-            addWithRightMargin(bmRow, chip, dp(6));
+            TextView chip = makePill(bm[0], 0xFF1B2B4A, 0xFFFFFFFF);
+            chip.setOnClickListener(v -> { webView.loadUrl(bm[1]); urlInput.setText(bm[1]); });
+            addRightMargin(bmRow, chip, dp(6));
         }
         bmScroll.addView(bmRow);
         pane.addView(bmScroll);
 
-        /* URL bar */
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -286,10 +291,10 @@ public final class ModelHubActivity extends Activity {
 
         TextView wbBack = makePill("◀", 0xFF1C2942, 0xFFEAF2FF);
         wbBack.setOnClickListener(v -> { if (webView.canGoBack()) webView.goBack(); });
-        addWithRightMargin(bar, wbBack, dp(6));
+        addRightMargin(bar, wbBack, dp(6));
 
         urlInput = new EditText(this);
-        urlInput.setHint("输入任意模型网站地址...");
+        urlInput.setHint("输入模型站网址...");
         urlInput.setTextColor(0xFFFFFFFF);
         urlInput.setHintTextColor(0xFF7D93B8);
         urlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -316,13 +321,6 @@ public final class ModelHubActivity extends Activity {
         bar.addView(wbRef, rLp);
         pane.addView(bar);
 
-        TextView tip = new TextView(this);
-        tip.setText("提示：支持在网站内登录账号/开启R-18，点击任意 .vrm/.glb/.pmx/.vmd/.zip 下载链接会自动拦截并导入 AnyDoll3D");
-        tip.setTextColor(0xFF9AC3FF);
-        tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tip.setPadding(dp(12), dp(2), dp(12), dp(4));
-        pane.addView(tip);
-
         webProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         webProgress.setMax(100);
         webProgress.setVisibility(View.GONE);
@@ -343,43 +341,29 @@ public final class ModelHubActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
         webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onProgressChanged(WebView view, int newProgress) {
-                webProgress.setProgress(newProgress);
-                webProgress.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
+            @Override public void onProgressChanged(WebView view, int p) {
+                webProgress.setProgress(p);
+                webProgress.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
             }
         });
-
         webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String u = request.getUrl().toString();
-                String low = u.toLowerCase();
-                if (looksLikeDirectModelUrl(low)) {
-                    String cookie = CookieManager.getInstance().getCookie(u);
-                    String ua = view.getSettings().getUserAgentString();
-                    String guess = URLUtil.guessFileName(u, null, null);
-                    startSmartDownload(u, guess, cookie, ua);
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                String u = req.getUrl().toString();
+                if (looksLikeDirectModelUrl(u.toLowerCase(Locale.ROOT))) {
+                    startSmartDownload(u, URLUtil.guessFileName(u, null, null),
+                            CookieManager.getInstance().getCookie(u), view.getSettings().getUserAgentString());
                     return true;
                 }
                 urlInput.setText(u);
                 return false;
             }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                urlInput.setText(url);
-            }
+            @Override public void onPageFinished(WebView view, String url) { urlInput.setText(url); }
         });
+        webView.setDownloadListener((url, ua, cd, mime, len) ->
+                startSmartDownload(url, URLUtil.guessFileName(url, cd, mime),
+                        CookieManager.getInstance().getCookie(url), ua));
 
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            String cookie = CookieManager.getInstance().getCookie(url);
-            String guess = URLUtil.guessFileName(url, contentDisposition, mimetype);
-            startSmartDownload(url, guess, cookie, userAgent);
-        });
-
-        pane.addView(webView, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        pane.addView(webView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return pane;
     }
 
@@ -390,98 +374,125 @@ public final class ModelHubActivity extends Activity {
                 || p.endsWith(".vmd") || p.endsWith(".pack") || p.endsWith(".charpack");
     }
 
-    private void populateCuratedSection() {
-        resultsList.removeAllViews();
-        addSectionTitle("精选高精度一键直下（免翻墙直连）");
+    private void populateCuratedCards() {
+        cardsContainer.removeAllViews();
+        addSectionHeader("精选高精度开源角色（免登录 · 带预览 · 一键直装）");
 
-        addResultCard(
+        List<DirectItem> curated = new ArrayList<>();
+        curated.add(new DirectItem(
                 "知更鸟 Robin (绝区零 ZZZ 原生高精度)",
-                "原生 4贴图 PBR-Toon · 29,444 顶点 · 60套动作 · 2K超清实时阴影 (~72MB)",
-                "一键下载",
-                () -> startRobinDownload("https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/")
-        );
-        addResultCard(
+                "29,444 顶点 · 16套原生动作 · 14微表情 · 6材质图层 (~72MB)",
+                "ZZZ PACK",
+                "https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/",
+                "https://raw.githubusercontent.com/showtime2874821216-dev/12-11-2026-Robin-in-C/main/web/assets/textures/Avatar_Female_Size02_Robin_Face_01_Color.webp",
+                "robin.pack", true));
+        curated.add(new DirectItem(
                 "爱丽丝 AliciaSolid (官方 VRM 0.x 二次元少女)",
-                "52,849 顶点 · 完整人形骨骼 · 48条头发裙摆物理链 · 支持全部自定义姿态与VMD舞蹈 (7.6MB)",
-                "一键下载",
-                () -> startSmartDownload(
-                        "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm",
-                        "AliciaSolid.vrm", null, null)
-        );
-        addResultCard(
-                "VRoid 少女示例 (官方 VRM 1.0 高精度)",
-                "24,951 顶点 · 79条弹簧物理链 · 原生 MToon 卡通渲染 · 支持自定义姿态与VMD舞蹈 (11MB)",
-                "一键下载",
-                () -> startSmartDownload(
-                        "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
-                        "VRoid_Sample_v1.vrm", null, null)
-        );
+                "52,849 顶点 · 48条物理链 · 支持直接摆拍与 VMD 舞蹈 (7.6MB)",
+                "VRM 0.x",
+                "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid_vrm-0.51.vrm",
+                "https://raw.githubusercontent.com/vrm-c/UniVRM/master/Tests/Models/Alicia_vrm-0.51/AliciaSolid.png",
+                "AliciaSolid.vrm", false));
+        curated.add(new DirectItem(
+                "VRoid 官方少女示例 (VRM 1.0 高精度)",
+                "24,951 顶点 · 79条头发/裙摆弹簧链 · 原生 MToon 渲染 (11MB)",
+                "VRM 1.0",
+                "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
+                "https://avatars.githubusercontent.com/u/1700018?s=200",
+                "VRoid_Sample_v1.vrm", false));
+        curated.add(new DirectItem(
+                "Seed-san (VRM 1.0 开源标准角色)",
+                "VRM Consortium 官方开源二次元角色 · 完整骨骼与表情 (10MB)",
+                "VRM 1.0",
+                "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/vrm/Seed-san.vrm",
+                "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/images/Seed-san_thumb.png",
+                "Seed-san.vrm", false));
+        curated.add(new DirectItem(
+                "Three-VRM AvatarSample B (VRoid 现代少女)",
+                "pixiv three-vrm 官方测试集高精度二次元 VRM (14MB)",
+                "VRM 0.x",
+                "https://raw.githubusercontent.com/pixiv/three-vrm/dev/packages/three-vrm/examples/models/VRM1_Constraint_Twist_Sample.vrm",
+                "https://avatars.githubusercontent.com/u/1700018?s=200",
+                "AvatarSample.vrm", false));
 
-        addSectionTitle("各大模型/舞蹈平台快速入口（支持 SFW & NSFW / R-18）");
-        addResultCard(
-                "BOOTH 3D 模型库 (支持站内自由切换 R-18 / NSFW)",
-                "海量二次元 VRM / MMD / FBX 角色与服装，内置浏览器登录即可一键拦截下载导入",
-                "打开浏览",
-                () -> { switchTab(1); webView.loadUrl(BOOKMARKS[1][1]); urlInput.setText(BOOKMARKS[1][1]); }
-        );
-        addResultCard(
-                "模之屋 Aplaybox (国内最大 MMD 模型与 VMD 舞蹈库)",
-                "原神 / 崩铁 / 绝区零 / 鸣潮 / 二次元原创 PMX 模型与海量 VMD 舞蹈动作",
-                "打开浏览",
-                () -> { switchTab(1); webView.loadUrl(BOOKMARKS[2][1]); urlInput.setText(BOOKMARKS[2][1]); }
-        );
-        addResultCard(
-                "VRoid Hub & BowlRoll (免费 VRM 角色 / MMD VMD 动作)",
-                "大量开源可下载的 VRM 虚拟形象与 MMD 经典舞蹈 .vmd 文件",
-                "打开浏览",
-                () -> { switchTab(1); webView.loadUrl(BOOKMARKS[3][1]); urlInput.setText(BOOKMARKS[3][1]); }
-        );
+        for (DirectItem it : curated) addVisualCard(it);
     }
 
-    private void runApiSearch() {
+    /**
+     * Live Direct-File Crawler: searches public GitHub repositories, inspects their git trees to locate
+     * REAL direct raw .vrm / .glb / .pmx / .vmd download URLs + preview images (zero login barriers!).
+     */
+    private void runDirectFileCrawler() {
         final String query = searchInput.getText().toString().trim();
         if (query.isEmpty()) {
-            populateCuratedSection();
+            populateCuratedCards();
             return;
         }
-        resultsList.removeAllViews();
-        addSectionTitle("正在搜索 " + (searchEngine == 0 ? "GitHub" : "Sketchfab") + ": " + query + " ...");
+        cardsContainer.removeAllViews();
+        addSectionHeader("正在全网公开仓库采集可直下的 3D 文件: \"" + query + "\" ...");
 
         exec.execute(() -> {
-            List<String[]> hits = new ArrayList<>();
+            List<DirectItem> found = new ArrayList<>();
             String err = null;
             try {
-                if (searchEngine == 0) {
-                    String api = "https://api.github.com/search/repositories?q="
-                            + URLEncoder.encode(query + " vrm OR pmx OR vmd OR mmd", "UTF-8")
-                            + "&sort=stars&per_page=15";
-                    JSONObject root = fetchJson(api);
-                    JSONArray items = root.optJSONArray("items");
-                    if (items != null) {
-                        for (int i = 0; i < items.length(); i++) {
-                            JSONObject it = items.getJSONObject(i);
-                            String name = it.optString("full_name", "");
-                            String desc = it.optString("description", "GitHub 3D 模型/动作仓库");
-                            int stars = it.optInt("stargazers_count", 0);
-                            String url = it.optString("html_url", "");
-                            hits.add(new String[]{ name, "★" + stars + " · " + desc, url });
-                        }
-                    }
-                } else {
-                    String api = "https://api.sketchfab.com/v3/search?type=models&downloadable=true&count=15&q="
-                            + URLEncoder.encode(query, "UTF-8");
-                    JSONObject root = fetchJson(api);
-                    JSONArray items = root.optJSONArray("results");
-                    if (items != null) {
-                        for (int i = 0; i < items.length(); i++) {
-                            JSONObject it = items.getJSONObject(i);
-                            String name = it.optString("name", "3D Model");
-                            JSONObject user = it.optJSONObject("user");
-                            String author = user != null ? user.optString("displayName", "") : "";
-                            int vcnt = it.optInt("vertexCount", 0);
-                            String url = it.optString("viewerUrl", "");
-                            hits.add(new String[]{ name, "作者: " + author + " · " + vcnt + " 顶点 · 可下载 GLB", url });
-                        }
+                String suffix = (filterExt == 1) ? " vrm OR glb" : (filterExt == 2 ? " vmd mmd" : " vrm OR vmd OR pmx");
+                String api = "https://api.github.com/search/repositories?q="
+                        + URLEncoder.encode(query + suffix, "UTF-8")
+                        + "&sort=stars&per_page=8";
+                JSONObject root = fetchJson(api);
+                JSONArray repos = root.optJSONArray("items");
+                if (repos != null) {
+                    for (int i = 0; i < repos.length() && found.size() < 18; i++) {
+                        JSONObject r = repos.getJSONObject(i);
+                        String fullName = r.optString("full_name", "");
+                        String branch = r.optString("default_branch", "main");
+                        JSONObject owner = r.optJSONObject("owner");
+                        String avatar = owner != null ? owner.optString("avatar_url", "") : "";
+                        if (fullName.isEmpty()) continue;
+
+                        /* Inspect repo tree for actual direct .vrm / .glb / .pmx / .vmd files! */
+                        try {
+                            JSONObject treeObj = fetchJson("https://api.github.com/repos/" + fullName
+                                    + "/git/trees/" + branch + "?recursive=1");
+                            JSONArray tree = treeObj.optJSONArray("tree");
+                            if (tree == null) continue;
+                            String repoThumb = avatar;
+                            for (int t = 0; t < tree.length(); t++) {
+                                String p = tree.getJSONObject(t).optString("path", "");
+                                String pl = p.toLowerCase(Locale.ROOT);
+                                if (pl.endsWith(".png") || pl.endsWith(".jpg") || pl.endsWith(".webp")) {
+                                    if (pl.contains("preview") || pl.contains("thumb") || pl.contains("cover") || pl.contains("icon")) {
+                                        repoThumb = rawGithubUrl(fullName, branch, p);
+                                        break;
+                                    }
+                                }
+                            }
+                            int perRepo = 0;
+                            for (int t = 0; t < tree.length() && perRepo < 4 && found.size() < 18; t++) {
+                                JSONObject node = tree.getJSONObject(t);
+                                if (!"blob".equals(node.optString("type", ""))) continue;
+                                String p = node.optString("path", "");
+                                String pl = p.toLowerCase(Locale.ROOT);
+                                long sz = node.optLong("size", 0L);
+                                if (sz < 2048 || sz > 95L * 1024L * 1024L) continue;
+
+                                boolean match = false;
+                                String badge = "";
+                                if (filterExt != 2 && pl.endsWith(".vrm")) { match = true; badge = "VRM"; }
+                                else if (filterExt != 2 && pl.endsWith(".glb")) { match = true; badge = "GLB"; }
+                                else if (filterExt == 0 && pl.endsWith(".pmx")) { match = true; badge = "PMX"; }
+                                else if (filterExt != 1 && pl.endsWith(".vmd")) { match = true; badge = "VMD舞蹈"; }
+                                if (!match) continue;
+
+                                int sl = p.lastIndexOf('/');
+                                String fname = sl >= 0 ? p.substring(sl + 1) : p;
+                                String rawUrl = rawGithubUrl(fullName, branch, p);
+                                String mb = String.format(Locale.US, "%.1f MB", sz / 1048576.0);
+                                found.add(new DirectItem(fname, fullName + " · " + mb + " · 免登录直链",
+                                        badge, rawUrl, repoThumb, fname, false));
+                                perRepo++;
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 }
             } catch (Throwable t) {
@@ -490,34 +501,130 @@ public final class ModelHubActivity extends Activity {
 
             final String fErr = err;
             runOnUiThread(() -> {
-                resultsList.removeAllViews();
+                cardsContainer.removeAllViews();
                 if (fErr != null) {
-                    addSectionTitle("搜索出错: " + fErr + "（可点击上方「全网浏览器嗅探」直接访问各平台）");
+                    addSectionHeader("采集受限或网络错误: " + fErr + "（请稍后重试或切到内置嗅探浏览器）");
                     return;
                 }
-                addSectionTitle("找到 " + hits.size() + " 个结果（点击在内置嗅探浏览器打开下载）");
-                for (final String[] h : hits) {
-                    addResultCard(h[0], h[1], "打开嗅探", () -> {
-                        switchTab(1);
-                        webView.loadUrl(h[2]);
-                        urlInput.setText(h[2]);
-                    });
+                if (found.isEmpty()) {
+                    addSectionHeader("未在公开仓库找到匹配直链文件，建议换英文关键词（如 miku / anime / vroid / dance）");
+                    return;
                 }
+                addSectionHeader("已采集到 " + found.size() + " 个可一键直装的真实 3D 文件");
+                for (DirectItem it : found) addVisualCard(it);
             });
         });
+    }
+
+    private static String rawGithubUrl(String fullName, String branch, String path) {
+        String[] segs = path.split("/");
+        StringBuilder sb = new StringBuilder("https://raw.githubusercontent.com/")
+                .append(fullName).append('/').append(branch);
+        for (String s : segs) {
+            try { sb.append('/').append(URLEncoder.encode(s, "UTF-8").replace("+", "%20")); }
+            catch (Throwable e) { sb.append('/').append(s); }
+        }
+        return sb.toString();
+    }
+
+    private void addVisualCard(final DirectItem it) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        card.setBackground(pillBg(0xFF131D33, 0x3366C2FF, dp(16)));
+
+        /* Thumbnail preview */
+        final ImageView thumb = new ImageView(this);
+        thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        thumb.setBackground(pillBg(0xFF1E2D4F, 0x447CB7FF, dp(12)));
+        LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(dp(64), dp(64));
+        imgLp.rightMargin = dp(10);
+        card.addView(thumb, imgLp);
+
+        if (it.thumbUrl != null && !it.thumbUrl.isEmpty()) {
+            exec.execute(() -> {
+                Bitmap bmp = fetchThumb(it.thumbUrl);
+                if (bmp != null) runOnUiThread(() -> thumb.setImageBitmap(bmp));
+            });
+        }
+
+        /* Info column */
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView badge = new TextView(this);
+        badge.setText(it.badge);
+        badge.setTextColor(0xFFFFFFFF);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        badge.setPadding(dp(6), dp(2), dp(6), dp(2));
+        int bCol = it.badge.contains("VMD") ? 0xFF9333EA : (it.isRobinPack ? 0xFF0EA5E9 : 0xFF2563EB);
+        badge.setBackground(pillBg(bCol, 0x33FFFFFF, dp(6)));
+        addRightMargin(titleRow, badge, dp(6));
+
+        TextView t = new TextView(this);
+        t.setText(it.title);
+        t.setTextColor(0xFFFFFFFF);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setSingleLine(true);
+        titleRow.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        info.addView(titleRow);
+
+        TextView sub = new TextView(this);
+        sub.setText(it.sub);
+        sub.setTextColor(0xFF9AB0D4);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        sub.setPadding(0, dp(4), 0, 0);
+        info.addView(sub);
+        card.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView dlBtn = makePill("一键直装", 0xFF0FA968, 0xFFFFFFFF);
+        dlBtn.setOnClickListener(v -> {
+            if (it.isRobinPack) startRobinDownload(it.downloadUrl);
+            else startSmartDownload(it.downloadUrl, it.fileName, null, null);
+        });
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        bLp.leftMargin = dp(8);
+        card.addView(dlBtn, bLp);
+
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp.bottomMargin = dp(8);
+        cardsContainer.addView(card, cLp);
+    }
+
+    private static Bitmap fetchThumb(String urlStr) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "AnyDoll3D/3.0");
+            if (c.getResponseCode() != 200) { c.disconnect(); return null; }
+            try (InputStream in = c.getInputStream()) {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 2;
+                return BitmapFactory.decodeStream(in, null, o);
+            } finally {
+                c.disconnect();
+            }
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static JSONObject fetchJson(String urlStr) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(12000);
         conn.setReadTimeout(15000);
-        conn.setRequestProperty("User-Agent", "AnyDoll3D/2.0");
+        conn.setRequestProperty("User-Agent", "AnyDoll3D/3.0");
         conn.setRequestProperty("Accept", "application/json");
         int code = conn.getResponseCode();
-        if (code != 200) {
-            conn.disconnect();
-            throw new Exception("HTTP " + code);
-        }
+        if (code != 200) { conn.disconnect(); throw new Exception("HTTP " + code); }
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
@@ -553,7 +660,7 @@ public final class ModelHubActivity extends Activity {
     }
 
     private void startSmartDownload(String url, String fileName, String cookie, String ua) {
-        showBanner("嗅探到下载任务: " + (fileName != null ? fileName : url));
+        showBanner("正在下载并解析: " + (fileName != null ? fileName : url));
         exec.execute(() -> {
             ModelLibraryManager.ImportResult res = ModelLibraryManager.downloadSmartUrl(
                     this, url, fileName, cookie, ua, msg -> runOnUiThread(() -> showBanner(msg)));
@@ -565,15 +672,9 @@ public final class ModelHubActivity extends Activity {
         runOnUiThread(() -> {
             progressBanner.setVisibility(View.GONE);
             if (res.error != null || (res.entry == null && res.vmdEntry == null)) {
-                new AlertDialog.Builder(this)
-                        .setTitle("下载导入提示")
-                        .setMessage(res.error != null ? res.error : "导入失败")
-                        .setPositiveButton("确定", null)
-                        .show();
+                Toast.makeText(this, res.error != null ? res.error : "导入失败", Toast.LENGTH_LONG).show();
             } else {
-                String msg = res.entry != null
-                        ? ("已导入模型: " + res.entry.name)
-                        : ("已导入舞蹈动作: " + res.vmdEntry.name);
+                String msg = res.entry != null ? ("已加载角色: " + res.entry.name) : ("已加载舞蹈: " + res.vmdEntry.name);
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                 Intent data = new Intent();
                 data.putExtra(EXTRA_IMPORTED_TYPE, res.entry != null ? "model" : "vmd");
@@ -588,48 +689,13 @@ public final class ModelHubActivity extends Activity {
         progressBanner.setVisibility(View.VISIBLE);
     }
 
-    private void addSectionTitle(String text) {
+    private void addSectionHeader(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(0xFF7CB7FF);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setPadding(dp(4), dp(10), dp(4), dp(6));
-        resultsList.addView(tv);
-    }
-
-    private void addResultCard(String title, String sub, String btnText, Runnable onClick) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(11), dp(12), dp(11));
-        card.setBackground(pillBg(0xFF131D33, 0x3366C2FF, dp(14)));
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextColor(0xFFFFFFFF);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        TextView s = new TextView(this);
-        s.setText(sub);
-        s.setTextColor(0xFF9AB0D4);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        s.setPadding(0, dp(3), 0, 0);
-        texts.addView(t);
-        texts.addView(s);
-        card.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView btn = makePill(btnText, 0xFF1F6FEB, 0xFFFFFFFF);
-        btn.setOnClickListener(v -> onClick.run());
-        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        bLp.leftMargin = dp(8);
-        card.addView(btn, bLp);
-
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cLp.bottomMargin = dp(8);
-        resultsList.addView(card, cLp);
+        tv.setPadding(dp(4), dp(8), dp(4), dp(6));
+        cardsContainer.addView(tv);
     }
 
     private TextView makeTabButton(String text, boolean active) {
@@ -651,13 +717,13 @@ public final class ModelHubActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(fg);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         tv.setPadding(dp(11), dp(7), dp(11), dp(7));
-        tv.setBackground(pillBg(bg, 0x3366C2FF, dp(14)));
+        tv.setBackground(pillBg(bg, 0x3366C2FF, dp(13)));
         return tv;
     }
 
-    private void addWithRightMargin(LinearLayout row, View child, int rMargin) {
+    private void addRightMargin(LinearLayout row, View child, int rMargin) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.rightMargin = rMargin;

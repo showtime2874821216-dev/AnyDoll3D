@@ -279,3 +279,27 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
         }
     }
 }
+
+void uni_spring_grab_world(UniModel *m, const float world_pt[3], const float world_delta[3], float radius) {
+    if (!m || !world_pt || !world_delta || m->n_springs == 0) return;
+    float r = radius > 0.05f ? radius : 0.30f;
+    float r2 = r * r;
+    for (uint32_t i = 0; i < m->n_springs; i++) {
+        UniSpringNode *sn = &m->springs[i];
+        if (!sn->initialized) continue;
+        float dx = sn->cur_tail[0] - world_pt[0];
+        float dy = sn->cur_tail[1] - world_pt[1];
+        float dz = sn->cur_tail[2] - world_pt[2];
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < r2) {
+            float w = 1.0f - sqrtf(d2) / r;
+            w = w * w * 1.55f;
+            sn->cur_tail[0] += world_delta[0] * w;
+            sn->cur_tail[1] += world_delta[1] * w;
+            sn->cur_tail[2] += world_delta[2] * w;
+            sn->prev_tail[0] += world_delta[0] * w * 0.35f;
+            sn->prev_tail[1] += world_delta[1] * w * 0.35f;
+            sn->prev_tail[2] += world_delta[2] * w * 0.35f;
+        }
+    }
+}

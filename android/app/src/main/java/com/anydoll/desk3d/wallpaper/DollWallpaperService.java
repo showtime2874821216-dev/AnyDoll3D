@@ -115,7 +115,7 @@ public final class DollWallpaperService extends WallpaperService {
                 float nx = (event.getX() / Math.max(surfaceW, 1)) * 2f - 1f;
                 float ny = (event.getY() / Math.max(surfaceH, 1)) * 2f - 1f;
                 thread.setLook(nx * 0.55f, -ny * 0.30f);
-                thread.addSwipeImpulse(dx, dy);
+                thread.addSwipeImpulse(event.getX() / Math.max(surfaceW, 1), event.getY() / Math.max(surfaceH, 1), dx, dy);
                 prevX = event.getX();
                 prevY = event.getY();
             } else if (act == MotionEvent.ACTION_UP) {
@@ -201,6 +201,7 @@ public final class DollWallpaperService extends WallpaperService {
         private volatile boolean doubleTapPending = false;
         private volatile boolean hitTapPending = false;
         private volatile float hitNormX = 0.5f, hitNormY = 0.5f;
+        private volatile float swipeNormX = 0.5f, swipeNormY = 0.5f;
         private volatile float swipeDx = 0f, swipeDy = 0f;
         private volatile int reqW = 1080, reqH = 1920;
         private volatile float gyroX = 0f, gyroY = 0f, lookYaw = 0f, lookPitch = 0f;
@@ -239,7 +240,8 @@ public final class DollWallpaperService extends WallpaperService {
             hitNormX = nx; hitNormY = ny; hitTapPending = true;
         }
 
-        void addSwipeImpulse(float dx, float dy) {
+        void addSwipeImpulse(float nx, float ny, float dx, float dy) {
+            swipeNormX = nx; swipeNormY = ny;
             swipeDx += dx; swipeDy += dy;
         }
 
@@ -276,15 +278,15 @@ public final class DollWallpaperService extends WallpaperService {
                     }
                     if (hitTapPending) {
                         hitTapPending = false;
-                        int z = engine.touchAt(hitNormX, hitNormY);
-                        if (z == NativeDollEngine.ZONE_NONE) engine.tapReact();
+                        /* Only react when user actually touches the 3D character (never empty background!) */
+                        engine.touchAt(hitNormX, hitNormY);
                     }
                     if (doubleTapPending) {
                         doubleTapPending = false;
                         handleDoubleTapAction();
                     }
                     if (Math.abs(swipeDx) > 0.1f || Math.abs(swipeDy) > 0.1f) {
-                        engine.swipeImpulse(swipeDx, swipeDy);
+                        engine.grabDrag(swipeNormX, swipeNormY, swipeDx, swipeDy);
                         swipeDx = 0f;
                         swipeDy = 0f;
                     }

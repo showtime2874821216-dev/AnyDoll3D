@@ -262,7 +262,10 @@ typedef struct UniAnimState {
 
     /* Manual Pose & Expression Studio overrides (user can pose ANY joint & expression!) */
     float manual_rot[UNI_H_COUNT][3];   /* [yaw, pitch, roll] radians */
+    float manual_q[UNI_H_COUNT][4];     /* direct 3D drag/IK world-space delta quat (w,x,y,z) */
+    uint8_t manual_q_used[UNI_H_COUNT];
     float manual_expr[UNI_E_COUNT];     /* [0..1] blendshape weight */
+    float manual_hips_pos[3];           /* 3D pelvis shift in meters */
     float manual_hips_y;                /* vertical body offset in meters */
     int   manual_pose_lock;             /* 1 = pause idle sway for precise manual posing */
 
@@ -310,16 +313,19 @@ void uni_anim_trigger_mood(UniAnimState *st, UniMood mood, double duration_s);
 void uni_anim_trigger_gesture(UniAnimState *st, int gesture_kind, double duration_s);
 void uni_anim_set_action_preset(UniAnimState *st, int preset_0_to_11, int hold_loop);
 void uni_anim_set_manual_bone(UniAnimState *st, int human_slot, float yaw, float pitch, float roll);
+void uni_anim_add_world_rot(UniAnimState *st, int human_slot, const float axis_world[3], float angle_rad);
 void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight);
 void uni_anim_reset_manual(UniAnimState *st);
 void uni_anim_touch_zone(UniAnimState *st, UniTouchZone zone, float rel_x, float rel_y);
 void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz);
 void uni_anim_set_look(UniAnimState *st, float yaw_rad, float pitch_rad);
 void uni_anim_set_gyro(UniAnimState *st, float gx, float gy);
+void uni_anim_fk_only(UniAnimState *st, const UniModel *m);
 void uni_anim_step(UniAnimState *st, UniModel *m, double dt);
 
 void uni_spring_autodetect(UniModel *m);
 void uni_spring_step(UniModel *m, UniAnimState *st, double dt);
+void uni_spring_grab_world(UniModel *m, const float world_pt[3], const float world_delta[3], float radius);
 
 #ifdef __cplusplus
 }

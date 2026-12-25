@@ -30,6 +30,8 @@ int  draw_gl_resize(DrawGL *d, int width, int height);
 int  draw_gl_set_tier(DrawGL *d, RobinGpuTier tier);
 void draw_gl_set_background(DrawGL *d, float r, float g, float b, float a, int show_floor);
 void draw_gl_set_crispness(DrawGL *d, float render_scale, float sharpen);
+void draw_gl_set_mat_visible(DrawGL *d, int mat_idx, int visible);
+int  draw_gl_mat_visible(const DrawGL *d, int mat_idx);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

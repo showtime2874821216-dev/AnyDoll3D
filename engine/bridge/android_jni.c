@@ -331,6 +331,73 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetOptions(JNIEnv *env, jc
     anydoll_set_options(eng(h), bg, floor ? 1 : 0, outline ? 1 : 0, physics ? 1 : 0, blink ? 1 : 0, look ? 1 : 0);
 }
 
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetPoseHandles(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float buf[ANYDOLL_HANDLE_COUNT * 3];
+    int n = anydoll_get_pose_handles(eng(h), buf, ANYDOLL_HANDLE_COUNT);
+    jfloatArray arr = (*env)->NewFloatArray(env, n * 3);
+    if (arr && n > 0) (*env)->SetFloatArrayRegion(env, arr, 0, n * 3, buf);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeDragHandle(JNIEnv *env, jclass cls, jlong h,
+                                                                 jint hid, jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
+    (void)env; (void)cls;
+    anydoll_drag_handle(eng(h), hid, nx, ny, dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTwistHandle(JNIEnv *env, jclass cls, jlong h,
+                                                                  jint hid, jfloat roll) {
+    (void)env; (void)cls;
+    anydoll_twist_handle(eng(h), hid, roll);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeClearDirectPose(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_clear_direct_pose(eng(h));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGrabDrag(JNIEnv *env, jclass cls, jlong h,
+                                                               jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
+    (void)env; (void)cls;
+    return anydoll_grab_drag(eng(h), nx, ny, dx, dy);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePartCount(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return anydoll_part_count(eng(h));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePartName(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)cls;
+    return (*env)->NewStringUTF(env, anydoll_part_name(eng(h), idx));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePartVisible(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)env; (void)cls;
+    return anydoll_part_visible(eng(h), idx) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetPartVisible(JNIEnv *env, jclass cls, jlong h, jint idx, jboolean vis) {
+    (void)env; (void)cls;
+    anydoll_set_part_visible(eng(h), idx, vis ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeResetParts(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_reset_parts(eng(h));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeMode(JNIEnv *env, jclass cls, jlong h) {
     (void)env; (void)cls;

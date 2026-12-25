@@ -1,4 +1,4 @@
-/* anydoll_engine.h: Unified pure-C11 dual-pipeline 3D character engine facade (v2.0.0).
+/* anydoll_engine.h: Unified pure-C11 dual-pipeline 3D character engine facade (v3.0.0).
  * Seamlessly runs BOTH:
  *  - Mode A: Native Robin-in-C ZZZ 4-map PBR-Toon CharPack (.pack + look.side + WebP/PNG/RTEX)
  *  - Mode B: Universal Anime Doll Engine (direct .vrm 0.x/1.0, .glb 2.0, .pmx 2.0/2.1, .vmd motion, built-in demo)
@@ -19,12 +19,14 @@ typedef enum AnyDollMode {
     ANYDOLL_MODE_ROBIN_PACK = 2
 } AnyDollMode;
 
+#define ANYDOLL_HANDLE_COUNT 13
+
 typedef struct AnyDollEngine AnyDollEngine;
 
 AnyDollEngine *anydoll_create(void);
 void           anydoll_destroy(AnyDollEngine *e);
 
-/* Model & Motion Loading (can be called before or after GL context creation) */
+/* Model & Motion Loading */
 int  anydoll_load_demo(AnyDollEngine *e, char *err, size_t errlen);
 int  anydoll_load_glb_vrm(AnyDollEngine *e, const char *path, char *err, size_t errlen);
 int  anydoll_load_pmx(AnyDollEngine *e, const char *path, char *err, size_t errlen);
@@ -33,20 +35,20 @@ int  anydoll_load_vmd(AnyDollEngine *e, const char *vmd_path, char *err, size_t 
 void anydoll_stop_vmd(AnyDollEngine *e);
 int  anydoll_has_vmd(const AnyDollEngine *e);
 
-/* GL Lifecycle (safe across Android EGL surface recreate / wallpaper resize) */
+/* GL Lifecycle */
 int  anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char *err, size_t errlen);
 void anydoll_gl_resize(AnyDollEngine *e, int width, int height);
 void anydoll_gl_release(AnyDollEngine *e);
 void anydoll_step_and_render(AnyDollEngine *e, double dt);
 
-/* Texture Introspection & Upload (decoded by Android BitmapFactory or host loader) */
+/* Texture Introspection & Upload */
 int            anydoll_texture_count(const AnyDollEngine *e);
 const char    *anydoll_texture_name(const AnyDollEngine *e, int idx);
 int            anydoll_texture_is_srgb(const AnyDollEngine *e, int idx);
 const uint8_t *anydoll_texture_embedded(const AnyDollEngine *e, int idx, size_t *out_len);
 void           anydoll_upload_texture_rgba(AnyDollEngine *e, int idx, int w, int h, int is_srgb, const uint8_t *rgba);
 
-/* Camera & 1:1 Sync */
+/* Unrestricted 6-DOF Camera & 1:1 Wallpaper Sync */
 void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_pan(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_zoom(AnyDollEngine *e, float delta);
@@ -55,8 +57,15 @@ void anydoll_reset_cam(AnyDollEngine *e);
 void anydoll_get_camera(const AnyDollEngine *e, float out5[5]);
 void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, float pan_x, float pan_y);
 
-/* 3D Interactive Touch, Gestures, Clips, Pose Studio & Sensors */
+/* Direct On-Model 3D Drag-to-Pose & 2-Bone CCD IK (works on BOTH Robin & Universal!) */
+int  anydoll_get_pose_handles(const AnyDollEngine *e, float *out_xyv, int max_handles);
+void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px);
+void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad);
+void anydoll_clear_direct_pose(AnyDollEngine *e);
+
+/* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics */
 int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
+int  anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px);
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_trigger_mood(AnyDollEngine *e, int mood_0_to_6);
 void anydoll_trigger_gesture(AnyDollEngine *e, int gesture_idx);
@@ -69,7 +78,14 @@ const char *anydoll_face_name(const AnyDollEngine *e, int idx);
 void anydoll_play_face(AnyDollEngine *e, int idx);
 void anydoll_set_paused(AnyDollEngine *e, int paused);
 
-/* Pose & Expression Studio (full joint & morph freedom) */
+/* Material / Sub-Mesh Layer Visibility Inspector (standard 3D viewer layer toggles) */
+int         anydoll_part_count(const AnyDollEngine *e);
+const char *anydoll_part_name(const AnyDollEngine *e, int idx);
+int         anydoll_part_visible(const AnyDollEngine *e, int idx);
+void        anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible);
+void        anydoll_reset_parts(AnyDollEngine *e);
+
+/* Pose & Expression Studio Sliders */
 void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);
 void anydoll_set_manual_expr(AnyDollEngine *e, int expr_slot, float weight);
 void anydoll_set_manual_hips_y(AnyDollEngine *e, float y_meters);

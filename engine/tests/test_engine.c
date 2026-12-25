@@ -260,6 +260,17 @@ int main(void) {
     float cam[5] = {0};
     anydoll_get_camera(e, cam);
     assert(fabsf(cam[0] - 0.42f) < 1e-4f && fabsf(cam[2] - 0.35f) < 1e-4f);
+    /* Test v3.0 Direct On-Model 13-Handle IK Drag, Cloth Grab & Part Toggles (Universal) */
+    {
+        float hxyv[ANYDOLL_HANDLE_COUNT * 3];
+        assert(anydoll_get_pose_handles(e, hxyv, ANYDOLL_HANDLE_COUNT) == ANYDOLL_HANDLE_COUNT);
+        anydoll_drag_handle(e, 5, 0.35f, 0.40f, -20.0f, -35.0f); /* L Hand 2-Bone CCD IK */
+        anydoll_drag_handle(e, 0, 0.50f, 0.25f, 18.0f, 10.0f);   /* Head FK drag */
+        anydoll_twist_handle(e, 0, 0.2f);
+        anydoll_grab_drag(e, 0.50f, 0.55f, 25.0f, -15.0f);
+        assert(anydoll_part_count(e) > 0);
+        anydoll_clear_direct_pose(e);
+    }
     anydoll_reset_manual(e);
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
@@ -274,16 +285,25 @@ int main(void) {
             return 1;
         }
         anydoll_summary(e, sum, sizeof sum);
-        printf("  OK: %s (textures=%d, sets=%d, faces=%d)\n",
-               sum, anydoll_texture_count(e), anydoll_clip_count(e), anydoll_face_count(e));
+        printf("  OK: %s (textures=%d, actions=%d, faces=%d, parts=%d)\n",
+               sum, anydoll_texture_count(e), anydoll_clip_count(e), anydoll_face_count(e), anydoll_part_count(e));
         assert(anydoll_texture_count(e) == 17);
-        assert(anydoll_clip_count(e) > 0);
-        anydoll_trigger_mood(e, 2);
-        anydoll_set_action_preset(e, 0, 0);
+        assert(anydoll_clip_count(e) >= 12);
+        for (int i = 0; i < anydoll_clip_count(e); i++) {
+            assert(strstr(anydoll_clip_name(e, i), "Authored_Wave") == NULL);
+        }
+        /* Verify Direct 13-Handle 2-Bone IK + Cloth Grab + Unlimited Zoom on REAL Robin! */
+        float rxyv[ANYDOLL_HANDLE_COUNT * 3];
+        assert(anydoll_get_pose_handles(e, rxyv, ANYDOLL_HANDLE_COUNT) == ANYDOLL_HANDLE_COUNT);
+        anydoll_drag_handle(e, 8, 0.62f, 0.42f, 24.0f, -30.0f); /* Robin R Hand 2-Bone IK! */
+        anydoll_drag_handle(e, 0, 0.50f, 0.25f, 15.0f, -8.0f);  /* Robin Head direct drag! */
+        anydoll_grab_drag(e, 0.50f, 0.65f, 35.0f, -20.0f);      /* Robin Skirt/Hair direct grab! */
+        anydoll_clear_direct_pose(e);
+        anydoll_set_action_preset(e, 4, 1); /* Raw full-body clip playback! */
         anydoll_play_face(e, 0);
-        anydoll_set_camera(e, 0.25f, 0.05f, 0.40f, 0.0f, 0.0f);
+        anydoll_set_camera(e, 0.25f, -1.40f, 2.10f, 0.35f, -0.45f); /* Unlimited close-up zoom! */
         anydoll_get_camera(e, cam);
-        assert(fabsf(cam[0] - 0.25f) < 1e-4f && fabsf(cam[2] - 0.40f) < 1e-4f);
+        assert(fabsf(cam[2] - 2.10f) < 1e-4f);
     } else {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }

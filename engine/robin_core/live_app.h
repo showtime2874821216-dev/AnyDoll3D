@@ -1,4 +1,4 @@
-/* live_app.h: portable pure-C11 live character controller (zero OS/GPU deps). */
+/* live_app.h: portable pure-C11 live character controller (v3.0: free 6-DOF cam, direct IK pose, spring grab, full clips). */
 #ifndef ROBIN_LIVE_APP_H
 #define ROBIN_LIVE_APP_H
 
@@ -55,6 +55,22 @@ typedef struct LiveApp {
     SkirtTouch *st_hand, *st_fore;
     int sk_hand, sk_fore, sel, paused, dirty, closed, repose;
     int pose_dirty;               /* 1 when fr->pos changed; 0 on camera-only redraw while paused */
+
+    /* v3.0 Direct On-Model Pose & IK Overrides (per bone quaternion (w,x,y,z) + root offset) */
+    float *bone_q_ov;             /* n_bones * 4, initialized to identity (1,0,0,0) */
+    uint8_t *bone_ov_used;        /* n_bones */
+    float hips_pos_ov[3];         /* world/local pelvis shift */
+    int has_bone_ov;
+
+    /* v3.0 Real-Time Tactile Spring Recoil & Cloth/Hair Grab Dynamics */
+    float *spring_ang;            /* n_bones * 3 local euler impulse offset (radians) */
+    float *spring_vel;            /* n_bones * 3 angular velocity */
+    int has_spring_imp;
+
+    /* v3.0 Direct Raw Clip Player (unlocks all 20+ full-body animations in robin.pack) */
+    int raw_clip_idx;             /* -1 = normal motion state machine */
+    double raw_clip_t;
+    int raw_clip_loop;
 } LiveApp;
 
 int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
@@ -69,6 +85,11 @@ void live_app_zoom_delta(LiveApp *a, float notches);
 void live_app_preset(LiveApp *a, int preset_0_to_3);
 void live_app_mood(LiveApp *a, int mood_0_to_6);
 void live_app_gesture_play(LiveApp *a, int hold_forever);
+void live_app_play_raw_clip(LiveApp *a, int clip_idx, int loop);
+void live_app_add_bone_world_rot(LiveApp *a, int bone_idx, const float axis_world[3], float angle_rad);
+void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_world[3], float vel_rad_s, float disp_rad);
+void live_app_clear_bone_overrides(LiveApp *a);
+void live_app_repose_now(LiveApp *a);
 void live_app_status_text(const LiveApp *a, char *buf, size_t cap);
 const char *live_app_selected_gesture(const LiveApp *a);
 int live_app_gesture_count(const LiveApp *a);

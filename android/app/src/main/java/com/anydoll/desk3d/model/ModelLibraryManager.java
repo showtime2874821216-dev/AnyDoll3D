@@ -138,8 +138,8 @@ public final class ModelLibraryManager {
         public boolean gyroOn = true;
         public int fpsCap = 60;
         public int camPreset = 0;
-        public int qualityLevel = 2;    /* 0=标准1080P, 1=超清1.25x+2K影, 2=2K极致1.5x+4K影+CAS */
-        public float sharpen = 0.60f;
+        public int qualityLevel = 1;    /* 0=标准1080P, 1=2K锐清(1.2x+2K影+4xMSAA), 2=极致(1.45x+4K影) */
+        public float sharpen = 0.72f;
         public int actionPreset = 0;
         public boolean actionLoop = false;
         public boolean hasCustomCam = false;
@@ -165,8 +165,8 @@ public final class ModelLibraryManager {
         o.gyroOn = p.getBoolean(KEY_GYRO, true);
         o.fpsCap = p.getInt(KEY_FPS_CAP, 60);
         o.camPreset = p.getInt(KEY_PRESET, 0);
-        o.qualityLevel = p.getInt(KEY_QUALITY_LEVEL, 2);
-        o.sharpen = p.getFloat(KEY_SHARPEN, 0.60f);
+        o.qualityLevel = p.getInt(KEY_QUALITY_LEVEL, 1);
+        o.sharpen = p.getFloat(KEY_SHARPEN, 0.72f);
         o.actionPreset = p.getInt(KEY_ACTION_PRESET, 0);
         o.actionLoop = p.getBoolean(KEY_ACTION_LOOP, false);
         o.hasCustomCam = p.getBoolean(KEY_HAS_CUSTOM_CAM, false);

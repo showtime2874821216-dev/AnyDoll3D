@@ -139,6 +139,7 @@ struct DrawGL {
     GLuint vao[3], vb_static, vb_dyn, ib, ib_shell, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
+    uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
 };
@@ -603,6 +604,17 @@ void draw_gl_set_crispness(DrawGL *d, float render_scale, float sharpen)
         create_color_fbos_adaptive(d);
     }
 }
+void draw_gl_set_mat_visible(DrawGL *d, int mat_idx, int visible)
+{
+    if (!d || mat_idx < 0 || mat_idx >= ROBIN_MAX_MAT) return;
+    d->mat_hidden[mat_idx] = visible ? 0 : 1;
+    d->shadow_valid = 0;
+}
+int draw_gl_mat_visible(const DrawGL *d, int mat_idx)
+{
+    if (!d || mat_idx < 0 || mat_idx >= ROBIN_MAX_MAT) return 1;
+    return d->mat_hidden[mat_idx] ? 0 : 1;
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -657,7 +669,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glUseProgram(d->prog[P_SHADOW]); glBindVertexArray(d->vao[0]);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
-            if (sd->pass == 0 && !sd->eye && sd->index_count) draw_slot(sd);
+            if (sd->pass == 0 && !sd->eye && sd->index_count && !d->mat_hidden[sd->material]) draw_slot(sd);
         }
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         memcpy(d->last_light, fcb.light, sizeof d->last_light); d->shadow_valid = 1;
@@ -674,7 +686,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glBindVertexArray(d->vao[0]);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
-        if (sd->pass != 0 || sd->eye || !sd->index_count) continue;
+        if (sd->pass != 0 || sd->eye || !sd->index_count || d->mat_hidden[sd->material]) continue;
         apply_cull(sd->cull); bind_slot(d, sd, 0);
         if (sd->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
         else { glUseProgram(d->prog[P_BODY]); if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps); }
@@ -686,7 +698,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (d->loc_taps_outline >= 0) glUniform1i(d->loc_taps_outline, d->profile.shadow_taps);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
-            if (!sd->pass || !sd->index_count) continue;
+            if (!sd->pass || !sd->index_count || d->mat_hidden[sd->material]) continue;
             bind_slot(d, sd, 0);
             if (d->loc_outline_is_face >= 0) glUniform1i(d->loc_outline_is_face, sd->shader == BODY_SHADER_FACE ? 1 : 0);
             draw_slot(sd);
@@ -699,7 +711,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glUseProgram(d->prog[P_EYE]);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
-        if (sd->pass == 0 && sd->eye && sd->index_count) { apply_cull(sd->cull); bind_slot(d, sd, 1); draw_slot(sd); }
+        if (sd->pass == 0 && sd->eye && sd->index_count && !d->mat_hidden[sd->material]) { apply_cull(sd->cull); bind_slot(d, sd, 1); draw_slot(sd); }
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);
 

@@ -1,4 +1,11 @@
-/* anydoll_engine.c: Unified dual-engine orchestrator v2.0.0 (Robin-in-C ZZZ Native + Universal VRM/GLB/PMX/VMD). */
+/* anydoll_engine.c: Unified dual-engine orchestrator v3.0.0.
+ * Features:
+ *  - Unrestricted 6-DOF Free Camera (0.05m close-up, ±89.5° pitch, free pan)
+ *  - Direct On-Model 13-Handle 3D Pose & 2-Bone CCD IK (works on BOTH Robin .pack AND VRM/GLB/PMX!)
+ *  - Real-Time Finger-Grab Cloth/Hair/Skirt/Body Spring Physics & Accurate Hit-Zone Touch (zero empty-bg triggers)
+ *  - Full Curated Robin Animation Browser (stiff Authored_Wave removed, 15+ full-body animations unlocked)
+ *  - Standard 3D Material / Sub-Mesh Layer Visibility Inspector
+ */
 #include "anydoll_engine.h"
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
@@ -8,6 +15,7 @@
 #include "../universal/uni_math.h"
 #include "../universal/vmd_loader.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +35,31 @@ static const char *const UNI_FACE_NAMES[7] = {
     "自然", "开心", "温柔", "生气", "委屈", "惊讶", "嘟嘴/张口"
 };
 
+/* 13 universal on-model control handles (0..12) */
+static const int UNI_HANDLE_SLOTS[ANYDOLL_HANDLE_COUNT] = {
+    UNI_H_HEAD, UNI_H_CHEST, UNI_H_HIPS,
+    UNI_H_L_UPPER_ARM, UNI_H_L_LOWER_ARM, UNI_H_L_HAND,
+    UNI_H_R_UPPER_ARM, UNI_H_R_LOWER_ARM, UNI_H_R_HAND,
+    UNI_H_L_LOWER_LEG, UNI_H_L_FOOT,
+    UNI_H_R_LOWER_LEG, UNI_H_R_FOOT
+};
+
+static const char *const ROBIN_HANDLE_BONES[ANYDOLL_HANDLE_COUNT] = {
+    "Bip001 Head", "Bip001 Spine2", "Bip001 Pelvis",
+    "Bip001 L UpperArm", "Bip001 L Forearm", "Bip001 L Hand",
+    "Bip001 R UpperArm", "Bip001 R Forearm", "Bip001 R Hand",
+    "Bip001 L Calf", "Bip001 L Foot",
+    "Bip001 R Calf", "Bip001 R Foot"
+};
+
+typedef struct RobinActionItem {
+    char label[64];
+    int  is_raw_clip;   /* 0 = motion set index, 1 = raw pk->clips index */
+    int  index;
+} RobinActionItem;
+
+#define MAX_ROBIN_ACTIONS 32
+
 struct AnyDollEngine {
     AnyDollMode mode;
     int width, height;
@@ -34,14 +67,14 @@ struct AnyDollEngine {
     int gl_ready;
 
     /* Options & Quality */
-    int   bg_theme;      /* 0=Cyber Dark, 1=Studio Light, 2=Sakura Night, 3=Transparent */
+    int   bg_theme;
     int   show_floor;
     int   show_outline;
     int   physics_on;
     int   auto_blink;
     int   look_on;
-    int   quality_level; /* 0=Standard(1.0x/1K), 1=HD(1.25x/2K), 2=2K Ultra(1.5x/4K+CAS) */
-    float sharpen;       /* [0..1] CAS sharpness */
+    int   quality_level; /* 0=Standard(1.0x/1K), 1=2K Crisp(1.2x/2K/4xMSAA), 2=Ultra(1.45x/4K) */
+    float sharpen;       /* [0..1] CAS + micro-detail crispness */
     int   paused;
     int   tap_counter;
 
@@ -52,6 +85,8 @@ struct AnyDollEngine {
     LiveApp  robin_app;
     int      robin_app_ready;
     DrawGL  *robin_gl;
+    RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
+    int      n_robin_actions;
 
     /* Mode B: Universal model + optional VMD dance */
     UniModel     uni_model;
@@ -66,12 +101,73 @@ static void set_err(char *err, size_t n, const char *msg) {
     if (err && n) snprintf(err, n, "%s", msg ? msg : "");
 }
 
+static int ci_has(const char *hay, const char *ndl) {
+    if (!hay || !ndl || !ndl[0]) return 0;
+    size_t nl = strlen(ndl);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)ndl[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static void build_robin_action_list(AnyDollEngine *e) {
+    e->n_robin_actions = 0;
+    if (!e->robin_app_ready) return;
+
+    /* 1. Add smooth curated motion sets (explicitly skipping stiff Authored_Wave!) */
+    int nsets = live_app_gesture_count(&e->robin_app);
+    for (int i = 0; i < nsets && e->n_robin_actions < MAX_ROBIN_ACTIONS; i++) {
+        const char *sn = live_app_gesture_name(&e->robin_app, i);
+        if (!sn || !sn[0]) continue;
+        if (ci_has(sn, "Authored_Wave")) continue; /* Removed per user feedback */
+        RobinActionItem *it = &e->robin_actions[e->n_robin_actions++];
+        it->is_raw_clip = 0;
+        it->index = i;
+        if (ci_has(sn, "Happy"))         snprintf(it->label, sizeof it->label, "开心微笑 (交互动作)");
+        else if (ci_has(sn, "Shy"))      snprintf(it->label, sizeof it->label, "害羞低头 (交互动作)");
+        else if (ci_has(sn, "Surprise")) snprintf(it->label, sizeof it->label, "惊讶回应 (交互动作)");
+        else if (ci_has(sn, "Think"))    snprintf(it->label, sizeof it->label, "托腮思考 (交互动作)");
+        else                             snprintf(it->label, sizeof it->label, "%s", sn);
+    }
+
+    /* 2. Unlock rich full-body Honkai/ZZZ raw animations inside robin.pack! */
+    static const struct { const char *key; const char *label; } RAW_PICKS[] = {
+        { "MC_Heart_Loop",         "比心撒娇 (循环)" },
+        { "Gacha_Start",           "抽卡优雅登场" },
+        { "Gacha_Loop_02",         "舞台歌唱律动" },
+        { "HSRTactic_SpecialSkill","终结技华丽演出" },
+        { "Idle_AFK",              "休闲轻舞待机" },
+        { "UI_CharSel_Start",      "角色亮相转身" },
+        { "UI_Skill",              "技能展示姿态" },
+        { "UI_Detail",             "细节欣赏姿态" },
+        { "UI_Equipment",          "装备展示姿态" },
+        { "UI_MainPage_01",        "主页优雅站姿" },
+        { "QuestStart",            "出发致意动作" },
+        { "SwitchIn_Normal",       "轻盈切入登场" }
+    };
+    for (size_t k = 0; k < sizeof(RAW_PICKS) / sizeof(RAW_PICKS[0]) && e->n_robin_actions < MAX_ROBIN_ACTIONS; k++) {
+        for (uint32_t c = 0; c < e->robin_pk.n_clips; c++) {
+            const char *cn = body_str(&e->robin_pk, e->robin_pk.clips[c].name);
+            if (cn && strstr(cn, RAW_PICKS[k].key) != NULL) {
+                RobinActionItem *it = &e->robin_actions[e->n_robin_actions++];
+                it->is_raw_clip = 1;
+                it->index = (int)c;
+                snprintf(it->label, sizeof it->label, "%s", RAW_PICKS[k].label);
+                break;
+            }
+        }
+    }
+}
+
 static void apply_quality_internal(AnyDollEngine *e) {
     if (!e) return;
     int q = e->quality_level;
     if (q < 0) q = 0;
     if (q > 2) q = 2;
-    float scale = (q == 0) ? 1.0f : (q == 1 ? 1.25f : 1.50f);
+    /* Tuned for crisp cloth/lace detail without thermal throttling on mobile flagships */
+    float scale = (q == 0) ? 1.0f : (q == 1 ? 1.20f : 1.45f);
     int sh_sz   = (q == 0) ? 1024 : (q == 1 ? 2048  : 4096);
     float sharp = um_clampf(e->sharpen, 0.0f, 1.0f);
 
@@ -94,6 +190,7 @@ static void unload_current(AnyDollEngine *e) {
         if (e->robin_app_ready) { live_app_free(&e->robin_app); e->robin_app_ready = 0; }
         body_free(&e->robin_pk);
         free(e->robin_look_side); e->robin_look_side = NULL; e->robin_look_len = 0;
+        e->n_robin_actions = 0;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         uni_anim_free(&e->uni_anim);
         uni_model_free(&e->uni_model);
@@ -112,8 +209,8 @@ AnyDollEngine *anydoll_create(void) {
     e->physics_on = 1;
     e->auto_blink = 1;
     e->look_on = 1;
-    e->quality_level = 2; /* Default 2K Ultra Crisp on flagship phones */
-    e->sharpen = 0.60f;
+    e->quality_level = 1; /* Default 2K Crisp (1.20x SSAA + 2K shadow + 4x MSAA + CAS, sharp & cool!) */
+    e->sharpen = 0.72f;
     return e;
 }
 
@@ -126,10 +223,10 @@ void anydoll_destroy(AnyDollEngine *e) {
 static void apply_robin_bg(AnyDollEngine *e) {
     if (!e->robin_gl) return;
     static const float BG[4][4] = {
-        {0.035f, 0.052f, 0.105f, 1.0f}, /* 0: Cyber Dark */
-        {0.945f, 0.948f, 0.962f, 1.0f}, /* 1: Studio Light */
-        {0.090f, 0.045f, 0.130f, 1.0f}, /* 2: Sakura Night */
-        {0.000f, 0.000f, 0.000f, 0.0f}  /* 3: Transparent */
+        {0.035f, 0.052f, 0.105f, 1.0f},
+        {0.945f, 0.948f, 0.962f, 1.0f},
+        {0.090f, 0.045f, 0.130f, 1.0f},
+        {0.000f, 0.000f, 0.000f, 0.0f}
     };
     int t = (e->bg_theme >= 0 && e->bg_theme < 4) ? e->bg_theme : 0;
     draw_gl_set_background(e->robin_gl, BG[t][0], BG[t][1], BG[t][2], BG[t][3], e->show_floor);
@@ -216,6 +313,7 @@ int anydoll_load_robin_pack(AnyDollEngine *e, const char *pack_path, const char 
     e->robin_app.paused = e->paused;
     e->robin_app_ready = 1;
     e->mode = ANYDOLL_MODE_ROBIN_PACK;
+    build_robin_action_list(e);
     if (e->gl_ready) {
         return anydoll_gl_init(e, e->width, e->height, e->gpu_tier, err, errlen);
     }
@@ -225,7 +323,7 @@ int anydoll_load_robin_pack(AnyDollEngine *e, const char *pack_path, const char 
 int anydoll_load_vmd(AnyDollEngine *e, const char *vmd_path, char *err, size_t errlen) {
     if (!e || !vmd_path) { set_err(err, errlen, "invalid VMD path"); return -1; }
     if (e->mode != ANYDOLL_MODE_UNIVERSAL) {
-        set_err(err, errlen, "VMD 舞蹈动作仅支持 VRM / GLB / PMX 通用模型");
+        set_err(err, errlen, "VMD 舞蹈仅支持 VRM / GLB / PMX 模型");
         return -1;
     }
     VmdMotion next;
@@ -367,7 +465,7 @@ void anydoll_upload_texture_rgba(AnyDollEngine *e, int idx, int w, int h, int is
 }
 
 /* -------------------------------------------------------------------------- */
-/* Camera & 1:1 Wallpaper Sync                                                */
+/* Unrestricted 6-DOF Free Camera & 1:1 Wallpaper Sync                        */
 /* -------------------------------------------------------------------------- */
 
 void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px) {
@@ -376,7 +474,7 @@ void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px) {
         live_app_orbit_delta(&e->robin_app, dx_px, dy_px);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         e->uni_cam.yaw   = fmodf(e->uni_cam.yaw - dx_px * 0.0065f, 2.0f * (float)M_PI);
-        e->uni_cam.pitch = um_clampf(e->uni_cam.pitch + dy_px * 0.0055f, -1.15f, 1.15f);
+        e->uni_cam.pitch = um_clampf(e->uni_cam.pitch + dy_px * 0.0055f, -1.55f, 1.55f);
     }
 }
 
@@ -385,9 +483,12 @@ void anydoll_pan(AnyDollEngine *e, float dx_px, float dy_px) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_pan_delta(&e->robin_app, dx_px, dy_px, e->height);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        float scale = 1.6f / (float)(e->height > 0 ? e->height : 1000);
-        e->uni_cam.pan[0] = um_clampf(e->uni_cam.pan[0] - dx_px * scale, -1.2f, 1.2f);
-        e->uni_cam.pan[1] = um_clampf(e->uni_cam.pan[1] + dy_px * scale, -1.0f, 1.0f);
+        float z = um_clampf(e->uni_cam.zoom, -0.8f, 2.4f);
+        float dist = e->uni_cam.dist_full * powf(fmaxf(e->uni_cam.dist_face / fmaxf(e->uni_cam.dist_full, 0.2f), 0.05f), z);
+        if (dist < 0.08f) dist = 0.08f;
+        float scale = (dist * 0.62f) / (float)(e->height > 0 ? e->height : 1000);
+        e->uni_cam.pan[0] = um_clampf(e->uni_cam.pan[0] - dx_px * scale, -2.5f, 2.5f);
+        e->uni_cam.pan[1] = um_clampf(e->uni_cam.pan[1] + dy_px * scale, -2.5f, 2.5f);
     }
 }
 
@@ -396,7 +497,7 @@ void anydoll_zoom(AnyDollEngine *e, float delta) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_zoom_delta(&e->robin_app, delta);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + delta * 0.08f, 0.0f, 1.0f);
+        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + delta * 0.08f, -0.8f, 2.4f);
     }
 }
 
@@ -409,9 +510,7 @@ void anydoll_preset(AnyDollEngine *e, int p) {
     }
 }
 
-void anydoll_reset_cam(AnyDollEngine *e) {
-    anydoll_preset(e, 0);
-}
+void anydoll_reset_cam(AnyDollEngine *e) { anydoll_preset(e, 0); }
 
 void anydoll_get_camera(const AnyDollEngine *e, float out5[5]) {
     if (!out5) return;
@@ -419,17 +518,11 @@ void anydoll_get_camera(const AnyDollEngine *e, float out5[5]) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         const DrawOrbit *o = &e->robin_app.cam.o;
-        out5[0] = o->yaw;
-        out5[1] = o->pitch;
-        out5[2] = o->zoom;
-        out5[3] = o->pan[0];
-        out5[4] = o->pan[1];
+        out5[0] = o->yaw; out5[1] = o->pitch; out5[2] = o->zoom;
+        out5[3] = o->pan[0]; out5[4] = o->pan[1];
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        out5[0] = e->uni_cam.yaw;
-        out5[1] = e->uni_cam.pitch;
-        out5[2] = e->uni_cam.zoom;
-        out5[3] = e->uni_cam.pan[0];
-        out5[4] = e->uni_cam.pan[1];
+        out5[0] = e->uni_cam.yaw; out5[1] = e->uni_cam.pitch; out5[2] = e->uni_cam.zoom;
+        out5[3] = e->uni_cam.pan[0]; out5[4] = e->uni_cam.pan[1];
     }
 }
 
@@ -438,29 +531,29 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         e->robin_app.cam.easing = 0;
         e->robin_app.cam.o.yaw    = yaw;
-        e->robin_app.cam.o.pitch  = um_clampf(pitch, -1.45f, 1.45f);
-        e->robin_app.cam.o.zoom   = um_clampf(zoom, 0.0f, 1.0f);
-        e->robin_app.cam.o.pan[0] = pan_x;
-        e->robin_app.cam.o.pan[1] = pan_y;
+        e->robin_app.cam.o.pitch  = um_clampf(pitch, -1.56f, 1.56f);
+        e->robin_app.cam.o.zoom   = um_clampf(zoom, -0.8f, 2.4f);
+        e->robin_app.cam.o.pan[0] = um_clampf(pan_x, -2.5f, 2.5f);
+        e->robin_app.cam.o.pan[1] = um_clampf(pan_y, -2.5f, 2.5f);
         e->robin_app.dirty = 1;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         e->uni_cam.yaw    = yaw;
-        e->uni_cam.pitch  = um_clampf(pitch, -1.15f, 1.15f);
-        e->uni_cam.zoom   = um_clampf(zoom, 0.0f, 1.0f);
-        e->uni_cam.pan[0] = um_clampf(pan_x, -1.2f, 1.2f);
-        e->uni_cam.pan[1] = um_clampf(pan_y, -1.0f, 1.0f);
+        e->uni_cam.pitch  = um_clampf(pitch, -1.55f, 1.55f);
+        e->uni_cam.zoom   = um_clampf(zoom, -0.8f, 2.4f);
+        e->uni_cam.pan[0] = um_clampf(pan_x, -2.5f, 2.5f);
+        e->uni_cam.pan[1] = um_clampf(pan_y, -2.5f, 2.5f);
     }
 }
 
 /* -------------------------------------------------------------------------- */
-/* 3D Bone Hit-Zone Interactive Touch Raycast                                 */
+/* Projection & Unprojection Helpers                                          */
 /* -------------------------------------------------------------------------- */
 
 static int project_uni_point(const float vp[16], const float p[3], float *out_sx, float *out_sy) {
     float cx = vp[0]*p[0] + vp[4]*p[1] + vp[8]*p[2]  + vp[12];
     float cy = vp[1]*p[0] + vp[5]*p[1] + vp[9]*p[2]  + vp[13];
     float cw = vp[3]*p[0] + vp[7]*p[1] + vp[11]*p[2] + vp[15];
-    if (cw <= 0.05f) return 0;
+    if (cw <= 0.02f) return 0;
     *out_sx = 0.5f * (cx / cw + 1.0f);
     *out_sy = 0.5f * (1.0f - cy / cw);
     return 1;
@@ -472,12 +565,347 @@ static int project_robin_point(const DrawView *v, float aspect, const float p[3]
     float cx = dx*M[0] + dy*M[1] + dz*M[2];
     float cy = dx*M[4] + dy*M[5] + dz*M[6];
     float cz = -(dx*M[8] + dy*M[9] + dz*M[10]);
-    if (cz <= 0.05f || v->tan_half_y <= 1e-5f || aspect <= 1e-5f) return 0;
+    if (cz <= 0.02f || v->tan_half_y <= 1e-5f || aspect <= 1e-5f) return 0;
     float ndc_x = cx / (cz * v->tan_half_y * aspect);
     float ndc_y = cy / (cz * v->tan_half_y);
     *out_sx = 0.5f * (ndc_x + 1.0f);
     *out_sy = 0.5f * (1.0f - ndc_y);
     return 1;
+}
+
+/* Unproject normalized screen (nx, ny) onto the camera-facing plane at depth `cz` in front of camera */
+static void unproject_robin_at_depth(const DrawView *v, float aspect, float nx, float ny, float cz, float out_w[3]) {
+    const float *M = v->cam;
+    float ndc_x = nx * 2.0f - 1.0f;
+    float ndc_y = 1.0f - ny * 2.0f;
+    float cx = ndc_x * cz * v->tan_half_y * aspect;
+    float cy = ndc_y * cz * v->tan_half_y;
+    for (int k = 0; k < 3; k++) {
+        out_w[k] = M[12 + k] + M[k] * cx + M[4 + k] * cy - M[8 + k] * cz;
+    }
+}
+
+static void unproject_uni_at_depth(const float eye[3], const float view[16], float fov_deg, float aspect,
+                                   float nx, float ny, float cz, float out_w[3]) {
+    float th = tanf((fov_deg > 10.0f ? fov_deg : 34.0f) * 0.5f * (float)M_PI / 180.0f);
+    float ndc_x = nx * 2.0f - 1.0f;
+    float ndc_y = 1.0f - ny * 2.0f;
+    float cx = ndc_x * cz * th * aspect;
+    float cy = ndc_y * cz * th;
+    /* Camera basis vectors from column-major view matrix rows */
+    float rt[3]  = { view[0], view[4], view[8] };
+    float up[3]  = { view[1], view[5], view[9] };
+    float fwd[3] = { -view[2], -view[6], -view[10] };
+    for (int k = 0; k < 3; k++) {
+        out_w[k] = eye[k] + rt[k] * cx + up[k] * cy + fwd[k] * cz;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Direct On-Model 13-Handle 3D Drag-to-Pose & 2-Bone CCD IK                  */
+/* -------------------------------------------------------------------------- */
+
+int anydoll_get_pose_handles(const AnyDollEngine *e, float *out_xyv, int max_handles) {
+    if (!e || !out_xyv || max_handles <= 0) return 0;
+    int count = max_handles < ANYDOLL_HANDLE_COUNT ? max_handles : ANYDOLL_HANDLE_COUNT;
+    memset(out_xyv, 0, (size_t)count * 3 * sizeof(float));
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+        for (int i = 0; i < count; i++) {
+            int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[i]);
+            if (bi < 0) continue;
+            float bw[16];
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, bi, bw);
+            float wp[3] = { bw[12], bw[13], bw[14] };
+            float sx, sy;
+            if (project_robin_point(&e->robin_app.view, asp, wp, &sx, &sy)) {
+                out_xyv[3*i + 0] = sx;
+                out_xyv[3*i + 1] = sy;
+                out_xyv[3*i + 2] = 1.0f;
+            }
+        }
+        return count;
+    }
+
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+        float eye[3], view[16], vp[16];
+        uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+        for (int i = 0; i < count; i++) {
+            int bi = e->uni_model.human_bone[UNI_HANDLE_SLOTS[i]];
+            if (bi < 0) continue;
+            const float *bw = e->uni_anim.bone_world + (size_t)bi * 16;
+            float wp[3] = { bw[12], bw[13], bw[14] };
+            float sx, sy;
+            if (project_uni_point(vp, wp, &sx, &sy)) {
+                out_xyv[3*i + 0] = sx;
+                out_xyv[3*i + 1] = sy;
+                out_xyv[3*i + 2] = 1.0f;
+            }
+        }
+        return count;
+    }
+    return 0;
+}
+
+static void ccd_step_vec(const float jpos[3], const float epos[3], const float tgt[3],
+                         float out_axis[3], float *out_ang) {
+    float vc[3] = { epos[0] - jpos[0], epos[1] - jpos[1], epos[2] - jpos[2] };
+    float vt[3] = { tgt[0] - jpos[0],  tgt[1] - jpos[1],  tgt[2] - jpos[2] };
+    float lc = sqrtf(vc[0]*vc[0] + vc[1]*vc[1] + vc[2]*vc[2]);
+    float lt = sqrtf(vt[0]*vt[0] + vt[1]*vt[1] + vt[2]*vt[2]);
+    *out_ang = 0.0f;
+    if (lc < 1e-4f || lt < 1e-4f) return;
+    for (int k = 0; k < 3; k++) { vc[k] /= lc; vt[k] /= lt; }
+    out_axis[0] = vc[1]*vt[2] - vc[2]*vt[1];
+    out_axis[1] = vc[2]*vt[0] - vc[0]*vt[2];
+    out_axis[2] = vc[0]*vt[1] - vc[1]*vt[0];
+    float al = sqrtf(out_axis[0]*out_axis[0] + out_axis[1]*out_axis[1] + out_axis[2]*out_axis[2]);
+    if (al < 1e-5f) return;
+    float d = um_clampf(vc[0]*vt[0] + vc[1]*vt[1] + vc[2]*vt[2], -1.0f, 1.0f);
+    *out_ang = um_clampf(acosf(d), -0.35f, 0.35f) * 0.72f;
+}
+
+void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px) {
+    if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+
+    /* IK chains: 5=LHand(4->3), 8=RHand(7->6), 10=LFoot(9->LThigh), 12=RFoot(11->RThigh) */
+    int is_ik = (handle_id == 5 || handle_id == 8 || handle_id == 10 || handle_id == 12);
+
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+        const float *M = e->robin_app.view.cam;
+        float cam_r[3] = { M[0], M[1], M[2] };
+        float cam_u[3] = { M[4], M[5], M[6] };
+
+        if (handle_id == 2) {
+            /* Dragging Hips moves body smoothly in camera plane */
+            float mpp = 0.0018f;
+            for (int k = 0; k < 3; k++) {
+                e->robin_app.hips_pos_ov[k] = um_clampf(
+                    e->robin_app.hips_pos_ov[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.7f, 0.7f);
+            }
+            e->robin_app.has_bone_ov = 1;
+            e->robin_app.repose = 1;
+            e->robin_app.dirty = 1;
+            return;
+        }
+
+        if (is_ik) {
+            const char *b_eff = ROBIN_HANDLE_BONES[handle_id];
+            const char *b_mid = (handle_id == 5) ? "Bip001 L Forearm" : (handle_id == 8) ? "Bip001 R Forearm"
+                              : (handle_id == 10) ? "Bip001 L Calf" : "Bip001 R Calf";
+            const char *b_top = (handle_id == 5) ? "Bip001 L UpperArm" : (handle_id == 8) ? "Bip001 R UpperArm"
+                              : (handle_id == 10) ? "Bip001 L Thigh" : "Bip001 R Thigh";
+            int ie = body_find_bone(&e->robin_pk, b_eff);
+            int im = body_find_bone(&e->robin_pk, b_mid);
+            int it = body_find_bone(&e->robin_pk, b_top);
+            if (ie < 0 || im < 0 || it < 0) return;
+
+            float bew[16];
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, bew);
+            float dcam[3] = { bew[12] - M[12], bew[13] - M[13], bew[14] - M[14] };
+            float cz = -(dcam[0]*M[8] + dcam[1]*M[9] + dcam[2]*M[10]);
+            if (cz < 0.05f) cz = 0.5f;
+            float tgt[3];
+            unproject_robin_at_depth(&e->robin_app.view, asp, norm_x, norm_y, cz, tgt);
+
+            int chain[2] = { im, it };
+            for (int iter = 0; iter < 4; iter++) {
+                for (int c = 0; c < 2; c++) {
+                    float jw[16], ew[16];
+                    body_bone_world(&e->robin_pk, &e->robin_app.fr, chain[c], jw);
+                    body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, ew);
+                    float ax[3], ang = 0.0f;
+                    ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
+                    if (fabsf(ang) > 1e-4f) {
+                        live_app_add_bone_world_rot(&e->robin_app, chain[c], ax, ang);
+                        live_app_repose_now(&e->robin_app);
+                    }
+                }
+            }
+            return;
+        }
+
+        int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
+        if (bi < 0) return;
+        float sens = 0.0085f;
+        if (fabsf(dx_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_u, dx_px * sens);
+        if (fabsf(dy_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_r, dy_px * sens);
+        return;
+    }
+
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+        float eye[3], view[16], vp[16];
+        uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+        float cam_r[3] = { view[0], view[4], view[8] };
+        float cam_u[3] = { view[1], view[5], view[9] };
+        float cam_f[3] = { -view[2], -view[6], -view[10] };
+
+        if (handle_id == 2) {
+            float mpp = 0.0018f;
+            for (int k = 0; k < 3; k++) {
+                e->uni_anim.manual_hips_pos[k] = um_clampf(
+                    e->uni_anim.manual_hips_pos[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.7f, 0.7f);
+            }
+            return;
+        }
+
+        if (is_ik) {
+            int s_eff = UNI_HANDLE_SLOTS[handle_id];
+            int s_mid = (handle_id == 5) ? UNI_H_L_LOWER_ARM : (handle_id == 8) ? UNI_H_R_LOWER_ARM
+                      : (handle_id == 10) ? UNI_H_L_LOWER_LEG : UNI_H_R_LOWER_LEG;
+            int s_top = (handle_id == 5) ? UNI_H_L_UPPER_ARM : (handle_id == 8) ? UNI_H_R_UPPER_ARM
+                      : (handle_id == 10) ? UNI_H_L_UPPER_LEG : UNI_H_R_UPPER_LEG;
+            int ie = e->uni_model.human_bone[s_eff];
+            int im = e->uni_model.human_bone[s_mid];
+            int it = e->uni_model.human_bone[s_top];
+            if (ie < 0 || im < 0 || it < 0) return;
+
+            const float *bew = e->uni_anim.bone_world + (size_t)ie * 16;
+            float dcam[3] = { bew[12] - eye[0], bew[13] - eye[1], bew[14] - eye[2] };
+            float cz = dcam[0]*cam_f[0] + dcam[1]*cam_f[1] + dcam[2]*cam_f[2];
+            if (cz < 0.05f) cz = 0.5f;
+            float tgt[3];
+            unproject_uni_at_depth(eye, view, e->uni_cam.fov_deg, asp, norm_x, norm_y, cz, tgt);
+
+            int slots[2] = { s_mid, s_top };
+            int bones[2] = { im, it };
+            for (int iter = 0; iter < 4; iter++) {
+                for (int c = 0; c < 2; c++) {
+                    const float *jw = e->uni_anim.bone_world + (size_t)bones[c] * 16;
+                    const float *ew = e->uni_anim.bone_world + (size_t)ie * 16;
+                    float ax[3], ang = 0.0f;
+                    ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
+                    if (fabsf(ang) > 1e-4f) {
+                        uni_anim_add_world_rot(&e->uni_anim, slots[c], ax, ang);
+                        uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
+                    }
+                }
+            }
+            return;
+        }
+
+        int slot = UNI_HANDLE_SLOTS[handle_id];
+        float sens = 0.0085f;
+        if (fabsf(dx_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_u, dx_px * sens);
+        if (fabsf(dy_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_r, dy_px * sens);
+    }
+}
+
+void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad) {
+    if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
+        if (bi < 0) return;
+        const float *M = e->robin_app.view.cam;
+        float fwd[3] = { -M[8], -M[9], -M[10] };
+        live_app_add_bone_world_rot(&e->robin_app, bi, fwd, roll_rad);
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+        float eye[3], view[16], vp[16];
+        uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+        float fwd[3] = { -view[2], -view[6], -view[10] };
+        uni_anim_add_world_rot(&e->uni_anim, UNI_HANDLE_SLOTS[handle_id], fwd, roll_rad);
+    }
+}
+
+void anydoll_clear_direct_pose(AnyDollEngine *e) {
+    if (!e) return;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        live_app_clear_bone_overrides(&e->robin_app);
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        uni_anim_reset_manual(&e->uni_anim);
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics             */
+/* -------------------------------------------------------------------------- */
+
+int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px) {
+    if (!e) return 0;
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+        const float *M = e->robin_app.view.cam;
+        float drag_w[3];
+        for (int k = 0; k < 3; k++) drag_w[k] = M[k] * dx_px - M[4 + k] * dy_px;
+        float dmag = sqrtf(drag_w[0]*drag_w[0] + drag_w[1]*drag_w[1] + drag_w[2]*drag_w[2]);
+        if (dmag < 0.2f) return 0;
+        for (int k = 0; k < 3; k++) drag_w[k] /= dmag;
+        float strength = um_clampf(dmag * 0.012f, 0.01f, 0.24f);
+        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.5f;
+        float rad = 0.16f * zoom_boost;
+        int hit = 0;
+
+        for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
+            const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
+            int is_cloth = ci_has(bn, "Hair") || ci_has(bn, "Skirt") || ci_has(bn, "Ribbon")
+                        || ci_has(bn, "Wing") || ci_has(bn, "Sleeve") || ci_has(bn, "Dress")
+                        || ci_has(bn, "Cloth") || ci_has(bn, "Tail") || ci_has(bn, "Bow") || ci_has(bn, "Belt");
+            int is_core = (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0
+                        || strcmp(bn, "Bip001 L UpperArm") == 0 || strcmp(bn, "Bip001 R UpperArm") == 0);
+            if (!is_cloth && !is_core) continue;
+
+            float bw[16];
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, (int)b, bw);
+            float sx, sy;
+            if (!project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) continue;
+            float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+            float dist = sqrtf(ddx*ddx + ddy*ddy);
+            if (dist < rad) {
+                float w = (1.0f - dist / rad);
+                float down[3] = { 0.0f, 0.0f, is_core ? 1.0f : -1.0f };
+                /* Torque = cross(bone_dir, drag_dir) bends hair/skirt/head right along finger drag! */
+                float axis[3] = {
+                    down[1]*drag_w[2] - down[2]*drag_w[1],
+                    down[2]*drag_w[0] - down[0]*drag_w[2],
+                    down[0]*drag_w[1] - down[1]*drag_w[0]
+                };
+                float mult = is_cloth ? 1.35f : 0.42f;
+                live_app_add_spring_impulse(&e->robin_app, (int)b, axis,
+                                            strength * w * mult * 14.0f,
+                                            strength * w * mult * 0.55f);
+                hit = 1;
+            }
+        }
+        return hit;
+    }
+
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+        float eye[3], view[16], vp[16];
+        uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+        float cam_r[3] = { view[0], view[4], view[8] };
+        float cam_u[3] = { view[1], view[5], view[9] };
+        float cam_f[3] = { -view[2], -view[6], -view[10] };
+
+        /* Estimate character depth from chest/hips */
+        int ref_b = e->uni_model.human_bone[UNI_H_CHEST];
+        if (ref_b < 0) ref_b = e->uni_model.human_bone[UNI_H_HIPS];
+        float cz = 1.6f;
+        if (ref_b >= 0) {
+            const float *bw = e->uni_anim.bone_world + (size_t)ref_b * 16;
+            float d[3] = { bw[12] - eye[0], bw[13] - eye[1], bw[14] - eye[2] };
+            cz = d[0]*cam_f[0] + d[1]*cam_f[1] + d[2]*cam_f[2];
+            if (cz < 0.08f) cz = 0.6f;
+        }
+        float wp[3];
+        unproject_uni_at_depth(eye, view, e->uni_cam.fov_deg, asp, norm_x, norm_y, cz, wp);
+        float scale = 0.0024f * fmaxf(cz, 0.35f);
+        float wdelta[3] = {
+            (cam_r[0]*dx_px - cam_u[0]*dy_px) * scale,
+            (cam_r[1]*dx_px - cam_u[1]*dy_px) * scale,
+            (cam_r[2]*dx_px - cam_u[2]*dy_px) * scale
+        };
+        uni_spring_grab_world(&e->uni_model, wp, wdelta, 0.34f);
+        uni_anim_add_spring_impulse(&e->uni_anim,
+                                    um_clampf(dx_px * 0.025f, -3.5f, 3.5f),
+                                    um_clampf(-dy_px * 0.018f, -2.0f, 2.0f),
+                                    um_clampf(fabsf(dx_px) * 0.006f, 0.0f, 1.2f));
+        return 1;
+    }
+    return 0;
 }
 
 int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
@@ -490,27 +918,27 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
 
         typedef struct { int slot; float y_off; UniTouchZone zone; float radius; } Probe;
         static const Probe PROBES[] = {
-            { UNI_H_HEAD,        0.13f, UNI_ZONE_HEAD,  0.15f }, /* top of head: 摸头 */
-            { UNI_H_HEAD,        0.02f, UNI_ZONE_FACE,  0.12f }, /* face/cheek: 戳脸 */
-            { UNI_H_NECK,        0.02f, UNI_ZONE_FACE,  0.10f },
-            { UNI_H_L_HAND,      0.00f, UNI_ZONE_HAND,  0.14f },
-            { UNI_H_R_HAND,      0.00f, UNI_ZONE_HAND,  0.14f },
-            { UNI_H_L_LOWER_ARM, 0.00f, UNI_ZONE_HAND,  0.12f },
-            { UNI_H_R_LOWER_ARM, 0.00f, UNI_ZONE_HAND,  0.12f },
-            { UNI_H_UPPER_CHEST, 0.00f, UNI_ZONE_TORSO, 0.16f },
-            { UNI_H_CHEST,       0.00f, UNI_ZONE_TORSO, 0.16f },
-            { UNI_H_SPINE,       0.00f, UNI_ZONE_TORSO, 0.15f },
-            { UNI_H_HIPS,       -0.05f, UNI_ZONE_LEGS,  0.18f },
-            { UNI_H_L_UPPER_LEG, 0.00f, UNI_ZONE_LEGS,  0.17f },
-            { UNI_H_R_UPPER_LEG, 0.00f, UNI_ZONE_LEGS,  0.17f },
-            { UNI_H_L_LOWER_LEG, 0.00f, UNI_ZONE_LEGS,  0.16f },
-            { UNI_H_R_LOWER_LEG, 0.00f, UNI_ZONE_LEGS,  0.16f },
+            { UNI_H_HEAD,        0.13f, UNI_ZONE_HEAD,  0.11f },
+            { UNI_H_HEAD,        0.02f, UNI_ZONE_FACE,  0.10f },
+            { UNI_H_NECK,        0.02f, UNI_ZONE_FACE,  0.08f },
+            { UNI_H_L_HAND,      0.00f, UNI_ZONE_HAND,  0.11f },
+            { UNI_H_R_HAND,      0.00f, UNI_ZONE_HAND,  0.11f },
+            { UNI_H_L_LOWER_ARM, 0.00f, UNI_ZONE_HAND,  0.09f },
+            { UNI_H_R_LOWER_ARM, 0.00f, UNI_ZONE_HAND,  0.09f },
+            { UNI_H_UPPER_CHEST, 0.00f, UNI_ZONE_TORSO, 0.12f },
+            { UNI_H_CHEST,       0.00f, UNI_ZONE_TORSO, 0.12f },
+            { UNI_H_SPINE,       0.00f, UNI_ZONE_TORSO, 0.11f },
+            { UNI_H_HIPS,       -0.05f, UNI_ZONE_LEGS,  0.13f },
+            { UNI_H_L_UPPER_LEG, 0.00f, UNI_ZONE_LEGS,  0.12f },
+            { UNI_H_R_UPPER_LEG, 0.00f, UNI_ZONE_LEGS,  0.12f },
+            { UNI_H_L_LOWER_LEG, 0.00f, UNI_ZONE_LEGS,  0.11f },
+            { UNI_H_R_LOWER_LEG, 0.00f, UNI_ZONE_LEGS,  0.11f },
         };
 
         UniTouchZone best_zone = UNI_ZONE_NONE;
         float best_score = 1e9f;
         float best_dx = 0.0f, best_dy = 0.0f;
-        float zoom_boost = 1.0f + e->uni_cam.zoom * 0.65f;
+        float zoom_boost = 1.0f + um_clampf(e->uni_cam.zoom, 0.0f, 1.5f) * 0.65f;
 
         for (size_t i = 0; i < sizeof(PROBES) / sizeof(PROBES[0]); i++) {
             int bi = e->uni_model.human_bone[PROBES[i].slot];
@@ -545,24 +973,26 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
         typedef struct { const char *bone; float z_off; UniTouchZone zone; float radius; } RProbe;
         static const RProbe RPROBES[] = {
-            { "Bip001 Head",     0.15f, UNI_ZONE_HEAD,  0.15f },
-            { "Bip001 Head",     0.03f, UNI_ZONE_FACE,  0.13f },
-            { "Head",            0.15f, UNI_ZONE_HEAD,  0.15f },
-            { "Head",            0.03f, UNI_ZONE_FACE,  0.13f },
-            { "Bip001 L Hand",   0.00f, UNI_ZONE_HAND,  0.14f },
-            { "Bip001 R Hand",   0.00f, UNI_ZONE_HAND,  0.14f },
-            { "Bip001 Spine2",   0.00f, UNI_ZONE_TORSO, 0.16f },
-            { "Bip001 Spine1",   0.00f, UNI_ZONE_TORSO, 0.16f },
-            { "Bip001 Pelvis",  -0.06f, UNI_ZONE_LEGS,  0.19f },
-            { "Bip001 L Thigh",  0.00f, UNI_ZONE_LEGS,  0.18f },
-            { "Bip001 R Thigh",  0.00f, UNI_ZONE_LEGS,  0.18f },
-            { "Bip001 L Calf",   0.00f, UNI_ZONE_LEGS,  0.16f },
-            { "Bip001 R Calf",   0.00f, UNI_ZONE_LEGS,  0.16f },
+            { "Bip001 Head",     0.15f, UNI_ZONE_HEAD,  0.11f },
+            { "Bip001 Head",     0.03f, UNI_ZONE_FACE,  0.10f },
+            { "Head",            0.15f, UNI_ZONE_HEAD,  0.11f },
+            { "Head",            0.03f, UNI_ZONE_FACE,  0.10f },
+            { "Bip001 L Hand",   0.00f, UNI_ZONE_HAND,  0.11f },
+            { "Bip001 R Hand",   0.00f, UNI_ZONE_HAND,  0.11f },
+            { "Bip001 Spine2",   0.00f, UNI_ZONE_TORSO, 0.12f },
+            { "Bip001 Spine1",   0.00f, UNI_ZONE_TORSO, 0.12f },
+            { "Bip001 Pelvis",  -0.06f, UNI_ZONE_LEGS,  0.14f },
+            { "Bip001 L Thigh",  0.00f, UNI_ZONE_LEGS,  0.13f },
+            { "Bip001 R Thigh",  0.00f, UNI_ZONE_LEGS,  0.13f },
+            { "Bip001 L Calf",   0.00f, UNI_ZONE_LEGS,  0.12f },
+            { "Bip001 R Calf",   0.00f, UNI_ZONE_LEGS,  0.12f },
         };
 
         UniTouchZone best_zone = UNI_ZONE_NONE;
         float best_score = 1e9f;
-        float zoom_boost = 1.0f + e->robin_app.cam.o.zoom * 0.65f;
+        float best_dx = 0.0f;
+        int best_bone = -1;
+        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.65f;
 
         for (size_t i = 0; i < sizeof(RPROBES) / sizeof(RPROBES[0]); i++) {
             int bi = body_find_bone(&e->robin_pk, RPROBES[i].bone);
@@ -581,33 +1011,44 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
                 if (score < best_score) {
                     best_score = score;
                     best_zone = RPROBES[i].zone;
+                    best_dx = norm_x - sx;
+                    best_bone = bi;
                 }
             }
         }
 
+        /* Apply REAL physical spring recoil on the exact touched bone + gentle expression (NO stiff canned wave!) */
         if (best_zone != UNI_ZONE_NONE && e->robin_app.m) {
+            const float *M = e->robin_app.view.cam;
+            float cam_r[3] = { M[0], M[1], M[2] };
+            float cam_u[3] = { M[4], M[5], M[6] };
+            float cam_f[3] = { -M[8], -M[9], -M[10] };
+            float sign = best_dx >= 0.0f ? 1.0f : -1.0f;
+
             switch (best_zone) {
             case UNI_ZONE_HEAD:
-                live_app_mood(&e->robin_app, 1); /* cheerful */
+                live_app_add_spring_impulse(&e->robin_app, best_bone, cam_f, sign * 3.2f, sign * 0.14f);
+                live_app_add_spring_impulse(&e->robin_app, best_bone, cam_r, 2.2f, 0.10f);
+                live_app_mood(&e->robin_app, 1); /* warm happy */
                 motion_blink(e->robin_app.m);
                 break;
             case UNI_ZONE_FACE:
-                live_app_mood(&e->robin_app, 2); /* warm/shy */
+                live_app_add_spring_impulse(&e->robin_app, best_bone, cam_u, -sign * 4.5f, -sign * 0.18f);
+                live_app_mood(&e->robin_app, 2); /* shy/cheerful */
                 motion_blink(e->robin_app.m);
                 break;
             case UNI_ZONE_HAND:
+                live_app_add_spring_impulse(&e->robin_app, best_bone, cam_r, -4.0f, -0.18f);
                 live_app_mood(&e->robin_app, 1);
-                if (live_app_gesture_count(&e->robin_app) > 0) {
-                    int n = live_app_gesture_count(&e->robin_app);
-                    live_app_select_gesture(&e->robin_app, e->tap_counter++ % n);
-                    live_app_gesture_play(&e->robin_app, 0);
-                }
                 break;
             case UNI_ZONE_TORSO:
-                live_app_mood(&e->robin_app, 5); /* surprised */
+                live_app_add_spring_impulse(&e->robin_app, best_bone, cam_r, -3.5f, -0.14f);
+                live_app_mood(&e->robin_app, 6); /* surprised */
                 break;
             case UNI_ZONE_LEGS:
-                live_app_mood(&e->robin_app, 4); /* concerned/shy */
+                /* Physical skirt ripple wave around tap point */
+                anydoll_grab_drag(e, norm_x, norm_y, sign * 28.0f, -18.0f);
+                live_app_mood(&e->robin_app, 5);
                 break;
             default: break;
             }
@@ -623,10 +1064,10 @@ void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         float scale = 0.032f;
-        float ix = um_clampf(dx_px * scale, -3.5f, 3.5f);
-        float iy = um_clampf(-dy_px * scale * 0.55f, -2.0f, 2.0f);
-        float iz = um_clampf(fabsf(dx_px) * 0.008f, 0.0f, 1.5f);
-        uni_anim_add_spring_impulse(&e->uni_anim, ix, iy, iz);
+        uni_anim_add_spring_impulse(&e->uni_anim,
+                                    um_clampf(dx_px * scale, -3.5f, 3.5f),
+                                    um_clampf(-dy_px * scale * 0.55f, -2.0f, 2.0f),
+                                    um_clampf(fabsf(dx_px) * 0.008f, 0.0f, 1.5f));
     }
 }
 
@@ -645,9 +1086,8 @@ void anydoll_trigger_mood(AnyDollEngine *e, int m) {
 
 void anydoll_trigger_gesture(AnyDollEngine *e, int g) {
     if (!e) return;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
-        live_app_select_gesture(&e->robin_app, g);
-        live_app_gesture_play(&e->robin_app, 0);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->n_robin_actions > 0) {
+        anydoll_set_action_preset(e, ((g % e->n_robin_actions) + e->n_robin_actions) % e->n_robin_actions, 0);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         uni_anim_set_action_preset(&e->uni_anim, (g % 11) + 1, 0);
     }
@@ -663,17 +1103,22 @@ void anydoll_tap_react(AnyDollEngine *e) {
 void anydoll_set_action_preset(AnyDollEngine *e, int preset_idx, int hold_loop) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.m) {
-        int n = live_app_gesture_count(&e->robin_app);
-        if (preset_idx < 0 || n <= 0) {
+        if (preset_idx < 0 || e->n_robin_actions <= 0) {
+            live_app_play_raw_clip(&e->robin_app, -1, 0);
             motion_idle(e->robin_app.m);
         } else {
-            live_app_select_gesture(&e->robin_app, preset_idx % n);
-            live_app_gesture_play(&e->robin_app, hold_loop ? 1 : 0);
+            const RobinActionItem *it = &e->robin_actions[preset_idx % e->n_robin_actions];
+            if (it->is_raw_clip) {
+                live_app_play_raw_clip(&e->robin_app, it->index, hold_loop);
+            } else {
+                live_app_play_raw_clip(&e->robin_app, -1, 0);
+                live_app_select_gesture(&e->robin_app, it->index);
+                live_app_gesture_play(&e->robin_app, hold_loop ? 1 : 0);
+            }
         }
         e->robin_app.dirty = 1;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         if (preset_idx >= 0) {
-            /* Switching to a built-in action pauses VMD playback so the user sees their chosen pose immediately */
             e->uni_anim.vmd_playing = 0;
             uni_anim_set_action_preset(&e->uni_anim, preset_idx, hold_loop);
         }
@@ -682,17 +1127,15 @@ void anydoll_set_action_preset(AnyDollEngine *e, int preset_idx, int hold_loop) 
 
 int anydoll_clip_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready)
-        return live_app_gesture_count(&e->robin_app);
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL)
-        return 12;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) return e->n_robin_actions;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) return 12;
     return 0;
 }
 
 const char *anydoll_clip_name(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return "";
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready)
-        return live_app_gesture_name(&e->robin_app, idx);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && idx < e->n_robin_actions)
+        return e->robin_actions[idx].label;
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && idx < 12)
         return UNI_PRESET_NAMES[idx];
     return "";
@@ -700,10 +1143,8 @@ const char *anydoll_clip_name(const AnyDollEngine *e, int idx) {
 
 int anydoll_face_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready)
-        return e->robin_app.n_face;
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL)
-        return 7;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) return e->robin_app.n_face;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) return 7;
     return 0;
 }
 
@@ -715,8 +1156,7 @@ const char *anydoll_face_name(const AnyDollEngine *e, int idx) {
         const char *tag = strstr(raw, "_Facial_");
         return tag ? (tag + 8) : raw;
     }
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL && idx < 7)
-        return UNI_FACE_NAMES[idx];
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && idx < 7) return UNI_FACE_NAMES[idx];
     return "";
 }
 
@@ -733,11 +1173,8 @@ void anydoll_play_face(AnyDollEngine *e, int idx) {
         }
         e->robin_app.dirty = 1;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        if (idx < 0) {
-            uni_anim_trigger_mood(&e->uni_anim, UNI_MOOD_CALM, 0.1);
-        } else {
-            uni_anim_trigger_mood(&e->uni_anim, (UniMood)(idx % 7), 8.0);
-        }
+        if (idx < 0) uni_anim_trigger_mood(&e->uni_anim, UNI_MOOD_CALM, 0.1);
+        else uni_anim_trigger_mood(&e->uni_anim, (UniMood)(idx % 7), 8.0);
     }
 }
 
@@ -749,6 +1186,48 @@ void anydoll_set_paused(AnyDollEngine *e, int paused) {
         e->robin_app.dirty = 1;
     }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Standard 3D Material / Sub-Mesh Layer Visibility Inspector                 */
+/* -------------------------------------------------------------------------- */
+
+int anydoll_part_count(const AnyDollEngine *e) {
+    if (!e) return 0;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL)  return (int)e->uni_model.n_materials;
+    return 0;
+}
+
+const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
+    if (!e || idx < 0) return "";
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && (uint32_t)idx < e->robin_pk.n_materials)
+        return body_str(&e->robin_pk, e->robin_pk.materials[idx].name);
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
+        return e->uni_model.materials[idx].name;
+    return "";
+}
+
+int anydoll_part_visible(const AnyDollEngine *e, int idx) {
+    if (!e || idx < 0) return 1;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) return draw_gl_mat_visible(e->robin_gl, idx);
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl)    return uni_gl_mat_visible(e->uni_gl, idx);
+    return 1;
+}
+
+void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
+    if (!e || idx < 0) return;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) draw_gl_set_mat_visible(e->robin_gl, idx, visible);
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl)    uni_gl_set_mat_visible(e->uni_gl, idx, visible);
+}
+
+void anydoll_reset_parts(AnyDollEngine *e) {
+    int n = anydoll_part_count(e);
+    for (int i = 0; i < n; i++) anydoll_set_part_visible(e, i, 1);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pose Studio Sliders, Quality & Diagnostics                                 */
+/* -------------------------------------------------------------------------- */
 
 void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad) {
     if (!e || e->mode != ANYDOLL_MODE_UNIVERSAL) return;
@@ -766,13 +1245,17 @@ void anydoll_set_manual_hips_y(AnyDollEngine *e, float y_meters) {
 }
 
 void anydoll_set_pose_lock(AnyDollEngine *e, int lock) {
-    if (!e || e->mode != ANYDOLL_MODE_UNIVERSAL) return;
-    e->uni_anim.manual_pose_lock = lock ? 1 : 0;
+    if (!e) return;
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        e->uni_anim.manual_pose_lock = lock ? 1 : 0;
+    } else if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.paused = lock ? 1 : 0;
+        e->robin_app.dirty = 1;
+    }
 }
 
 void anydoll_reset_manual(AnyDollEngine *e) {
-    if (!e || e->mode != ANYDOLL_MODE_UNIVERSAL) return;
-    uni_anim_reset_manual(&e->uni_anim);
+    anydoll_clear_direct_pose(e);
 }
 
 void anydoll_set_quality(AnyDollEngine *e, int quality_level, float sharpen) {
@@ -784,16 +1267,12 @@ void anydoll_set_quality(AnyDollEngine *e, int quality_level, float sharpen) {
 
 void anydoll_set_gyro(AnyDollEngine *e, float gx, float gy) {
     if (!e) return;
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        uni_anim_set_gyro(&e->uni_anim, gx, gy);
-    }
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) uni_anim_set_gyro(&e->uni_anim, gx, gy);
 }
 
 void anydoll_set_look(AnyDollEngine *e, float yaw_rad, float pitch_rad) {
     if (!e) return;
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        uni_anim_set_look(&e->uni_anim, yaw_rad, pitch_rad);
-    }
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) uni_anim_set_look(&e->uni_anim, yaw_rad, pitch_rad);
 }
 
 void anydoll_set_options(AnyDollEngine *e, int bg_theme, int show_floor, int show_outline,
@@ -828,22 +1307,20 @@ AnyDollMode anydoll_mode(const AnyDollEngine *e) {
 void anydoll_summary(const AnyDollEngine *e, char *buf, size_t cap) {
     if (!buf || !cap) return;
     if (!e || e->mode == ANYDOLL_MODE_NONE) { snprintf(buf, cap, "未加载模型"); return; }
-    static const char *const QN[3] = {"1080P", "超清1.25x", "2K超清"};
-    const char *qn = QN[(e->quality_level >= 0 && e->quality_level <= 2) ? e->quality_level : 2];
+    static const char *const QN[3] = {"1080P", "2K锐清", "极致4K影"};
+    const char *qn = QN[(e->quality_level >= 0 && e->quality_level <= 2) ? e->quality_level : 1];
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
-        snprintf(buf, cap, "ZZZ 原生管线 (%s) | %u 顶点 · %u 骨骼 · %u 动作",
-                 qn, e->robin_pk.n_verts, e->robin_pk.n_bones, e->robin_pk.n_clips);
+        snprintf(buf, cap, "ZZZ 原生 (%s) | %d动作 · %u图层",
+                 qn, e->n_robin_actions, e->robin_pk.n_materials);
     } else {
-        static const char *const FMT[] = {"Unknown", "Demo", "GLB 2.0", "VRM 0.x", "VRM 1.0", "MMD PMX"};
-        int mapped = 0;
-        for (int i = 0; i < UNI_H_COUNT; i++) if (e->uni_model.human_bone[i] >= 0) mapped++;
+        static const char *const FMT[] = {"3D", "Demo", "GLB", "VRM 0.x", "VRM 1.0", "PMX"};
         int f = (int)e->uni_model.format;
         const char *fn = (f >= 0 && f <= 5) ? FMT[f] : "3D";
         if (e->has_vmd && e->uni_anim.vmd_playing) {
-            snprintf(buf, cap, "%s (%s · %s · VMD舞蹈中)", e->uni_model.title, fn, qn);
+            snprintf(buf, cap, "%s (%s · VMD舞蹈)", e->uni_model.title, qn);
         } else {
-            snprintf(buf, cap, "%s (%s · %s) | %u 顶点 · %d人形 · %u物理",
-                     e->uni_model.title, fn, qn, e->uni_model.n_verts, mapped, e->uni_model.n_springs);
+            snprintf(buf, cap, "%s (%s · %s) | %u图层",
+                     e->uni_model.title, fn, qn, e->uni_model.n_materials);
         }
     }
 }

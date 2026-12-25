@@ -99,8 +99,95 @@ static void app_skirt(LiveApp *a, double dt) {
     if (show) skirt_touch_apply(show, a->pk, &a->fr, dt);
 }
 
+static void q_mul4(float out[4], const float a[4], const float b[4]) {
+    float r[4] = {
+        a[0]*b[0] - a[1]*b[1] - a[2]*b[2] - a[3]*b[3],
+        a[0]*b[1] + a[1]*b[0] + a[2]*b[3] - a[3]*b[2],
+        a[0]*b[2] - a[1]*b[3] + a[2]*b[0] + a[3]*b[1],
+        a[0]*b[3] + a[1]*b[2] - a[2]*b[1] + a[3]*b[0]
+    };
+    float n = sqrtf(r[0]*r[0] + r[1]*r[1] + r[2]*r[2] + r[3]*r[3]);
+    if (n > 1e-6f) { float s = 1.0f / n; for (int i = 0; i < 4; i++) out[i] = r[i] * s; }
+    else { out[0] = 1.0f; out[1] = out[2] = out[3] = 0.0f; }
+}
+
+static void q_from_axis_ang(float q[4], const float ax[3], float ang) {
+    float l = sqrtf(ax[0]*ax[0] + ax[1]*ax[1] + ax[2]*ax[2]);
+    if (l < 1e-6f || fabsf(ang) < 1e-6f) { q[0] = 1.0f; q[1] = q[2] = q[3] = 0.0f; return; }
+    float ha = 0.5f * ang, s = sinf(ha) / l;
+    q[0] = cosf(ha); q[1] = ax[0]*s; q[2] = ax[1]*s; q[3] = ax[2]*s;
+}
+
+static void apply_direct_overlays(LiveApp *a, double dt) {
+    if (!a || !a->pk) return;
+    uint32_t nb = a->pk->n_bones;
+    int touched = 0;
+
+    /* Step damped spring oscillators for real-time cloth/hair/body grab & tactile recoil */
+    if (a->has_spring_imp && a->spring_ang && a->spring_vel && dt > 0.0) {
+        float h = (float)r_clampd(dt, 0.0, 0.033);
+        int any_active = 0;
+        for (uint32_t b = 0; b < nb; b++) {
+            float *ang = a->spring_ang + 3 * b;
+            float *vel = a->spring_vel + 3 * b;
+            float mag = fabsf(ang[0]) + fabsf(ang[1]) + fabsf(ang[2])
+                      + fabsf(vel[0]) + fabsf(vel[1]) + fabsf(vel[2]);
+            if (mag < 1e-4f) {
+                ang[0] = ang[1] = ang[2] = 0.0f;
+                vel[0] = vel[1] = vel[2] = 0.0f;
+                continue;
+            }
+            for (int k = 0; k < 3; k++) {
+                float acc = -68.0f * ang[k] - 8.2f * vel[k];
+                vel[k] += acc * h;
+                ang[k] = r_clampf(ang[k] + vel[k] * h, -1.05f, 1.05f);
+            }
+            any_active = 1;
+        }
+        a->has_spring_imp = any_active;
+    }
+
+    if (a->has_bone_ov && a->bone_q_ov && a->bone_ov_used) {
+        for (uint32_t b = 0; b < nb; b++) {
+            if (!a->bone_ov_used[b]) continue;
+            float *cq = a->fr.chan + 10 * b + 3;
+            q_mul4(cq, cq, a->bone_q_ov + 4 * b);
+            touched = 1;
+        }
+        if (fabsf(a->hips_pos_ov[0]) > 1e-5f || fabsf(a->hips_pos_ov[1]) > 1e-5f || fabsf(a->hips_pos_ov[2]) > 1e-5f) {
+            int pb = body_find_bone(a->pk, "Bip001 Pelvis");
+            if (pb < 0) pb = body_find_bone(a->pk, "Bip001");
+            if (pb >= 0) {
+                a->fr.chan[10 * pb + 0] += a->hips_pos_ov[0];
+                a->fr.chan[10 * pb + 1] += a->hips_pos_ov[1];
+                a->fr.chan[10 * pb + 2] += a->hips_pos_ov[2];
+                touched = 1;
+            }
+        }
+    }
+
+    if (a->has_spring_imp && a->spring_ang) {
+        for (uint32_t b = 0; b < nb; b++) {
+            const float *ang = a->spring_ang + 3 * b;
+            float l = sqrtf(ang[0]*ang[0] + ang[1]*ang[1] + ang[2]*ang[2]);
+            if (l < 1e-4f) continue;
+            float ax[3] = { ang[0] / l, ang[1] / l, ang[2] / l };
+            float dq[4];
+            q_from_axis_ang(dq, ax, l);
+            float *cq = a->fr.chan + 10 * b + 3;
+            q_mul4(cq, cq, dq);
+            touched = 1;
+        }
+    }
+
+    if (touched) {
+        body_pose(a->pk, &a->fr);
+        live_place(a, &a->fr, 0);
+    }
+}
+
 static void cam_put(LiveCam *c, const float x[5]) {
-    c->o.yaw = x[0]; c->o.pitch = x[1]; c->o.zoom = r_clampf(x[2], 0.0f, 1.0f);
+    c->o.yaw = x[0]; c->o.pitch = r_clampf(x[1], -1.56f, 1.56f); c->o.zoom = r_clampf(x[2], -0.8f, 2.4f);
     c->o.pan[0] = x[3]; c->o.pan[1] = x[4];
 }
 
@@ -228,6 +315,14 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
     if (a->st_fore) { int nf = skirt_touch_points(a->st_fore, &pts, &disp); if (nf > n_sk) n_sk = nf; }
     if (!(a->sk_save = malloc(sizeof(float) * 3 * (size_t)(n_sk + 1)))) { set_err(err, errlen, "out of memory"); goto fail; }
 
+    a->bone_q_ov = calloc((size_t)(pk->n_bones + 1) * 4, sizeof(float));
+    a->bone_ov_used = calloc((size_t)(pk->n_bones + 1), sizeof(uint8_t));
+    a->spring_ang = calloc((size_t)(pk->n_bones + 1) * 3, sizeof(float));
+    a->spring_vel = calloc((size_t)(pk->n_bones + 1) * 3, sizeof(float));
+    a->raw_clip_idx = -1;
+    if (!a->bone_q_ov || !a->bone_ov_used || !a->spring_ang || !a->spring_vel) { set_err(err, errlen, "out of memory"); goto fail; }
+    for (uint32_t b = 0; b < pk->n_bones; b++) a->bone_q_ov[b * 4] = 1.0f;
+
     live_out(a); live_place(a, &a->fr, 1); frame_finish(pk, &a->fr);
     cam_view(&a->cam, pk, &a->fr, asp, 0.0, &a->view);
     a->th = a->view.tan_half_y; a->view.time = (float)a->t;
@@ -244,6 +339,7 @@ void live_app_free(LiveApp *a) {
     pupil_destroy(a->pu); if (a->m) motion_destroy(a->m);
     body_frame_free(&a->fr); body_frame_free(&a->full);
     free(a->mkey); free(a->mval); free(a->face);
+    free(a->bone_q_ov); free(a->bone_ov_used); free(a->spring_ang); free(a->spring_vel);
     memset(a, 0, sizeof *a);
 }
 
@@ -263,7 +359,7 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
     if (!a || !a->pk || !a->m) return 0;
     double clamped = r_clampd(dt, 0.0, 0.25);
     a->cam_t += clamped;
-    if (a->paused && !a->dirty && !a->cam.easing) return 0;
+    if (a->paused && !a->dirty && !a->cam.easing && !a->repose && !a->has_spring_imp) return 0;
 
     double motion_dt = a->paused ? 0.0 : clamped, asp = aspect > 0.0 ? aspect : 1.0;
     if (a->cam.easing) {
@@ -279,15 +375,36 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
     DrawView v; cam_view(&a->cam, a->pk, &a->fr, asp, motion_dt, &v);
     a->th = v.tan_half_y;
 
-    int need_pose = (motion_dt > 0.0) || a->repose;
-    if (motion_dt > 0.0) {
+    int need_pose = (motion_dt > 0.0) || a->repose || a->has_spring_imp;
+    if (a->raw_clip_idx >= 0 && (uint32_t)a->raw_clip_idx < a->pk->n_clips) {
+        const BodyClip *cl = &a->pk->clips[a->raw_clip_idx];
+        double fps = cl->fps > 1.0f ? (double)cl->fps : 30.0;
+        double dur = cl->n_frames > 1 ? (double)(cl->n_frames - 1) / fps : 1.0;
+        if (motion_dt > 0.0) {
+            a->raw_clip_t += motion_dt;
+            if (a->raw_clip_t >= dur) {
+                if (a->raw_clip_loop) a->raw_clip_t = fmod(a->raw_clip_t, dur > 0.01 ? dur : 1.0);
+                else { a->raw_clip_idx = -1; }
+            }
+        }
+        if (a->raw_clip_idx >= 0) {
+            body_sample(a->pk, a->raw_clip_idx, a->raw_clip_t * fps, a->fr.chan);
+            body_pose(a->pk, &a->fr);
+            live_place(a, &a->fr, 1);
+            a->steps++; a->t += motion_dt;
+            apply_direct_overlays(a, clamped);
+            need_pose = 1;
+        }
+    } else if (motion_dt > 0.0) {
         live_pre(a, v.cam + 12);
         if (a->pu_all) { pupil_step(a->pu, a->m, motion_dt, NULL); live_out(a); }
         else pupil_step(a->pu, a->m, motion_dt, &a->fr);
         a->steps++; a->t += motion_dt;
         live_place(a, &a->fr, 1);
-    } else if (a->repose && a->steps > 0) {
+        apply_direct_overlays(a, clamped);
+    } else if ((a->repose || a->has_spring_imp) && a->steps > 0) {
         live_out(a); live_place(a, &a->fr, 1);
+        apply_direct_overlays(a, clamped);
     }
     a->repose = 0;
     if (need_pose) { frame_finish(a->pk, &a->fr); app_skirt(a, motion_dt); }
@@ -300,21 +417,27 @@ void live_app_orbit_delta(LiveApp *a, float dx_px, float dy_px) {
     if (!a) return;
     a->cam.easing = 0;
     a->cam.o.yaw = fmodf(a->cam.o.yaw - dx_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
-    a->cam.o.pitch = r_clampf(a->cam.o.pitch + dy_px * ORBIT_RAD_PER_PX, -85.0f*(float)M_PI/180.0f, 85.0f*(float)M_PI/180.0f);
+    a->cam.o.pitch = r_clampf(a->cam.o.pitch + dy_px * ORBIT_RAD_PER_PX, -1.56f, 1.56f);
     a->dirty = 1;
 }
 
 void live_app_pan_delta(LiveApp *a, float dx_px, float dy_px, int viewport_h) {
     if (!a) return;
     DrawOrbit *o = &a->cam.o; a->cam.easing = 0;
-    float dist = o->dist_full * powf(o->dist_face / o->dist_full, r_clampf(o->zoom, 0.0f, 1.0f));
+    float z = r_clampf(o->zoom, -0.8f, 2.4f);
+    float dist = o->dist_full * powf(o->dist_face / fmaxf(o->dist_full, 0.2f), z);
+    if (dist < 0.08f) dist = 0.08f;
     float mpp = 2.0f * dist * (a->th > 0.0f ? a->th : 0.2f) / (float)(viewport_h > 0 ? viewport_h : 1);
-    o->pan[0] -= dx_px * mpp; o->pan[1] += dy_px * mpp; a->dirty = 1;
+    o->pan[0] = r_clampf(o->pan[0] - dx_px * mpp, -2.5f, 2.5f);
+    o->pan[1] = r_clampf(o->pan[1] + dy_px * mpp, -2.5f, 2.5f);
+    a->dirty = 1;
 }
 
 void live_app_zoom_delta(LiveApp *a, float notches) {
     if (!a) return;
-    a->cam.easing = 0; a->cam.o.zoom = r_clampf(a->cam.o.zoom + notches * ZOOM_PER_NOTCH, 0.0f, 1.0f); a->dirty = 1;
+    a->cam.easing = 0;
+    a->cam.o.zoom = r_clampf(a->cam.o.zoom + notches * ZOOM_PER_NOTCH, -0.8f, 2.4f);
+    a->dirty = 1;
 }
 
 void live_app_preset(LiveApp *a, int p) {
@@ -324,12 +447,103 @@ void live_app_preset(LiveApp *a, int p) {
 
 void live_app_mood(LiveApp *a, int m) {
     if (!a || !a->m || m < 0 || m > 6) return;
+    a->raw_clip_idx = -1;
     motion_request_mood(a->m, MOOD_KEYS[m], 2.0); a->dirty = 1;
 }
 
 void live_app_gesture_play(LiveApp *a, int hold) {
     if (!a || !a->m || motion_set_count(a->m) <= 0) return;
+    a->raw_clip_idx = -1;
     motion_request(a->m, motion_set_name(a->m, a->sel), hold ? -1.0 : 2.0); a->dirty = 1;
+}
+
+void live_app_play_raw_clip(LiveApp *a, int clip_idx, int loop) {
+    if (!a || !a->pk) return;
+    if (clip_idx < 0 || (uint32_t)clip_idx >= a->pk->n_clips) {
+        a->raw_clip_idx = -1;
+        if (a->m) motion_idle(a->m);
+    } else {
+        a->raw_clip_idx = clip_idx;
+        a->raw_clip_t = 0.0;
+        a->raw_clip_loop = loop ? 1 : 0;
+    }
+    a->repose = 1; a->dirty = 1;
+}
+
+void live_app_add_bone_world_rot(LiveApp *a, int bone_idx, const float axis_world[3], float angle_rad) {
+    if (!a || !a->pk || !a->bone_q_ov || !a->bone_ov_used) return;
+    if (bone_idx < 0 || (uint32_t)bone_idx >= a->pk->n_bones) return;
+    if (fabsf(angle_rad) < 1e-5f) return;
+    float bw[16];
+    body_bone_world(a->pk, &a->fr, bone_idx, bw);
+    /* Project world rotation axis into bone's local orthonormal frame via R^T * axis_w */
+    float ax_loc[3] = {
+        bw[0]*axis_world[0] + bw[1]*axis_world[1] + bw[2]*axis_world[2],
+        bw[4]*axis_world[0] + bw[5]*axis_world[1] + bw[6]*axis_world[2],
+        bw[8]*axis_world[0] + bw[9]*axis_world[1] + bw[10]*axis_world[2]
+    };
+    float dq[4];
+    q_from_axis_ang(dq, ax_loc, angle_rad);
+    float *ov = a->bone_q_ov + 4 * bone_idx;
+    q_mul4(ov, ov, dq);
+    a->bone_ov_used[bone_idx] = 1;
+    a->has_bone_ov = 1;
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_world[3], float vel_rad_s, float disp_rad) {
+    if (!a || !a->pk || !a->spring_ang || !a->spring_vel) return;
+    if (bone_idx < 0 || (uint32_t)bone_idx >= a->pk->n_bones) return;
+    float bw[16];
+    body_bone_world(a->pk, &a->fr, bone_idx, bw);
+    float ax_loc[3] = {
+        bw[0]*axis_world[0] + bw[1]*axis_world[1] + bw[2]*axis_world[2],
+        bw[4]*axis_world[0] + bw[5]*axis_world[1] + bw[6]*axis_world[2],
+        bw[8]*axis_world[0] + bw[9]*axis_world[1] + bw[10]*axis_world[2]
+    };
+    float l = sqrtf(ax_loc[0]*ax_loc[0] + ax_loc[1]*ax_loc[1] + ax_loc[2]*ax_loc[2]);
+    if (l < 1e-5f) return;
+    float inv = 1.0f / l;
+    float *ang = a->spring_ang + 3 * bone_idx;
+    float *vel = a->spring_vel + 3 * bone_idx;
+    for (int k = 0; k < 3; k++) {
+        ang[k] = r_clampf(ang[k] + ax_loc[k] * inv * disp_rad, -0.95f, 0.95f);
+        vel[k] = r_clampf(vel[k] + ax_loc[k] * inv * vel_rad_s, -12.0f, 12.0f);
+    }
+    a->has_spring_imp = 1;
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_clear_bone_overrides(LiveApp *a) {
+    if (!a || !a->pk) return;
+    if (a->bone_q_ov) {
+        for (uint32_t b = 0; b < a->pk->n_bones; b++) {
+            a->bone_q_ov[4 * b + 0] = 1.0f;
+            a->bone_q_ov[4 * b + 1] = a->bone_q_ov[4 * b + 2] = a->bone_q_ov[4 * b + 3] = 0.0f;
+        }
+    }
+    if (a->bone_ov_used) memset(a->bone_ov_used, 0, a->pk->n_bones);
+    a->hips_pos_ov[0] = a->hips_pos_ov[1] = a->hips_pos_ov[2] = 0.0f;
+    a->has_bone_ov = 0;
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_repose_now(LiveApp *a) {
+    if (!a || !a->pk || !a->m) return;
+    if (a->raw_clip_idx >= 0 && (uint32_t)a->raw_clip_idx < a->pk->n_clips) {
+        const BodyClip *cl = &a->pk->clips[a->raw_clip_idx];
+        double fps = cl->fps > 1.0f ? (double)cl->fps : 30.0;
+        body_sample(a->pk, a->raw_clip_idx, a->raw_clip_t * fps, a->fr.chan);
+        body_pose(a->pk, &a->fr);
+        live_place(a, &a->fr, 0);
+    } else {
+        live_out(a);
+        live_place(a, &a->fr, 0);
+    }
+    apply_direct_overlays(a, 0.0);
 }
 
 void live_app_key(LiveApp *a, int key, int shift_down) {

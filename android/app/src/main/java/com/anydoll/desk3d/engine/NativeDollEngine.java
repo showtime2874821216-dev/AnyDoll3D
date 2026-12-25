@@ -205,6 +205,46 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeSetOptions(handle, bgTheme, floor, outline, physics, blink, look);
     }
 
+    public synchronized float[] getPoseHandles() {
+        return handle != 0L ? nativeGetPoseHandles(handle) : null;
+    }
+
+    public synchronized void dragHandle(int handleId, float nx, float ny, float dx, float dy) {
+        if (handle != 0L) nativeDragHandle(handle, handleId, nx, ny, dx, dy);
+    }
+
+    public synchronized void twistHandle(int handleId, float rollRad) {
+        if (handle != 0L) nativeTwistHandle(handle, handleId, rollRad);
+    }
+
+    public synchronized void clearDirectPose() {
+        if (handle != 0L) nativeClearDirectPose(handle);
+    }
+
+    public synchronized int grabDrag(float nx, float ny, float dx, float dy) {
+        return handle != 0L ? nativeGrabDrag(handle, nx, ny, dx, dy) : 0;
+    }
+
+    public synchronized int getPartCount() {
+        return handle != 0L ? nativePartCount(handle) : 0;
+    }
+
+    public synchronized String getPartName(int idx) {
+        return handle != 0L ? nativePartName(handle, idx) : "";
+    }
+
+    public synchronized boolean isPartVisible(int idx) {
+        return handle == 0L || nativePartVisible(handle, idx);
+    }
+
+    public synchronized void setPartVisible(int idx, boolean visible) {
+        if (handle != 0L) nativeSetPartVisible(handle, idx, visible);
+    }
+
+    public synchronized void resetParts() {
+        if (handle != 0L) nativeResetParts(handle);
+    }
+
     public synchronized int getMode() {
         return handle != 0L ? nativeMode(handle) : MODE_NONE;
     }
@@ -484,6 +524,16 @@ public final class NativeDollEngine {
     private static native void nativeSetLook(long h, float yaw, float pitch);
     private static native void nativeSetOptions(long h, int bg, boolean floor, boolean outline,
                                                 boolean physics, boolean blink, boolean look);
+    private static native float[] nativeGetPoseHandles(long h);
+    private static native void nativeDragHandle(long h, int hid, float nx, float ny, float dx, float dy);
+    private static native void nativeTwistHandle(long h, int hid, float roll);
+    private static native void nativeClearDirectPose(long h);
+    private static native int nativeGrabDrag(long h, float nx, float ny, float dx, float dy);
+    private static native int nativePartCount(long h);
+    private static native String nativePartName(long h, int idx);
+    private static native boolean nativePartVisible(long h, int idx);
+    private static native void nativeSetPartVisible(long h, int idx, boolean vis);
+    private static native void nativeResetParts(long h);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }
