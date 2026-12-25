@@ -430,6 +430,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             loopChip.setOnClickListener(v -> {
                 options.actionLoop = !options.actionLoop;
                 ModelLibraryManager.saveOptions(this, options);
+                if (options.actionPreset >= 0) {
+                    renderer.setActionPreset(options.actionPreset, options.actionLoop);
+                }
                 refreshSheetContent();
             });
             addRightMargin(ctrl, loopChip, dp(6));
@@ -555,6 +558,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             TextView rstAll = makeActionRowBtn("↺ 恢复全部图层显示", 0xFF1F6FEB);
             rstAll.setOnClickListener(v -> {
                 renderer.resetParts();
+                options.hideShoes = false;
+                ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
             });
@@ -578,7 +583,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
                 TextView sw = makeChip(vis ? "显示中" : "已隐藏", vis ? 0xFF0FA968 : 0xFF6B213A, 0xFFFFFFFF);
                 sw.setOnClickListener(v -> {
-                    renderer.setPartVisible(pi, !vis);
+                    boolean nextVis = !vis;
+                    renderer.setPartVisible(pi, nextVis);
+                    if (pname != null && (pname.contains("鞋") || pname.toLowerCase().contains("shoe"))) {
+                        options.hideShoes = !nextVis;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
                     refreshSheetContent();
                 });
                 row.addView(sw);
@@ -852,7 +862,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void launchLiveWallpaperPicker() {
         syncCurrentCameraToPrefs();
-        showFeedback("✓ 已同步当前视角与2K画质，正在打开壁纸设置...");
+        ioExec.execute(() -> {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 24) {
+                    WallpaperManager.getInstance(getApplicationContext()).clear(WallpaperManager.FLAG_LOCK);
+                }
+            } catch (Throwable ignored) {}
+        });
+        showFeedback("✓ 已清除旧锁屏静态壁纸并同步循环动作，请在系统页面选「同时设为锁屏和桌面」");
         try {
             Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
             intent.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -1114,9 +1131,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         }
         if ("full".equals(preset)) {
-            showFeedback("已全脱 " + hidden + " 层服装（露出下层身体网格）");
+            options.hideShoes = true;
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("已隐藏 " + hidden + " 层服装");
         } else if ("shoes".equals(preset)) {
-            showFeedback("已脱鞋露足 " + hidden + " 层");
+            options.hideShoes = true;
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
         } else {
             showFeedback("已隐藏 " + hidden + " 层相关服装");
         }
@@ -1125,7 +1146,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void restoreAllClothes() {
         renderer.resetParts();
-        showFeedback("已还原全部服装图层");
+        options.hideShoes = false;
+        ModelLibraryManager.saveOptions(this, options);
+        showFeedback("已还原全部服装与鞋子");
         if (activeSheet == SHEET_PARTS) refreshSheetContent();
     }
 

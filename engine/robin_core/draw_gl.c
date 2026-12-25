@@ -127,16 +127,20 @@
   #define CLEAR_DEPTH_1() glClearDepth(1.0)
 #endif
 
-enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_COUNT };
+#include "robin_bare_feet.h"
+
+enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_COUNT };
 
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid;
     float bg_rgba[4], render_scale, sharpen;
-    int show_floor, want_alpha_rt;
+    int show_floor, want_alpha_rt, shoes_hidden;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
-    GLuint vao[3], vb_static, vb_dyn, ib, ib_shell, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
+    GLuint vao[3], vao_bare[2], vb_static, vb_dyn, ib, ib_shell, ib_bare, ib_shell_bare, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
+    BareFeetMesh feet;
+    GLuint vao_feet, vb_feet, ib_feet;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
@@ -229,7 +233,51 @@ static int create_programs(DrawGL *d, char *err, size_t el)
 #else
     const char *h = ROBIN_GL_HDR_GL33;
 #endif
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[12] = {
+    static const char *const VS_FEET =
+        "layout(location=0) in vec3 a_pos;\n"
+        "layout(location=1) in vec3 a_nrm;\n"
+        "layout(location=2) in float a_blush;\n"
+        "out vec3 v_wpos, v_wn; out float v_blush;\n"
+        "void main() {\n"
+        "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
+        "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm; v_blush = a_blush;\n"
+        "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
+        "}\n";
+    static const char *const FS_FEET =
+        "in vec3 v_wpos, v_wn; in float v_blush;\n"
+        "layout(location=0) out vec4 frag_color;\n"
+        "const vec3 MENU_LIGHT        = vec3(1.12, 1.21, 1.30);\n"
+        "const vec3 LIGHT_NORM        = vec3(1.12, 1.21, 1.30) * (1.0 / 1.30);\n"
+        "const vec3 SKIN_FRONT_TINT   = vec3(0.91, 0.74, 0.86);\n"
+        "const vec3 SKIN_SSS_TINT     = vec3(0.87, 0.71, 0.77);\n"
+        "const vec3 SKIN_SHALLOW_TINT = vec3(1.24, 1.01, 1.12);\n"
+        "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
+        "void band_terms(float x, float s, out vec4 w03, out vec3 w46) {\n"
+        "    float d = 2.0 - 3.0 * s, x3 = 3.0 * x;\n"
+        "    float A = (x3 + 3.0) / d, B = (x3 - 1.5 * s + 1.0) / d, C = (x3 - 4.5 * s - 1.0) / d;\n"
+        "    float P = (x + 0.3333) / s + 0.5, Q = (x - 0.3333) / s + 0.5, R = (x - 0.3333) / s - 0.5;\n"
+        "    w03 = vec4(sat(1.0 - A), sat(min(A, 1.0 - P)), sat(min(1.0 - B, P)), sat(min(B, 1.0 - Q)));\n"
+        "    w46 = vec3(sat(min(Q, 1.0 - R)), sat(min(1.0 - C, R)), sat(C));\n"
+        "}\n"
+        "void main() {\n"
+        "    vec3 N = normalize(v_wn) * (gl_FrontFacing ? 1.0 : -1.0);\n"
+        "    vec3 L = normalize(g_light.xyz);\n"
+        "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
+        "    /* Match Robin's warm porcelain leg skin + soft rosy toe/heel blush (linear space) */\n"
+        "    vec3 base_skin = mix(vec3(0.885, 0.695, 0.640), vec3(0.905, 0.625, 0.575), clamp(v_blush * 0.55, 0.0, 0.65));\n"
+        "    float NdL = dot(N, L);\n"
+        "    vec4 w03; vec3 w46; band_terms(NdL + 0.14, 0.14, w03, w46);\n"
+        "    float Wsd = w03.x + w03.y, Wsh = w03.z + w03.w, Wsss = w46.x, Wfr = w46.y, Wpure = w46.z;\n"
+        "    vec3 Dl = vec3(0.84, 0.76, 0.74) * SKIN_SHALLOW_TINT * LIGHT_NORM * Wsh\n"
+        "            + vec3(0.86, 0.68, 0.69) * LIGHT_NORM * Wsd\n"
+        "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
+        "    vec3 col = base_skin * Dl * 0.80 + base_skin * 0.04;\n"
+        "    /* Delicate warm skin edge contour matching Robin's outline style */\n"
+        "    float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);\n"
+        "    col = mix(col, base_skin * vec3(0.55, 0.34, 0.32), smoothstep(0.58, 0.88, rim) * 0.52);\n"
+        "    frag_color = vec4(col, 1.0);\n"
+        "}\n";
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[14] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -241,13 +289,15 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_FRAGMENT_SHADER, 5, "fs_out",   {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_OUTLINE}},
         {GL_FRAGMENT_SHADER, 2, "fs_shad",  {h, ROBIN_GL_FS_SHADOW, NULL, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 3, "fs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_FLOOR, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL}}
+        {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL}},
+        {GL_VERTEX_SHADER,   3, "vs_feet",  {h, ROBIN_GL_UBO_FRAME, VS_FEET, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 3, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, FS_FEET, NULL, NULL}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
-        {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"}
+        {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"}, {12,13,"feet"}
     };
-    GLuint sh[12] = {0}; int rc = -1;
-    for (int i = 0; i < 12; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[14] = {0}; int rc = -1;
+    for (int i = 0; i < 14; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body       = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
     d->loc_taps_outline    = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
@@ -255,7 +305,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_resolve         = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
     rc = 0;
 end:
-    for (int i = 0; i < 12; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 14; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -303,10 +353,64 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     d->vb_dyn    = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 13 * sizeof(float)), d->dyn_cpu, GL_STREAM_DRAW);
     d->ib        = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell  = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
+
+    /* Build shoe-masked index buffers for instant barefoot toggle on Robin_Body_1 */
+    uint8_t *is_shoe = (uint8_t *)calloc(nv, 1);
+    if (is_shoe && pk->n_meshes > 0) {
+        int b_lf = body_find_bone(pk, "Bip001 L Foot"), b_lt = body_find_bone(pk, "Bip001 L Toe0"), b_lff = body_find_bone(pk, "Skn_L_Foot_Fix");
+        int b_rf = body_find_bone(pk, "Bip001 R Foot"), b_rt = body_find_bone(pk, "Bip001 R Toe0"), b_rff = body_find_bone(pk, "Skn_R_Foot_Fix");
+        const BodyMesh *m0 = &pk->meshes[0];
+        for (uint32_t v = 0; v < m0->n_verts; v++) {
+            uint32_t gv = m0->vert0 + v;
+            uint32_t pt = pk->vt_point[gv] + m0->point0;
+            if (pt >= pk->n_points) continue;
+            float fw = 0.0f;
+            for (uint32_t k = 0; k < pk->max_infl; k++) {
+                int bi = (int)pk->pt_bone[pt * pk->max_infl + k];
+                if (bi == b_lf || bi == b_lt || bi == b_lff || bi == b_rf || bi == b_rt || bi == b_rff)
+                    fw += pk->pt_wgt[pt * pk->max_infl + k];
+            }
+            if (fw > 0.22f || pk->pt_pos[3 * pt + 1] < 0.140f) is_shoe[gv] = 1;
+        }
+        for (uint32_t t = 0; t < pk->n_tris; t++) {
+            uint32_t i0 = ib_cpu[3*t], i1 = ib_cpu[3*t+1], i2 = ib_cpu[3*t+2];
+            if ((i0 < nv && is_shoe[i0]) || (i1 < nv && is_shoe[i1]) || (i2 < nv && is_shoe[i2])) {
+                ib_cpu[3*t+1] = i0; ib_cpu[3*t+2] = i0;
+            }
+        }
+        for (uint32_t t = 0; t + 2 < d->n_shell_idx; t += 3) {
+            uint32_t i0 = sh_cpu[t], i1 = sh_cpu[t+1], i2 = sh_cpu[t+2];
+            if ((i0 < nv && is_shoe[i0]) || (i1 < nv && is_shoe[i1]) || (i2 < nv && is_shoe[i2])) {
+                sh_cpu[t+1] = i0; sh_cpu[t+2] = i0;
+            }
+        }
+        free(is_shoe);
+    }
+    d->ib_bare       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
+    d->ib_shell_bare = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
+
     free(sv); free(ib_cpu); free(sh_cpu);
     glGenVertexArrays(3, d->vao);
     setup_mesh_vao(d->vao[0], d->vb_static, d->vb_dyn, d->ib);
     setup_mesh_vao(d->vao[1], d->vb_static, d->vb_dyn, d->ib_shell);
+    glGenVertexArrays(2, d->vao_bare);
+    setup_mesh_vao(d->vao_bare[0], d->vb_static, d->vb_dyn, d->ib_bare);
+    setup_mesh_vao(d->vao_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_bare);
+
+    /* Procedural sculpted anime bare feet (skinned to Robin's L/R Calf, Foot, Toe0) */
+    if (bare_feet_init(&d->feet, pk) == 0 && d->feet.n_verts > 0 && d->feet.n_indices > 0) {
+        d->vb_feet = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * 7 * sizeof(float)), d->feet.dyn_cpu, GL_STREAM_DRAW);
+        d->ib_feet = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_indices * sizeof(uint32_t)), d->feet.indices, GL_STATIC_DRAW);
+        glGenVertexArrays(1, &d->vao_feet);
+        glBindVertexArray(d->vao_feet);
+        glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, (const void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 28, (const void *)12);
+        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 28, (const void *)24);
+        glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
     d->ubo_frame = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(FrameCB), NULL, GL_DYNAMIC_DRAW);
     for (int m = 0; m < d->sc.n_mats; m++)
         d->ubo_mats[m] = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(MatCB), &d->sc.mats[m], GL_STATIC_DRAW);
@@ -501,8 +605,12 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < P_COUNT; i++) if (d->prog[i]) glDeleteProgram(d->prog[i]);
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
-    GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve}, bufs[5] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell};
-    glDeleteSamplers(5, samps); glDeleteBuffers(5, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats); glDeleteVertexArrays(3, d->vao);
+    GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve};
+    GLuint bufs[9] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare, d->vb_feet, d->ib_feet};
+    glDeleteSamplers(5, samps); glDeleteBuffers(9, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
+    glDeleteVertexArrays(3, d->vao); glDeleteVertexArrays(2, d->vao_bare);
+    if (d->vao_feet) glDeleteVertexArrays(1, &d->vao_feet);
+    bare_feet_free(&d->feet);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -615,6 +723,16 @@ int draw_gl_mat_visible(const DrawGL *d, int mat_idx)
     if (!d || mat_idx < 0 || mat_idx >= ROBIN_MAX_MAT) return 1;
     return d->mat_hidden[mat_idx] ? 0 : 1;
 }
+void draw_gl_set_shoes_visible(DrawGL *d, int visible)
+{
+    if (!d) return;
+    d->shoes_hidden = visible ? 0 : 1;
+    d->shadow_valid = 0;
+}
+int draw_gl_shoes_visible(const DrawGL *d)
+{
+    return (!d || !d->shoes_hidden) ? 1 : 0;
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -659,6 +777,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glBindBuffer(GL_UNIFORM_BUFFER, d->ubo_frame); glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)sizeof(FrameCB), &fcb);
     glBindBuffer(GL_UNIFORM_BUFFER, 0); glBindBufferBase(GL_UNIFORM_BUFFER, 0, d->ubo_frame);
 
+    GLuint main_vao  = (d->shoes_hidden && d->vao_bare[0]) ? d->vao_bare[0] : d->vao[0];
+    GLuint shell_vao = (d->shoes_hidden && d->vao_bare[1]) ? d->vao_bare[1] : d->vao[1];
+
     /* Pass 1: Shadow map (skipped when pose and light are unchanged) */
     int light_dirty = fabsf(fcb.light[0] - d->last_light[0]) > 1e-6f || fabsf(fcb.light[1] - d->last_light[1]) > 1e-6f ||
                       fabsf(fcb.light[2] - d->last_light[2]) > 1e-6f;
@@ -666,7 +787,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindFramebuffer(GL_FRAMEBUFFER, d->shadow_fbo); glViewport(0, 0, d->profile.shadow_size, d->profile.shadow_size);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE); glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
         glDisable(GL_CULL_FACE); glDisable(GL_BLEND); CLEAR_DEPTH_1(); glClear(GL_DEPTH_BUFFER_BIT);
-        glUseProgram(d->prog[P_SHADOW]); glBindVertexArray(d->vao[0]);
+        glUseProgram(d->prog[P_SHADOW]); glBindVertexArray(main_vao);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
             if (sd->pass == 0 && !sd->eye && sd->index_count && !d->mat_hidden[sd->material]) draw_slot(sd);
@@ -683,7 +804,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS); glFrontFace(GL_CCW); glDisable(GL_BLEND);
     glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, d->shadow_tex); glBindSampler(9, d->samp_shadow);
 
-    glBindVertexArray(d->vao[0]);
+    glBindVertexArray(main_vao);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
         if (sd->pass != 0 || sd->eye || !sd->index_count || d->mat_hidden[sd->material]) continue;
@@ -693,8 +814,21 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         draw_slot(sd);
     }
 
+    if (d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]) {
+        bare_feet_skin(&d->feet, pk, fr);
+        GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * 7 * sizeof(float));
+        glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
+        glBufferData(GL_ARRAY_BUFFER, fsz, NULL, GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, fsz, d->feet.dyn_cpu);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisable(GL_CULL_FACE);
+        glUseProgram(d->prog[P_FEET]);
+        glBindVertexArray(d->vao_feet);
+        glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
+    }
+
     if (d->n_shell_idx > 0) {
-        glBindVertexArray(d->vao[1]); apply_cull(CULL_FRONT); glUseProgram(d->prog[P_OUTLINE]);
+        glBindVertexArray(shell_vao); apply_cull(CULL_FRONT); glUseProgram(d->prog[P_OUTLINE]);
         if (d->loc_taps_outline >= 0) glUniform1i(d->loc_taps_outline, d->profile.shadow_taps);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];

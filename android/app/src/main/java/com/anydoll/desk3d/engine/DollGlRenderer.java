@@ -270,7 +270,14 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                 if (activeOptions.activeVmdPath != null && !activeOptions.activeVmdPath.isEmpty()
                         && new File(activeOptions.activeVmdPath).isFile()) {
                     engine.loadVmd(activeOptions.activeVmdPath);
-                } else if (activeOptions.actionPreset > 0) {
+                } else if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
+                    engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
+                }
+            } else {
+                if (activeOptions.hideShoes && engine.getPartCount() > 0) {
+                    engine.setPartVisible(engine.getPartCount() - 1, false);
+                }
+                if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             }

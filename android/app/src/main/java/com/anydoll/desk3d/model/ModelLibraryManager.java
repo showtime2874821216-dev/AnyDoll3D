@@ -147,6 +147,7 @@ public final class ModelLibraryManager {
         public String activeVmdPath = "";
         public String manualPoseJson = "";
         public int wpDoubleTapAction = 0; /* 0=切换下一动作, 1=切换镜头预设, 2=触发开心互动 */
+        public boolean hideShoes = false;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -178,6 +179,7 @@ public final class ModelLibraryManager {
         o.activeVmdPath = p.getString(KEY_ACTIVE_VMD_PATH, "");
         o.manualPoseJson = p.getString(KEY_MANUAL_POSE_JSON, "");
         o.wpDoubleTapAction = p.getInt(KEY_WP_DOUBLE_TAP, 0);
+        o.hideShoes = p.getBoolean("hide_shoes", false);
         return o;
     }
 
@@ -206,32 +208,9 @@ public final class ModelLibraryManager {
                 .putString(KEY_ACTIVE_VMD_PATH, o.activeVmdPath != null ? o.activeVmdPath : "")
                 .putString(KEY_MANUAL_POSE_JSON, o.manualPoseJson != null ? o.manualPoseJson : "")
                 .putInt(KEY_WP_DOUBLE_TAP, o.wpDoubleTapAction)
+                .putBoolean("hide_shoes", o.hideShoes)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
-    }
-
-    private static final String[][] BUNDLED_HSR_PACKS = new String[][]{
-        {"hsr_ellen",      "星穹铁道 · 艾莲 (内置PMX)"},
-        {"hsr_firefly",    "星穹铁道 · 流萤·春日手信 (内置PMX)"},
-        {"hsr_feiying",    "星穹铁道 · 绯英·月待花时 (内置PMX)"},
-        {"hsr_castorice",  "星穹铁道 · 遐蝶·幽梦翩跹 (内置PMX)"},
-        {"hsr_silverwolf", "星穹铁道 · 银狼 LV.999 (内置PMX)"},
-        {"hsr_evernight",  "星穹铁道 · 长夜月 (内置PMX)"},
-    };
-    private static volatile java.util.Set<String> cachedBundledAssets = null;
-
-    private static java.util.Set<String> getBundledAssetNames(Context ctx) {
-        java.util.Set<String> s = cachedBundledAssets;
-        if (s != null) return s;
-        s = new java.util.HashSet<>();
-        try {
-            String[] names = ctx.getAssets().list("bundled_models");
-            if (names != null) {
-                for (String n : names) s.add(n);
-            }
-        } catch (Throwable ignored) {}
-        cachedBundledAssets = s;
-        return s;
     }
 
     public static String ensureRobinMotionLib(Context ctx) {
@@ -250,66 +229,7 @@ public final class ModelLibraryManager {
     }
 
     public static ModelEntry ensureMaterialized(Context ctx, ModelEntry e) {
-        if (e == null || e.mainPath == null || !e.mainPath.startsWith("asset://bundled_models/")) {
-            return e;
-        }
-        String assetRel = e.mainPath.substring("asset://".length());
-        File dir = new File(new File(ctx.getFilesDir(), "models"), e.id);
-        File ready = new File(dir, ".ready_v32");
-        if (!ready.isFile()) {
-            try {
-                if (!dir.exists()) dir.mkdirs();
-                try (InputStream is = ctx.getAssets().open(assetRel);
-                     ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is), Charset.forName("UTF-8"))) {
-                    ZipEntry ze;
-                    byte[] buf = new byte[16384];
-                    String rootCanon = dir.getCanonicalPath() + File.separator;
-                    while ((ze = zis.getNextEntry()) != null) {
-                        String zname = ze.getName().replace('\\', '/');
-                        while (zname.startsWith("/")) zname = zname.substring(1);
-                        if (zname.isEmpty() || zname.contains("..")) continue;
-                        File out = new File(dir, zname);
-                        if (!out.getCanonicalPath().startsWith(rootCanon)) continue;
-                        if (ze.isDirectory()) {
-                            out.mkdirs();
-                        } else {
-                            File p = out.getParentFile();
-                            if (p != null && !p.exists()) p.mkdirs();
-                            try (FileOutputStream fos = new FileOutputStream(out)) {
-                                int n;
-                                while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
-                            }
-                        }
-                        zis.closeEntry();
-                    }
-                }
-                try (FileOutputStream fos = new FileOutputStream(ready)) { fos.write('1'); }
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed extracting bundled model " + e.id, t);
-            }
-        }
-        File bestPmx = findLargestFileWithExt(dir, ".pmx");
-        if (bestPmx != null && bestPmx.isFile()) {
-            File pmxParent = bestPmx.getParentFile();
-            return new ModelEntry(e.id, e.name, ModelEntry.TYPE_PMX,
-                    bestPmx.getAbsolutePath(), "", pmxParent != null ? pmxParent.getAbsolutePath() : dir.getAbsolutePath());
-        }
         return e;
-    }
-
-    private static File findLargestFileWithExt(File dir, String extLower) {
-        File[] list = dir != null ? dir.listFiles() : null;
-        if (list == null) return null;
-        File best = null;
-        for (File f : list) {
-            if (f.isDirectory()) {
-                File sub = findLargestFileWithExt(f, extLower);
-                if (sub != null && (best == null || sub.length() > best.length())) best = sub;
-            } else if (f.getName().toLowerCase(Locale.ROOT).endsWith(extLower)) {
-                if (best == null || f.length() > best.length()) best = f;
-            }
-        }
-        return best;
     }
 
     public static ModelEntry builtinDemo() {
@@ -318,25 +238,22 @@ public final class ModelLibraryManager {
 
     public static List<ModelEntry> listModels(Context ctx) {
         List<ModelEntry> list = new ArrayList<>();
-        list.add(builtinDemo());
-        java.util.Set<String> bundled = getBundledAssetNames(ctx);
-        for (String[] b : BUNDLED_HSR_PACKS) {
-            if (bundled.contains(b[0] + ".zip")) {
-                list.add(new ModelEntry(b[0], b[1], ModelEntry.TYPE_PMX,
-                        "asset://bundled_models/" + b[0] + ".zip", "", ""));
-            }
-        }
+        boolean hasRobin = false;
         String raw = prefs(ctx).getString(KEY_MODELS_JSON, "[]");
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
                 ModelEntry e = ModelEntry.fromJson(arr.getJSONObject(i));
                 if (!e.mainPath.isEmpty() && new File(e.mainPath).isFile()) {
+                    if (ModelEntry.TYPE_ROBIN.equals(e.type)) hasRobin = true;
                     list.add(e);
                 }
             }
         } catch (Throwable t) {
             Log.e(TAG, "Failed parsing models JSON", t);
+        }
+        if (!hasRobin) {
+            list.add(builtinDemo());
         }
         return list;
     }
@@ -407,10 +324,13 @@ public final class ModelLibraryManager {
 
     public static ModelEntry getActiveModel(Context ctx) {
         String id = prefs(ctx).getString(KEY_ACTIVE_ID, BUILTIN_DEMO_ID);
-        for (ModelEntry e : listModels(ctx)) {
+        List<ModelEntry> models = listModels(ctx);
+        ModelEntry robin = null;
+        for (ModelEntry e : models) {
             if (e.id.equals(id)) return e;
+            if (ModelEntry.TYPE_ROBIN.equals(e.type) && robin == null) robin = e;
         }
-        return builtinDemo();
+        return robin != null ? robin : builtinDemo();
     }
 
     public static void setActiveModel(Context ctx, String id) {

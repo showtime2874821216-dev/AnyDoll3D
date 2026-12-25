@@ -1237,15 +1237,19 @@ void anydoll_set_paused(AnyDollEngine *e, int paused) {
 
 int anydoll_part_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 1;
     if (e->mode == ANYDOLL_MODE_UNIVERSAL)  return (int)e->uni_model.n_materials;
     return 0;
 }
 
 const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return "";
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && (uint32_t)idx < e->robin_pk.n_materials)
-        return body_str(&e->robin_pk, e->robin_pk.materials[idx].name);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
+        if ((uint32_t)idx < e->robin_pk.n_materials)
+            return body_str(&e->robin_pk, e->robin_pk.materials[idx].name);
+        if ((uint32_t)idx == e->robin_pk.n_materials)
+            return "鞋子 (关闭可脱鞋露双足)";
+    }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
         return e->uni_model.materials[idx].name;
     return "";
@@ -1253,15 +1257,26 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
 
 int anydoll_part_visible(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return 1;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) return draw_gl_mat_visible(e->robin_gl, idx);
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl)    return uni_gl_mat_visible(e->uni_gl, idx);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
+        if ((uint32_t)idx == e->robin_pk.n_materials) return draw_gl_shoes_visible(e->robin_gl);
+        return draw_gl_mat_visible(e->robin_gl, idx);
+    }
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) return uni_gl_mat_visible(e->uni_gl, idx);
     return 1;
 }
 
 void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
     if (!e || idx < 0) return;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) draw_gl_set_mat_visible(e->robin_gl, idx, visible);
-    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl)    uni_gl_set_mat_visible(e->uni_gl, idx, visible);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
+        if ((uint32_t)idx == e->robin_pk.n_materials) {
+            draw_gl_set_shoes_visible(e->robin_gl, visible);
+            e->robin_app.dirty = 1;
+            return;
+        }
+        draw_gl_set_mat_visible(e->robin_gl, idx, visible);
+        e->robin_app.dirty = 1;
+    }
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) uni_gl_set_mat_visible(e->uni_gl, idx, visible);
 }
 
 void anydoll_reset_parts(AnyDollEngine *e) {

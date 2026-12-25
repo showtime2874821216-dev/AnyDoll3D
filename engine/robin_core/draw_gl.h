@@ -32,6 +32,8 @@ void draw_gl_set_background(DrawGL *d, float r, float g, float b, float a, int s
 void draw_gl_set_crispness(DrawGL *d, float render_scale, float sharpen);
 void draw_gl_set_mat_visible(DrawGL *d, int mat_idx, int visible);
 int  draw_gl_mat_visible(const DrawGL *d, int mat_idx);
+void draw_gl_set_shoes_visible(DrawGL *d, int visible);
+int  draw_gl_shoes_visible(const DrawGL *d);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

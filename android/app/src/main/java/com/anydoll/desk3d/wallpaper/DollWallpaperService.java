@@ -93,8 +93,17 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         @Override
+        public void onSurfaceRedrawNeeded(SurfaceHolder holder) {
+            super.onSurfaceRedrawNeeded(holder);
+            if (thread != null) thread.setVisible(true);
+        }
+
+        @Override
         public void onVisibilityChanged(boolean visible) {
-            if (thread != null) thread.setVisible(visible);
+            if (thread != null) {
+                if (visible) thread.requestReloadConfig();
+                thread.setVisible(visible);
+            }
             if (visible) startSensorsIfEnabled();
             else stopSensors();
         }
@@ -212,6 +221,8 @@ public final class DollWallpaperService extends WallpaperService {
         private NativeDollEngine engine;
         private String loadedModelId = "";
         private String loadedVmdPath = "";
+        private int appliedActionPreset = -999;
+        private boolean appliedActionLoop = false;
         private int fpsCap = 60;
         private int wpDoubleTapAction = 0;
         private int cycleActionIdx = 0;
@@ -346,6 +357,7 @@ public final class DollWallpaperService extends WallpaperService {
             fpsCap = opts.fpsCap;
             wpDoubleTapAction = opts.wpDoubleTapAction;
 
+            boolean modelJustLoaded = false;
             boolean isRobin = ModelEntry.TYPE_ROBIN.equals(entry.type);
             if (!entry.id.equals(loadedModelId)) {
                 String err;
@@ -368,6 +380,8 @@ public final class DollWallpaperService extends WallpaperService {
                 engine.uploadAllTextures(dir, isRobin);
                 loadedModelId = entry.id;
                 loadedVmdPath = "";
+                appliedActionPreset = -999;
+                modelJustLoaded = true;
             }
 
             engine.setOptions(opts.bgTheme, opts.showFloor, opts.showOutline, opts.physicsOn, opts.autoBlink, opts.lookAt);
@@ -379,6 +393,7 @@ public final class DollWallpaperService extends WallpaperService {
                 engine.preset(opts.camPreset);
             }
 
+            boolean actionChanged = modelJustLoaded || (opts.actionPreset != appliedActionPreset) || (opts.actionLoop != appliedActionLoop);
             if (!isRobin) {
                 DollGlRenderer.applyPoseJson(engine, opts.manualPoseJson);
                 String targetVmd = opts.activeVmdPath != null ? opts.activeVmdPath : "";
@@ -390,11 +405,20 @@ public final class DollWallpaperService extends WallpaperService {
                     }
                     loadedVmdPath = targetVmd;
                 }
-                if (targetVmd.isEmpty() && opts.actionPreset > 0) {
+                if (targetVmd.isEmpty() && actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);
+                    appliedActionPreset = opts.actionPreset;
+                    appliedActionLoop = opts.actionLoop;
                 }
-            } else if (opts.actionPreset > 0) {
-                engine.setActionPreset(opts.actionPreset, opts.actionLoop);
+            } else {
+                if (engine.getPartCount() > 0) {
+                    engine.setPartVisible(engine.getPartCount() - 1, !opts.hideShoes);
+                }
+                if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
+                    engine.setActionPreset(opts.actionPreset, opts.actionLoop);
+                    appliedActionPreset = opts.actionPreset;
+                    appliedActionLoop = opts.actionLoop;
+                }
             }
         }
 
