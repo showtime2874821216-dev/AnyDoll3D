@@ -513,6 +513,77 @@ public final class ModelLibraryManager {
     }
 
     /**
+     * Imports an entire model folder (via ACTION_OPEN_DOCUMENT_TREE), recursively copying
+     * .pmx/.vrm/.glb/.pack AND all texture/sphere/toon subdirectories (tex/, sph/, toon/, etc.).
+     */
+    public static ImportResult importFromFolderUri(Context ctx, Uri treeUri) {
+        if (treeUri == null) return new ImportResult(null, "未选择文件夹");
+        String id = "dir_" + System.currentTimeMillis();
+        File modelDir = new File(new File(ctx.getFilesDir(), "models"), id);
+        if (!modelDir.exists() && !modelDir.mkdirs()) {
+            return new ImportResult(null, "无法创建模型目录");
+        }
+        try {
+            String rootDocId = android.provider.DocumentsContract.getTreeDocumentId(treeUri);
+            String folderName = rootDocId;
+            int slash = Math.max(folderName.lastIndexOf('/'), folderName.lastIndexOf(':'));
+            if (slash >= 0 && slash + 1 < folderName.length()) folderName = folderName.substring(slash + 1);
+            if (folderName.isEmpty()) folderName = "PMX_Folder";
+
+            int copied = copyDocumentTreeRecursive(ctx, treeUri, rootDocId, modelDir, 0);
+            if (copied <= 0) {
+                deleteRecursive(modelDir);
+                return new ImportResult(null, "所选文件夹为空或无法读取文件");
+            }
+            return finalizeExtractedDir(ctx, id, folderName, modelDir);
+        } catch (Throwable t) {
+            Log.e(TAG, "Folder import failed", t);
+            deleteRecursive(modelDir);
+            return new ImportResult(null, "文件夹导入失败: " + t.getMessage());
+        }
+    }
+
+    private static int copyDocumentTreeRecursive(Context ctx, Uri treeUri, String parentDocId, File dstDir, int depth) {
+        if (depth > 8) return 0;
+        Uri childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        int count = 0;
+        try (Cursor c = ctx.getContentResolver().query(childrenUri, proj, null, null, null)) {
+            if (c == null) return 0;
+            byte[] buf = new byte[16384];
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (docId == null || name == null || name.isEmpty() || name.startsWith(".") || name.contains("..")) continue;
+                if (android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    File sub = new File(dstDir, name);
+                    if (!sub.exists()) sub.mkdirs();
+                    count += copyDocumentTreeRecursive(ctx, treeUri, docId, sub, depth + 1);
+                } else {
+                    Uri docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    File out = new File(dstDir, name);
+                    try (InputStream in = ctx.getContentResolver().openInputStream(docUri);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        if (in != null) {
+                            int n;
+                            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                            count++;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Tree query error at depth " + depth + ": " + t.getMessage());
+        }
+        return count;
+    }
+
+    /**
      * Downloads ANY direct file (.vrm, .glb, .pmx, .vmd, .pack, .zip) with optional cookies/User-Agent
      * (used by both Direct API Search and WebView Model Sniffer across BOOTH/模之屋/VRoid/BowlRoll/GitHub).
      */

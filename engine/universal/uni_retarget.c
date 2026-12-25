@@ -1092,6 +1092,40 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         if (st->manual_expr[e] > 0.001f) set_expr(m, st, (UniExprSlot)e, st->manual_expr[e]);
     }
 
+    /* 4.5. Apply PMX Grant/Append bone inheritance (twist bones, skirt followers, eye-aim) */
+    for (uint32_t b = 0; b < m->n_bones; b++) {
+        const UniBone *bn = &m->bones[b];
+        if (!bn->grant_flags || bn->grant_parent < 0 || (uint32_t)bn->grant_parent >= m->n_bones) continue;
+        int gp = bn->grant_parent;
+        float ratio = bn->grant_ratio;
+        if (bn->grant_flags & 1) {
+            /* Compute grant parent's delta rotation from its rest_q: q_delta = cur_q * conj(rest_q) */
+            float rq_inv[4] = { m->bones[gp].rest_q[0], -m->bones[gp].rest_q[1],
+                                -m->bones[gp].rest_q[2], -m->bones[gp].rest_q[3] };
+            float qd[4];
+            um_q_mul(qd, st->bone_q + 4*gp, rq_inv);
+            if (qd[0] < 0.0f) { qd[0] = -qd[0]; qd[1] = -qd[1]; qd[2] = -qd[2]; qd[3] = -qd[3]; }
+            float w = um_clampf(fabsf(ratio), 0.0f, 1.0f);
+            if (ratio < 0.0f) { qd[1] = -qd[1]; qd[2] = -qd[2]; qd[3] = -qd[3]; }
+            float qpart[4] = {
+                1.0f + (qd[0] - 1.0f) * w,
+                qd[1] * w,
+                qd[2] * w,
+                qd[3] * w
+            };
+            um_q_norm(qpart);
+            float qout[4];
+            um_q_mul(qout, st->bone_q + 4*b, qpart);
+            um_q_norm(qout);
+            memcpy(st->bone_q + 4*b, qout, 16);
+        }
+        if (bn->grant_flags & 2) {
+            for (int k = 0; k < 3; k++) {
+                st->bone_t[3*b + k] += (st->bone_t[3*gp + k] - m->bones[gp].rest_t[k]) * ratio;
+            }
+        }
+    }
+
     /* 5. Forward Kinematics (Pre-Physics) */
     for (uint32_t b = 0; b < m->n_bones; b++) {
         float loc[16];

@@ -139,6 +139,45 @@ void uni_spring_autodetect(UniModel *m) {
             m->springs[j + 1] = key;
         }
     }
+
+    /* 5. Classify each spring bone into isolated HAIR (1) vs CLOTH (2) groups, propagating down chains */
+    uint8_t *bgrp = calloc(m->n_bones, 1);
+    if (bgrp) {
+        for (uint32_t i = 0; i < m->n_springs; i++) {
+            UniSpringNode *sn = &m->springs[i];
+            int b = sn->bone;
+            if (b < 0 || (uint32_t)b >= m->n_bones) continue;
+            const char *nm = m->bones[b].name;
+            uint8_t g = 0;
+            if (ci_has(nm, "hair") || ci_has(nm, "bang") || ci_has(nm, "pony") || ci_has(nm, "twin") ||
+                ci_has(nm, "braid") || ci_has(nm, "ahoge") || ci_has(nm, "wing") || ci_has(nm, "ear") ||
+                strstr(nm, "髪") || strstr(nm, "髮") || strstr(nm, "发") || strstr(nm, "ヘア") ||
+                strstr(nm, "前髪") || strstr(nm, "後髪") || strstr(nm, "後ろ髪") || strstr(nm, "ツイン") ||
+                strstr(nm, "もみあげ") || strstr(nm, "耳") || strstr(nm, "羽") || strstr(nm, "翼")) {
+                g = 1;
+            } else if (ci_has(nm, "skirt") || ci_has(nm, "dress") || ci_has(nm, "ribbon") || ci_has(nm, "sleeve") ||
+                       ci_has(nm, "cape") || ci_has(nm, "cloak") || ci_has(nm, "cloth") || ci_has(nm, "coat") ||
+                       ci_has(nm, "frill") || ci_has(nm, "bow") || ci_has(nm, "belt") || ci_has(nm, "tie") ||
+                       ci_has(nm, "scarf") || ci_has(nm, "tassel") || ci_has(nm, "tail") ||
+                       strstr(nm, "スカート") || strstr(nm, "リボン") || strstr(nm, "袖") || strstr(nm, "裙") ||
+                       strstr(nm, "衣") || strstr(nm, "带") || strstr(nm, "帶") || strstr(nm, "飘") || strstr(nm, "尾")) {
+                g = 2;
+            }
+            if (g == 0) {
+                int p = m->bones[b].parent;
+                if (p >= 0 && (uint32_t)p < m->n_bones && bgrp[p] != 0) g = bgrp[p];
+            }
+            if (g == 0) {
+                /* Fallback by vertical height: above chest = hair, below chest = cloth/skirt */
+                float hy = m->bones[b].rest_world[13];
+                float chest_y = m->head_y > 0.2f ? (m->head_y - 0.22f) : 1.25f;
+                g = (hy >= chest_y) ? 1 : 2;
+            }
+            bgrp[b] = g;
+            sn->group = g;
+        }
+        free(bgrp);
+    }
 }
 
 void uni_anim_reset_springs(UniModel *m, const UniAnimState *st) {
@@ -315,20 +354,40 @@ void uni_spring_step(UniModel *m, UniAnimState *st, double dt) {
 
 void uni_spring_grab_world(UniModel *m, const float world_pt[3], const float world_delta[3], float radius) {
     if (!m || !world_pt || !world_delta || m->n_springs == 0) return;
-    float r = radius > 0.05f ? radius : 0.32f;
-    float inv2s2 = 1.0f / (2.0f * (r * 0.48f) * (r * 0.48f));
+    float r = radius > 0.05f ? radius : 0.24f;
+    float r2 = r * r;
+    float inv2s2 = 1.0f / (2.0f * (r * 0.45f) * (r * 0.45f));
     float dmag = sqrtf(world_delta[0]*world_delta[0] + world_delta[1]*world_delta[1] + world_delta[2]*world_delta[2]);
     if (dmag < 1e-5f) return;
+
+    /* Pass 1: Lock onto the single closest physics group (HAIR=1 vs CLOTH=2) under the finger */
+    uint8_t target_grp = 0;
+    float best_d2 = r2;
     for (uint32_t i = 0; i < m->n_springs; i++) {
-        UniSpringNode *sn = &m->springs[i];
+        const UniSpringNode *sn = &m->springs[i];
         if (!sn->initialized) continue;
         float dx = sn->cur_tail[0] - world_pt[0];
         float dy = sn->cur_tail[1] - world_pt[1];
         float dz = sn->cur_tail[2] - world_pt[2];
         float d2 = dx*dx + dy*dy + dz*dz;
-        if (d2 < r * r) {
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            target_grp = sn->group;
+        }
+    }
+    if (target_grp == 0) return;
+
+    /* Pass 2: Pull ONLY springs belonging to target_grp (zero cross-talk between hair, cloth & body) */
+    for (uint32_t i = 0; i < m->n_springs; i++) {
+        UniSpringNode *sn = &m->springs[i];
+        if (!sn->initialized || sn->group != target_grp) continue;
+        float dx = sn->cur_tail[0] - world_pt[0];
+        float dy = sn->cur_tail[1] - world_pt[1];
+        float dz = sn->cur_tail[2] - world_pt[2];
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < r2) {
             float w = expf(-d2 * inv2s2);
-            float max_step = fmaxf(sn->bone_len * 0.32f, 0.015f);
+            float max_step = fmaxf(sn->bone_len * 0.30f, 0.012f);
             float sc = (dmag * w > max_step) ? (max_step / dmag) : w;
             sn->cur_tail[0] += world_delta[0] * sc;
             sn->cur_tail[1] += world_delta[1] * sc;

@@ -92,7 +92,10 @@ typedef struct UniBone {
     float inv_bind[16];        /* inverse bind matrix (or inverse of rest_world) */
     uint8_t has_inv_bind;
     uint8_t is_spring;
-    uint8_t pad[2];
+    uint8_t grant_flags;       /* bit0: grant rotation (PMX 0x0100), bit1: grant translation (PMX 0x0200) */
+    uint8_t pad;
+    int32_t grant_parent;      /* topological bone index of grant parent, or -1 */
+    float   grant_ratio;       /* PMX append/grant weight (-1..1) */
 } UniBone;
 
 typedef struct UniMorphDelta {
@@ -161,7 +164,8 @@ typedef struct UniSpringNode {
     float cur_tail[3];
     float prev_tail[3];
     uint8_t initialized;
-    uint8_t pad[3];
+    uint8_t group;             /* 0=other, 1=hair/wing/ear, 2=cloth/skirt/ribbon/sleeve */
+    uint8_t pad[2];
 } UniSpringNode;
 
 typedef struct UniCollider {

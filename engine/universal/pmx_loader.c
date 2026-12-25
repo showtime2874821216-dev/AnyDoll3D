@@ -195,7 +195,7 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         } else if (wtype == 1) { /* BDEF2 */
             rj[0] = r_sidx(&r, r.b_sz);
             rj[1] = r_sidx(&r, r.b_sz);
-            float w0 = r_f32(&r);
+            float w0 = um_clampf(r_f32(&r), 0.0f, 1.0f);
             rw[0] = w0; rw[1] = 1.0f - w0;
         } else if (wtype == 2 || wtype == 4) { /* BDEF4 or QDEF */
             for (int k = 0; k < 4; k++) rj[k] = r_sidx(&r, r.b_sz);
@@ -203,7 +203,7 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         } else if (wtype == 3) { /* SDEF */
             rj[0] = r_sidx(&r, r.b_sz);
             rj[1] = r_sidx(&r, r.b_sz);
-            float w0 = r_f32(&r);
+            float w0 = um_clampf(r_f32(&r), 0.0f, 1.0f);
             rw[0] = w0; rw[1] = 1.0f - w0;
             r_skip(&r, 36); /* C, R0, R1 */
         } else {
@@ -291,9 +291,9 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         mt->shade_tex  = -1;
         mt->normal_tex = -1;
         mt->matcap_tex = (sph_m > 0 && sph_i >= 0 && sph_i < nt) ? sph_i : -1;
-        mt->alpha_cutoff = 0.5f;
+        mt->alpha_cutoff = 0.35f;
         if (mt->base_color[3] < 0.99f) mt->alpha_mode = UNI_ALPHA_BLEND;
-        else mt->alpha_mode = UNI_ALPHA_MASK; /* PMX often stores cutouts in diffuse alpha (hair/eyelashes) */
+        else mt->alpha_mode = UNI_ALPHA_MASK; /* PMX often stores cutouts in diffuse alpha (hair/eyelashes/lace) */
 
         m->prims[i].index_start = cur_idx;
         m->prims[i].index_count = (cur_idx + (uint32_t)fcnt <= m->n_indices) ? (uint32_t)fcnt : (m->n_indices - cur_idx);
@@ -308,6 +308,9 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         char name[96];
         float pos[3];
         int32_t parent;
+        int32_t grant_parent;
+        float grant_ratio;
+        uint8_t grant_flags;
     } PmxBoneRaw;
     PmxBoneRaw *rbones = calloc((size_t)nb, sizeof(PmxBoneRaw));
     int32_t *old_to_new = malloc((size_t)nb * sizeof(int32_t));
@@ -328,10 +331,21 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         rbones[b].pos[2] = -r_f32(&r); /* Z-flip */
         rbones[b].parent = r_sidx(&r, r.b_sz);
         if (rbones[b].parent < 0 || rbones[b].parent >= nb || rbones[b].parent == b) rbones[b].parent = -1;
+        rbones[b].grant_parent = -1;
+        rbones[b].grant_ratio = 0.0f;
+        rbones[b].grant_flags = 0;
         (void)r_i32(&r); /* deform layer */
         uint16_t bflags = r_u16(&r);
         if (bflags & 0x0001) (void)r_sidx(&r, r.b_sz); else r_skip(&r, 12); /* tail */
-        if (bflags & (0x0100 | 0x0200)) { (void)r_sidx(&r, r.b_sz); (void)r_f32(&r); } /* inherit */
+        if (bflags & (0x0100 | 0x0200)) {
+            int32_t gp = r_sidx(&r, r.b_sz);
+            float gr = r_f32(&r);
+            if (gp >= 0 && gp < nb && gp != b && fabsf(gr) > 1e-4f) {
+                rbones[b].grant_parent = gp;
+                rbones[b].grant_ratio = um_clampf(gr, -1.0f, 1.0f);
+                rbones[b].grant_flags = (uint8_t)(((bflags & 0x0100) ? 1 : 0) | ((bflags & 0x0200) ? 2 : 0));
+            }
+        }
         if (bflags & 0x0400) r_skip(&r, 12); /* fixed axis */
         if (bflags & 0x0800) r_skip(&r, 24); /* local axis */
         if (bflags & 0x2000) (void)r_i32(&r); /* external parent */
@@ -386,6 +400,9 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         bn->orig_node = (int32_t)ob;
         int32_t op = rbones[ob].parent;
         bn->parent = (op >= 0) ? old_to_new[op] : -1;
+        bn->grant_parent = (rbones[ob].grant_parent >= 0) ? old_to_new[rbones[ob].grant_parent] : -1;
+        bn->grant_ratio  = rbones[ob].grant_ratio;
+        bn->grant_flags  = rbones[ob].grant_flags;
         um_q_id(bn->rest_q);
         bn->rest_s[0] = bn->rest_s[1] = bn->rest_s[2] = 1.0f;
         if (op >= 0) {
@@ -397,14 +414,27 @@ int uni_load_pmx_mem(UniModel *m, const uint8_t *buf, size_t len, char *err, siz
         }
     }
 
-    /* Remap vertex bone indices to topological order */
-    for (size_t i = 0; i < (size_t)nv * 4; i++) {
-        int32_t ob = raw_joints[i];
-        if (ob >= 0 && ob < nb && m->weights[i] > 1e-5f) {
-            m->joints[i] = (uint16_t)old_to_new[ob];
+    /* Remap vertex bone indices to topological order & strictly normalize weights */
+    for (int32_t v = 0; v < nv; v++) {
+        float wsum = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            size_t idx = (size_t)v * 4 + (size_t)k;
+            int32_t ob = raw_joints[idx];
+            float w = m->weights[idx];
+            if (ob >= 0 && ob < nb && isfinite(w) && w > 1e-5f) {
+                m->joints[idx] = (uint16_t)old_to_new[ob];
+                wsum += w;
+            } else {
+                m->joints[idx] = 0;
+                m->weights[idx] = 0.0f;
+            }
+        }
+        if (wsum > 1e-5f) {
+            float inv = 1.0f / wsum;
+            for (int k = 0; k < 4; k++) m->weights[(size_t)v * 4 + (size_t)k] *= inv;
         } else {
-            m->joints[i] = 0;
-            m->weights[i] = 0.0f;
+            m->joints[(size_t)v * 4] = 0;
+            m->weights[(size_t)v * 4] = 1.0f;
         }
     }
     free(raw_joints);

@@ -54,6 +54,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity implements SensorEventListener {
     private static final int REQ_IMPORT_FILE = 4001;
     private static final int REQ_MODEL_HUB = 4002;
+    private static final int REQ_IMPORT_FOLDER = 4003;
 
     private static final int MODE_CAMERA = 0;
     private static final int MODE_POSE = 1;
@@ -375,9 +376,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         sheetBody.removeAllViews();
         if (activeSheet == SHEET_LOCAL) {
             sheetTitle.setText("本地模型与舞蹈库");
-            TextView importBtn = makeActionRowBtn("📂 从手机文件导入 (.vrm / .glb / .pmx / .vmd / .pack / .zip)", 0xFF1F6FEB);
+            TextView importBtn = makeActionRowBtn("📂 导入单文件 / 压缩包 (.zip / .vrm / .glb / .pmx / .vmd)", 0xFF1F6FEB);
             importBtn.setOnClickListener(v -> launchImportPicker());
             sheetBody.addView(importBtn);
+
+            TextView folderBtn = makeActionRowBtn("📁 导入整个模型文件夹 (自动含 .pmx + tex / sph / toon)", 0xFF238636);
+            folderBtn.setOnClickListener(v -> launchFolderImportPicker());
+            sheetBody.addView(folderBtn);
 
             List<ModelEntry> models = ModelLibraryManager.listModels(this);
             ModelEntry active = ModelLibraryManager.getActiveModel(this);
@@ -835,6 +840,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         startActivityForResult(intent, REQ_IMPORT_FILE);
     }
 
+    private void launchFolderImportPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(intent, REQ_IMPORT_FOLDER);
+    }
+
     private void launchLiveWallpaperPicker() {
         syncCurrentCameraToPrefs();
         showFeedback("✓ 已同步当前视角与2K画质，正在打开壁纸设置...");
@@ -863,6 +874,24 @@ public final class MainActivity extends Activity implements SensorEventListener 
             } else {
                 renderer.requestLoadModel(ModelLibraryManager.getActiveModel(this));
             }
+            return;
+        }
+        if (requestCode == REQ_IMPORT_FOLDER && resultCode == RESULT_OK && data != null) {
+            final Uri treeUri = data.getData();
+            if (treeUri == null) return;
+            showFeedback("📁 正在递归导入整个模型文件夹 (含贴图目录)...");
+            ioExec.execute(() -> {
+                ModelLibraryManager.ImportResult res = ModelLibraryManager.importFromFolderUri(this, treeUri);
+                runOnUiThread(() -> {
+                    if (res.error != null || res.entry == null) {
+                        Toast.makeText(this, res.error != null ? res.error : "文件夹导入失败", Toast.LENGTH_LONG).show();
+                    } else {
+                        showFeedback("✓ 已完整导入文件夹模型: " + res.entry.name);
+                        renderer.requestLoadModel(res.entry);
+                        if (activeSheet == SHEET_LOCAL) refreshSheetContent();
+                    }
+                });
+            });
             return;
         }
         if (requestCode == REQ_IMPORT_FILE && resultCode == RESULT_OK && data != null) {

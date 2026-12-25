@@ -134,7 +134,6 @@ static void build_robin_action_list(AnyDollEngine *e) {
 
     /* 2. Unlock rich full-body Honkai/ZZZ raw animations inside robin.pack! */
     static const struct { const char *key; const char *label; } RAW_PICKS[] = {
-        { "MC_Heart_Loop",         "比心撒娇 (循环)" },
         { "Gacha_Start",           "抽卡优雅登场" },
         { "Gacha_Loop_02",         "舞台歌唱律动" },
         { "HSRTactic_SpecialSkill","终结技华丽演出" },
@@ -834,19 +833,25 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         float dmag = sqrtf(drag_w[0]*drag_w[0] + drag_w[1]*drag_w[1] + drag_w[2]*drag_w[2]);
         if (dmag < 0.3f) return 0;
         for (int k = 0; k < 3; k++) drag_w[k] /= dmag;
-        float strength = um_clampf(dmag * 0.0055f, 0.004f, 0.085f);
-        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.45f;
-        float rad = 0.26f * zoom_boost;
-        float inv2s2 = 1.0f / (2.0f * (rad * 0.48f) * (rad * 0.48f));
-        int hit = 0;
+        float strength = um_clampf(dmag * 0.0052f, 0.004f, 0.075f);
+        float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.40f;
+        float rad = 0.16f * zoom_boost;
+        float r2 = rad * rad;
+        float inv2s2 = 1.0f / (2.0f * (rad * 0.46f) * (rad * 0.46f));
 
+        /* Pass 1: Identify the single closest bone group under the finger:
+         * 1 = HAIR (hair/bang/wing), 2 = CLOTH (skirt/ribbon/sleeve/dress/bow/belt), 3 = BODY (head/spine) */
+        int best_grp = 0;
+        float best_d2 = r2;
         for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
             const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
-            int is_cloth = ci_has(bn, "Hair") || ci_has(bn, "Skirt") || ci_has(bn, "Ribbon")
-                        || ci_has(bn, "Wing") || ci_has(bn, "Sleeve") || ci_has(bn, "Dress")
-                        || ci_has(bn, "Cloth") || ci_has(bn, "Tail") || ci_has(bn, "Bow") || ci_has(bn, "Belt");
-            int is_core = (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0);
-            if (!is_cloth && !is_core) continue;
+            int grp = 0;
+            if (ci_has(bn, "Hair") || ci_has(bn, "Wing") || ci_has(bn, "Bang") || ci_has(bn, "Halo")) grp = 1;
+            else if (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
+                     ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
+                     ci_has(bn, "Bow") || ci_has(bn, "Belt")) grp = 2;
+            else if (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0) grp = 3;
+            if (grp == 0) continue;
 
             float bw[16];
             body_bone_world(&e->robin_pk, &e->robin_app.fr, (int)b, bw);
@@ -854,19 +859,45 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
             if (!project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) continue;
             float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
             float d2 = ddx*ddx + ddy*ddy;
-            if (d2 < rad * rad) {
-                /* Smooth Gaussian falloff keeps adjacent skirt/hair panels moving coherently as one fabric */
+            /* Prefer hair/cloth slightly over body core when touching overlapping garments */
+            float score = (grp == 3) ? (d2 + 0.0025f) : d2;
+            if (d2 < r2 && score < best_d2) {
+                best_d2 = score;
+                best_grp = grp;
+            }
+        }
+        if (best_grp == 0) return 0;
+
+        /* Pass 2: Apply impulse STRICTLY to bones in best_grp (zero cross-talk between hair, cloth & body) */
+        int hit = 0;
+        for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
+            const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
+            int grp = 0;
+            if (ci_has(bn, "Hair") || ci_has(bn, "Wing") || ci_has(bn, "Bang") || ci_has(bn, "Halo")) grp = 1;
+            else if (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
+                     ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
+                     ci_has(bn, "Bow") || ci_has(bn, "Belt")) grp = 2;
+            else if (strcmp(bn, "Bip001 Head") == 0 || strcmp(bn, "Bip001 Spine2") == 0) grp = 3;
+            if (grp != best_grp) continue;
+
+            float bw[16];
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, (int)b, bw);
+            float sx, sy;
+            if (!project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) continue;
+            float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+            float d2 = ddx*ddx + ddy*ddy;
+            if (d2 < r2) {
                 float w = expf(-d2 * inv2s2);
-                float down[3] = { 0.0f, 0.0f, is_core ? 1.0f : -1.0f };
+                float down[3] = { 0.0f, 0.0f, (grp == 3) ? 1.0f : -1.0f };
                 float axis[3] = {
                     down[1]*drag_w[2] - down[2]*drag_w[1],
                     down[2]*drag_w[0] - down[0]*drag_w[2],
                     down[0]*drag_w[1] - down[1]*drag_w[0]
                 };
-                float mult = is_cloth ? 1.0f : 0.22f;
+                float mult = (grp == 3) ? 0.20f : 1.0f;
                 live_app_add_spring_impulse(&e->robin_app, (int)b, axis,
-                                            strength * w * mult * 5.2f,
-                                            strength * w * mult * 0.14f);
+                                            strength * w * mult * 4.8f,
+                                            strength * w * mult * 0.13f);
                 hit = 1;
             }
         }
@@ -880,7 +911,6 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         float cam_u[3] = { view[1], view[5], view[9] };
         float cam_f[3] = { -view[2], -view[6], -view[10] };
 
-        /* Estimate character depth from chest/hips */
         int ref_b = e->uni_model.human_bone[UNI_H_CHEST];
         if (ref_b < 0) ref_b = e->uni_model.human_bone[UNI_H_HIPS];
         float cz = 1.6f;
@@ -892,17 +922,14 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         }
         float wp[3];
         unproject_uni_at_depth(eye, view, e->uni_cam.fov_deg, asp, norm_x, norm_y, cz, wp);
-        float scale = 0.0024f * fmaxf(cz, 0.35f);
+        float scale = 0.0022f * fmaxf(cz, 0.35f);
         float wdelta[3] = {
             (cam_r[0]*dx_px - cam_u[0]*dy_px) * scale,
             (cam_r[1]*dx_px - cam_u[1]*dy_px) * scale,
             (cam_r[2]*dx_px - cam_u[2]*dy_px) * scale
         };
-        uni_spring_grab_world(&e->uni_model, wp, wdelta, 0.34f);
-        uni_anim_add_spring_impulse(&e->uni_anim,
-                                    um_clampf(dx_px * 0.025f, -3.5f, 3.5f),
-                                    um_clampf(-dy_px * 0.018f, -2.0f, 2.0f),
-                                    um_clampf(fabsf(dx_px) * 0.006f, 0.0f, 1.2f));
+        /* Strictly group-isolated local spring grab (HAIR vs CLOTH) — no global wind blow! */
+        uni_spring_grab_world(&e->uni_model, wp, wdelta, 0.24f);
         return 1;
     }
     return 0;
