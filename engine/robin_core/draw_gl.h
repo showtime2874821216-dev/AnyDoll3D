@@ -7,6 +7,7 @@
 
 #include "geom.h"
 #include "gpu_profile.h"
+#include "modular_layers.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +35,14 @@ void draw_gl_set_mat_visible(DrawGL *d, int mat_idx, int visible);
 int  draw_gl_mat_visible(const DrawGL *d, int mat_idx);
 void draw_gl_set_shoes_visible(DrawGL *d, int visible);
 int  draw_gl_shoes_visible(const DrawGL *d);
+int         draw_gl_modular_count(const DrawGL *d);
+const char *draw_gl_modular_name(const DrawGL *d, int idx);
+int         draw_gl_modular_visible(const DrawGL *d, int idx);
+void        draw_gl_set_modular_visible(DrawGL *d, int idx, int visible);
+void        draw_gl_reset_modular(DrawGL *d);
+void        draw_gl_set_stockings(DrawGL *d, const StockingState *s);
+void        draw_gl_get_stockings(const DrawGL *d, StockingState *s);
+void        draw_gl_apply_stocking_preset(DrawGL *d, int preset);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

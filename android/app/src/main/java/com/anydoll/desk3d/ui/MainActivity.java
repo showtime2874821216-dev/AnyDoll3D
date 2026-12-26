@@ -533,9 +533,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         } else if (activeSheet == SHEET_PARTS) {
             int np = renderer.getPartCount();
-            sheetTitle.setText("NSFW 脱衣 / 图层显隐 (" + np + " 层)");
+            sheetTitle.setText("模块化图层 / 丝袜 (" + np + " 层)");
             TextView tip = new TextView(this);
-            tip.setText("一键脱衣：按图层名关键字自动隐藏服装（鞋/外套/裙/全身）。高模细节取决于模型是否自带身体网格。");
+            tip.setText("已验证可干净开关的配件：光环、音符、头翼、耳环、右手环、领结、飘带。脱鞋走水密裸足替换。丝袜覆盖小腿与裸足。");
             tip.setTextColor(0xFF9AB0D4);
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tip.setPadding(0, 0, 0, dp(6));
@@ -564,11 +564,138 @@ public final class MainActivity extends Activity implements SensorEventListener 
             rstAll.setOnClickListener(v -> {
                 renderer.resetParts();
                 options.hideShoes = false;
+                options.modularHiddenMask = 0;
+                options.stockingOn = false;
+                options.stockingPreset = 0;
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
             });
             sheetBody.addView(rstAll);
+
+            int nm = renderer.getModularCount();
+            if (nm > 0) {
+                TextView modTitle = new TextView(this);
+                modTitle.setText("已验证模块化配件");
+                modTitle.setTextColor(0xFFEAD9FF);
+                modTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                modTitle.setPadding(0, dp(6), 0, dp(4));
+                sheetBody.addView(modTitle);
+                for (int i = 0; i < nm; i++) {
+                    final int mi = i;
+                    final String mname = renderer.getModularName(i);
+                    if (mname != null && mname.contains("丝袜")) continue;
+                    final boolean vis = renderer.isModularVisible(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                    row.setBackground(pillBg(vis ? 0xFF131D33 : 0xFF241626, vis ? 0x3366C2FF : 0x55FF6B81, dp(11)));
+                    TextView tv = new TextView(this);
+                    tv.setText(mname);
+                    tv.setTextColor(vis ? 0xFFFFFFFF : 0xFF9A8CA0);
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView sw = makeChip(vis ? "显示中" : "已隐藏", vis ? 0xFF0FA968 : 0xFF6B213A, 0xFFFFFFFF);
+                    sw.setOnClickListener(v -> {
+                        boolean nextVis = !vis;
+                        renderer.setModularVisible(mi, nextVis);
+                        if (nextVis) options.modularHiddenMask &= ~(1 << mi);
+                        else options.modularHiddenMask |= (1 << mi);
+                        if (mi == 0) options.hideShoes = !nextVis;
+                        ModelLibraryManager.saveOptions(this, options);
+                        refreshSheetContent();
+                    });
+                    row.addView(sw);
+                    addBottomMargin(sheetBody, row, dp(5));
+                }
+            }
+
+            TextView hoseTitle = new TextView(this);
+            hoseTitle.setText("丝袜 / 裤袜");
+            hoseTitle.setTextColor(0xFFEAD9FF);
+            hoseTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            hoseTitle.setPadding(0, dp(8), 0, dp(4));
+            sheetBody.addView(hoseTitle);
+            HorizontalScrollView hoseScroll = new HorizontalScrollView(this);
+            LinearLayout hoseRow = new LinearLayout(this);
+            hoseRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] hoseNames = { "裸腿", "黑丝透肉 20D", "黑丝浓密 80D", "白丝透肉 30D", "过膝黑丝", "过膝白丝" };
+            for (int i = 0; i < hoseNames.length; i++) {
+                final int preset = i;
+                TextView chip = makeChip(hoseNames[i], options.stockingPreset == i ? 0xFF7B3FE4 : 0xFF28204B, 0xFFFFFFFF);
+                chip.setOnClickListener(v -> {
+                    options.stockingPreset = preset;
+                    options.stockingOn = preset > 0;
+                    renderer.applyStockingPreset(preset);
+                    float[] st = renderer.getStockings();
+                    if (st != null && st.length >= 10) {
+                        options.stockingDenier = st[2];
+                        options.stockingHeight = st[3];
+                        options.stockingTransmission = st[6];
+                        options.stockingTintR = st[7];
+                        options.stockingTintG = st[8];
+                        options.stockingTintB = st[9];
+                    }
+                    ModelLibraryManager.saveOptions(this, options);
+                    refreshSheetContent();
+                    showFeedback("丝袜: " + hoseNames[preset]);
+                });
+                addRightMargin(hoseRow, chip, dp(4));
+            }
+            hoseScroll.addView(hoseRow);
+            addBottomMargin(sheetBody, hoseScroll, dp(6));
+
+            TextView denLbl = new TextView(this);
+            denLbl.setText("Denier 厚度  " + Math.round(options.stockingDenier) + "D");
+            denLbl.setTextColor(0xFF9AB0D4);
+            denLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            sheetBody.addView(denLbl);
+            SeekBar denBar = new SeekBar(this);
+            denBar.setMax(105);
+            denBar.setProgress(Math.max(0, Math.min(105, Math.round(options.stockingDenier) - 15)));
+            denBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingDenier = 15f + progress;
+                    options.stockingOn = true;
+                    if (options.stockingPreset == 0) options.stockingPreset = 6;
+                    denLbl.setText("Denier 厚度  " + Math.round(options.stockingDenier) + "D");
+                    renderer.setStockings(true, options.stockingPreset, options.stockingDenier, options.stockingHeight,
+                            options.stockingFresnelPower, options.stockingFresnelEdge, options.stockingTransmission,
+                            options.stockingTintR, options.stockingTintG, options.stockingTintB);
+                }
+                @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                    ModelLibraryManager.saveOptions(MainActivity.this, options);
+                }
+            });
+            addBottomMargin(sheetBody, denBar, dp(4));
+
+            TextView hLbl = new TextView(this);
+            hLbl.setText("丝袜高度  " + String.format(java.util.Locale.US, "%.2f", options.stockingHeight));
+            hLbl.setTextColor(0xFF9AB0D4);
+            hLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            sheetBody.addView(hLbl);
+            SeekBar hBar = new SeekBar(this);
+            hBar.setMax(50);
+            hBar.setProgress(Math.max(0, Math.min(50, Math.round((options.stockingHeight - 0.38f) * 100f))));
+            hBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingHeight = 0.38f + progress / 100f;
+                    options.stockingOn = true;
+                    hLbl.setText("丝袜高度  " + String.format(java.util.Locale.US, "%.2f", options.stockingHeight));
+                    renderer.setStockings(true, options.stockingPreset, options.stockingDenier, options.stockingHeight,
+                            options.stockingFresnelPower, options.stockingFresnelEdge, options.stockingTransmission,
+                            options.stockingTintR, options.stockingTintG, options.stockingTintB);
+                }
+                @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+                @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                    ModelLibraryManager.saveOptions(MainActivity.this, options);
+                }
+            });
+            addBottomMargin(sheetBody, hBar, dp(8));
 
             for (int i = 0; i < np; i++) {
                 final int pi = i;
@@ -592,6 +719,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     renderer.setPartVisible(pi, nextVis);
                     if (pname != null && (pname.contains("鞋") || pname.toLowerCase().contains("shoe"))) {
                         options.hideShoes = !nextVis;
+                        if (options.hideShoes) options.modularHiddenMask |= 1;
+                        else options.modularHiddenMask &= ~1;
                         ModelLibraryManager.saveOptions(this, options);
                     }
                     refreshSheetContent();
@@ -1236,10 +1365,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
         if ("full".equals(preset)) {
             options.hideShoes = true;
+            options.modularHiddenMask |= 1;
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("已隐藏 " + hidden + " 层服装");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
+            options.modularHiddenMask |= 1;
+            renderer.setModularVisible(0, false);
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
         } else {
@@ -1251,6 +1383,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void restoreAllClothes() {
         renderer.resetParts();
         options.hideShoes = false;
+        options.modularHiddenMask = 0;
+        options.stockingOn = false;
+        options.stockingPreset = 0;
+        renderer.resetModular();
         ModelLibraryManager.saveOptions(this, options);
         showFeedback("已还原全部服装与鞋子");
         if (activeSheet == SHEET_PARTS) refreshSheetContent();

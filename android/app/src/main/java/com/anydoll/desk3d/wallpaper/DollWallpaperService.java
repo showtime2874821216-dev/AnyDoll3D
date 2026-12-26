@@ -414,9 +414,7 @@ public final class DollWallpaperService extends WallpaperService {
                     appliedActionLoop = opts.actionLoop;
                 }
             } else {
-                if (engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, !opts.hideShoes);
-                }
+                DollGlRenderer.applyModularOptions(engine, opts);
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);
                     appliedActionPreset = opts.actionPreset;

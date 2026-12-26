@@ -249,6 +249,43 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeResetParts(handle);
     }
 
+    public synchronized int getModularCount() {
+        return handle != 0L ? nativeModularCount(handle) : 0;
+    }
+
+    public synchronized String getModularName(int idx) {
+        return handle != 0L ? nativeModularName(handle, idx) : "";
+    }
+
+    public synchronized boolean isModularVisible(int idx) {
+        return handle == 0L || nativeModularVisible(handle, idx);
+    }
+
+    public synchronized void setModularVisible(int idx, boolean visible) {
+        if (handle != 0L) nativeSetModularVisible(handle, idx, visible);
+    }
+
+    public synchronized void resetModular() {
+        if (handle != 0L) nativeResetModular(handle);
+    }
+
+    public synchronized void setStockings(boolean enabled, int style, float denier, float height,
+                                          float fresnelPower, float fresnelEdge, float transmission,
+                                          float tintR, float tintG, float tintB) {
+        if (handle != 0L) nativeSetStockings(handle, enabled ? 1 : 0, style, denier, height,
+                fresnelPower, fresnelEdge, transmission, tintR, tintG, tintB);
+    }
+
+    public synchronized float[] getStockings() {
+        if (handle == 0L) return new float[10];
+        float[] v = nativeGetStockings(handle);
+        return (v != null && v.length == 10) ? v : new float[10];
+    }
+
+    public synchronized void applyStockingPreset(int preset) {
+        if (handle != 0L) nativeApplyStockingPreset(handle, preset);
+    }
+
     public synchronized int getMode() {
         return handle != 0L ? nativeMode(handle) : MODE_NONE;
     }
@@ -658,4 +695,14 @@ public final class NativeDollEngine {
     private static native void nativeResetParts(long h);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
+    private static native int nativeModularCount(long h);
+    private static native String nativeModularName(long h, int idx);
+    private static native boolean nativeModularVisible(long h, int idx);
+    private static native void nativeSetModularVisible(long h, int idx, boolean vis);
+    private static native void nativeResetModular(long h);
+    private static native void nativeSetStockings(long h, int enabled, int style, float denier, float height,
+                                                  float fresnelPower, float fresnelEdge, float transmission,
+                                                  float tintR, float tintG, float tintB);
+    private static native float[] nativeGetStockings(long h);
+    private static native void nativeApplyStockingPreset(long h, int preset);
 }

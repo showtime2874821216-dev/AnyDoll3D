@@ -422,4 +422,58 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSummary(JNIEnv *env, jclas
     return (*env)->NewStringUTF(env, buf);
 }
 
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeModularCount(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return anydoll_modular_count(eng(h));
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeModularName(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)cls;
+    return (*env)->NewStringUTF(env, anydoll_modular_name(eng(h), idx));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeModularVisible(JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)env; (void)cls;
+    return anydoll_modular_visible(eng(h), idx) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetModularVisible(JNIEnv *env, jclass cls, jlong h, jint idx, jboolean vis) {
+    (void)env; (void)cls;
+    anydoll_set_modular_visible(eng(h), idx, vis ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeResetModular(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_reset_modular(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStockings(JNIEnv *env, jclass cls, jlong h,
+        jint enabled, jint style, jfloat denier, jfloat height, jfloat fresnelPower, jfloat fresnelEdge,
+        jfloat transmission, jfloat tintR, jfloat tintG, jfloat tintB) {
+    (void)env; (void)cls;
+    anydoll_set_stockings(eng(h), enabled, style, denier, height, fresnelPower, fresnelEdge, transmission, tintR, tintG, tintB);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetStockings(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float v[10] = {0};
+    anydoll_get_stockings(eng(h), v);
+    jfloatArray arr = (*env)->NewFloatArray(env, 10);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 10, v);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeApplyStockingPreset(JNIEnv *env, jclass cls, jlong h, jint preset) {
+    (void)env; (void)cls;
+    anydoll_apply_stocking_preset(eng(h), preset);
+}
+
 #endif /* __ANDROID__ */

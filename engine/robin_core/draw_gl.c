@@ -128,6 +128,10 @@
 #endif
 
 #include "robin_bare_feet.h"
+#include "modular_layers.h"
+#ifdef ANYDOLL_HAS_MESHOPT
+#include "meshopt_wrap.h"
+#endif
 
 enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_COUNT };
 
@@ -135,10 +139,12 @@ struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid, feet_vb_valid;
     float bg_rgba[4], render_scale, sharpen;
-    int show_floor, want_alpha_rt, shoes_hidden;
+    int show_floor, want_alpha_rt, shoes_hidden, mask_dirty;
     float last_light[3], *dyn_cpu;
-    uint32_t n_verts, n_shell_idx;
-    GLuint vao[3], vao_bare[2], vb_static, vb_dyn, ib, ib_shell, ib_bare, ib_shell_bare, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
+    uint32_t n_verts, n_shell_idx, n_ib, n_shell_alloc;
+    uint32_t *ib_cpu, *sh_cpu;
+    ModularManifest modular;
+    GLuint vao[3], vao_bare[2], vb_static, vb_dyn, ib, ib_shell, ib_bare, ib_shell_bare, ubo_frame, ubo_stocking, ubo_mats[ROBIN_MAX_MAT];
     BareFeetMesh feet;
     GLuint vao_feet, vb_feet, ib_feet;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
@@ -220,6 +226,7 @@ static GLuint link_prog(GLuint vs, GLuint fs, const char *lbl, char *err, size_t
     }
     GLuint bi = glGetUniformBlockIndex(p, "Frame"); if (bi != GL_INVALID_INDEX) glUniformBlockBinding(p, bi, 0);
     bi = glGetUniformBlockIndex(p, "Mat");          if (bi != GL_INVALID_INDEX) glUniformBlockBinding(p, bi, 1);
+    bi = glGetUniformBlockIndex(p, "Stocking");     if (bi != GL_INVALID_INDEX) glUniformBlockBinding(p, bi, 2);
     glUseProgram(p);
     for (int i = 0; i < 11; i++) { GLint l = glGetUniformLocation(p, SAMP[i]); if (l >= 0) glUniform1i(l, i == 10 ? 0 : i); }
     glUseProgram(0);
@@ -239,6 +246,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=3) in vec2 a_uv;\n"
         "layout(location=4) in float a_blush;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+        "out float v_army, v_armx;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
         "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm;\n"
@@ -247,6 +255,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    v_wt = vec4(t0, 1.0);\n"
         "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
+        "    v_army = a_pos.y; v_armx = a_pos.x;\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
     static const char *const VS_FEET_SHADOW =
@@ -263,6 +272,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=4) in float a_blush;\n"
         "layout(location=5) in float a_ow;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+        "out float v_army, v_armx;\n"
         "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
         "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
         "void main() {\n"
@@ -283,6 +293,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    v_wt = vec4(t0, 1.0);\n"
         "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
+        "    v_army = a_pos.y; v_armx = a_pos.x;\n"
         "}\n";
     static const char *const FS_FEET =
         "void main() {\n"
@@ -312,6 +323,8 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
+        "    vec3 V = safe_norm(g_cam_pos.xyz - v_wpos);\n"
+        "    col = apply_stocking(col, npert, V, L, 1.0);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const FS_FEET_OUTLINE =
@@ -327,24 +340,24 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 oc = (Vv > 0.0 ? c * (v2 / Vv) : vec3(0.0)) * z_outline[zi].rgb;\n"
         "    frag_color = vec4(oc * POST_OUTLINE_TINT * LIGHT_NORM + oc * ENTITY_AMBIENT, 1.0);\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[17] = {
-        {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
-        {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
-        {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
-        {GL_VERTEX_SHADER,   3, "vs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_FLOOR, NULL, NULL}},
-        {GL_VERTEX_SHADER,   2, "vs_full",  {h, ROBIN_GL_VS_FULL, NULL, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_body",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_BODY}},
-        {GL_FRAGMENT_SHADER, 5, "fs_face",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_FACE}},
-        {GL_FRAGMENT_SHADER, 5, "fs_eye",   {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_EYE}},
-        {GL_FRAGMENT_SHADER, 5, "fs_out",   {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_OUTLINE}},
-        {GL_FRAGMENT_SHADER, 2, "fs_shad",  {h, ROBIN_GL_FS_SHADOW, NULL, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 3, "fs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_FLOOR, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL}},
-        {GL_VERTEX_SHADER,   3, "vs_feet",  {h, ROBIN_GL_UBO_FRAME, VS_FEET, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET}},
-        {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL}},
-        {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}}
+    const struct { GLenum t; int n; const char *lbl; const char *p[6]; } S[17] = {
+        {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL, NULL}},
+        {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL, NULL}},
+        {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL, NULL}},
+        {GL_VERTEX_SHADER,   3, "vs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_FLOOR, NULL, NULL, NULL}},
+        {GL_VERTEX_SHADER,   2, "vs_full",  {h, ROBIN_GL_VS_FULL, NULL, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 6, "fs_body",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_STOCKING, ROBIN_GL_FS_BODY}},
+        {GL_FRAGMENT_SHADER, 5, "fs_face",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_FACE, NULL}},
+        {GL_FRAGMENT_SHADER, 5, "fs_eye",   {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_EYE, NULL}},
+        {GL_FRAGMENT_SHADER, 5, "fs_out",   {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_OUTLINE, NULL}},
+        {GL_FRAGMENT_SHADER, 2, "fs_shad",  {h, ROBIN_GL_FS_SHADOW, NULL, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 3, "fs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_FLOOR, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL, NULL}},
+        {GL_VERTEX_SHADER,   3, "vs_feet",  {h, ROBIN_GL_UBO_FRAME, VS_FEET, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 6, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_STOCKING, FS_FEET}},
+        {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL, NULL}},
+        {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE, NULL}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
@@ -405,68 +418,51 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
             if (sd->pass) for (uint32_t k = 0; k < sd->index_count; k++) sh_cpu[sd->index_start + k] += (uint32_t)sd->base_vertex;
         }
     }
+#ifdef ANYDOLL_HAS_MESHOPT
+    {
+        float *rest_xyz = (float *)malloc(nv * 3 * sizeof(float));
+        if (rest_xyz) {
+            for (uint32_t v = 0; v < nv; v++) {
+                uint32_t q = 0;
+                for (uint32_t m = 0; m < pk->n_meshes; m++) {
+                    const BodyMesh *me = &pk->meshes[m];
+                    if (v >= me->vert0 && v < me->vert0 + me->n_verts) {
+                        q = me->point0 + pk->vt_point[v];
+                        break;
+                    }
+                }
+                rest_xyz[3 * v + 0] = pk->pt_pos[q * 3 + 0];
+                rest_xyz[3 * v + 1] = pk->pt_pos[q * 3 + 1];
+                rest_xyz[3 * v + 2] = pk->pt_pos[q * 3 + 2];
+            }
+            for (int s = 0; s < d->sc.n_slots; s++) {
+                const SlotDraw *sd = &d->sc.slots[s];
+                if (sd->pass == 0 && sd->index_count >= 3)
+                    anydoll_meshopt_optimize_slot(ib_cpu, sd->index_start, sd->index_count, rest_xyz, (uint32_t)nv);
+                if (sd->pass != 0 && sd->index_count >= 3)
+                    anydoll_meshopt_optimize_slot(sh_cpu, sd->index_start, sd->index_count, rest_xyz, (uint32_t)nv);
+            }
+            free(rest_xyz);
+        }
+    }
+#endif
+    d->n_ib = pk->n_tris * 3;
+    d->n_shell_alloc = sh_alloc;
+    d->ib_cpu = ib_cpu;
+    d->sh_cpu = sh_cpu;
+    if (modular_manifest_build(&d->modular, pk) != 0) {
+        d->ib_cpu = NULL; d->sh_cpu = NULL;
+        free(sv); free(ib_cpu); free(sh_cpu); set_err(err, el, "modular manifest"); return -1;
+    }
     d->vb_static = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 16 * sizeof(float)), sv, GL_STATIC_DRAW);
     d->vb_dyn    = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 13 * sizeof(float)), d->dyn_cpu, GL_STREAM_DRAW);
     d->ib        = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell  = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
+    d->ib_bare       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_DYNAMIC_DRAW);
+    d->ib_shell_bare = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_DYNAMIC_DRAW);
+    d->mask_dirty = 1;
 
-    /* Build connected-component shoe-masked index buffers on Robin_Body_1 (zero jagged ankle cuts, straps intact) */
-    uint8_t *is_shoe = (uint8_t *)calloc(nv, 1);
-    if (is_shoe && pk->n_meshes > 0) {
-        const BodyMesh *m0 = &pk->meshes[0];
-        uint32_t np = m0->n_points;
-        uint32_t *par = (uint32_t *)malloc((size_t)np * sizeof(uint32_t));
-        float *c_miny = (float *)malloc((size_t)np * sizeof(float));
-        float *c_maxy = (float *)malloc((size_t)np * sizeof(float));
-        if (par && c_miny && c_maxy) {
-            for (uint32_t i = 0; i < np; i++) { par[i] = i; c_miny[i] = 1e9f; c_maxy[i] = -1e9f; }
-            for (uint32_t t = 0; t < m0->n_tris; t++) {
-                uint32_t p0 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 0]];
-                uint32_t p1 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 1]];
-                uint32_t p2 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 2]];
-                if (p0 >= np || p1 >= np || p2 >= np) continue;
-                while (par[p0] != p0) { par[p0] = par[par[p0]]; p0 = par[p0]; }
-                while (par[p1] != p1) { par[p1] = par[par[p1]]; p1 = par[p1]; }
-                while (par[p2] != p2) { par[p2] = par[par[p2]]; p2 = par[p2]; }
-                if (p0 != p1) par[p1] = p0;
-                if (p0 != p2) par[p2] = p0;
-            }
-            for (uint32_t p = 0; p < np; p++) {
-                uint32_t r = p;
-                while (par[r] != r) { par[r] = par[par[r]]; r = par[r]; }
-                float y = pk->pt_pos[(m0->point0 + p) * 3 + 1];
-                if (y < c_miny[r]) c_miny[r] = y;
-                if (y > c_maxy[r]) c_maxy[r] = y;
-            }
-            for (uint32_t v = 0; v < m0->n_verts; v++) {
-                uint32_t gv = m0->vert0 + v;
-                uint32_t p = pk->vt_point[gv];
-                if (p >= np) continue;
-                uint32_t r = p;
-                while (par[r] != r) { par[r] = par[par[r]]; r = par[r]; }
-                /* Hide shoes + integrated ankle straps, stars, clasps & boot stumps cleanly (all have max_y <= 0.205) */
-                if (c_maxy[r] < 0.220f) is_shoe[gv] = 1;
-            }
-            for (uint32_t t = 0; t < pk->n_tris; t++) {
-                uint32_t i0 = ib_cpu[3*t], i1 = ib_cpu[3*t+1], i2 = ib_cpu[3*t+2];
-                if ((i0 < nv && is_shoe[i0]) || (i1 < nv && is_shoe[i1]) || (i2 < nv && is_shoe[i2])) {
-                    ib_cpu[3*t+1] = i0; ib_cpu[3*t+2] = i0;
-                }
-            }
-            for (uint32_t t = 0; t + 2 < d->n_shell_idx; t += 3) {
-                uint32_t i0 = sh_cpu[t], i1 = sh_cpu[t+1], i2 = sh_cpu[t+2];
-                if ((i0 < nv && is_shoe[i0]) || (i1 < nv && is_shoe[i1]) || (i2 < nv && is_shoe[i2])) {
-                    sh_cpu[t+1] = i0; sh_cpu[t+2] = i0;
-                }
-            }
-        }
-        free(par); free(c_miny); free(c_maxy);
-    }
-    free(is_shoe);
-    d->ib_bare       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
-    d->ib_shell_bare = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
-
-    free(sv); free(ib_cpu); free(sh_cpu);
+    free(sv);
     glGenVertexArrays(3, d->vao);
     setup_mesh_vao(d->vao[0], d->vb_static, d->vb_dyn, d->ib);
     setup_mesh_vao(d->vao[1], d->vb_static, d->vb_dyn, d->ib_shell);
@@ -492,9 +488,45 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     }
 
     d->ubo_frame = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(FrameCB), NULL, GL_DYNAMIC_DRAW);
+    d->ubo_stocking = make_buf(GL_UNIFORM_BUFFER, 64, NULL, GL_DYNAMIC_DRAW);
     for (int m = 0; m < d->sc.n_mats; m++)
         d->ubo_mats[m] = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(MatCB), &d->sc.mats[m], GL_STATIC_DRAW);
     return 0;
+}
+
+static void rebuild_modular_ib(DrawGL *d)
+{
+    if (!d || !d->ib_cpu) return;
+    uint32_t *ib = (uint32_t *)malloc((size_t)d->n_ib * sizeof(uint32_t));
+    uint32_t *sh = (uint32_t *)malloc((size_t)d->n_shell_alloc * sizeof(uint32_t));
+    if (!ib || !sh) { free(ib); free(sh); return; }
+    memcpy(ib, d->ib_cpu, (size_t)d->n_ib * sizeof(uint32_t));
+    memcpy(sh, d->sh_cpu, (size_t)d->n_shell_alloc * sizeof(uint32_t));
+    modular_mask_indices(&d->modular, ib, d->n_ib);
+    modular_mask_indices(&d->modular, sh, d->n_shell_idx);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_bare);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)d->n_ib * sizeof(uint32_t)), ib);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_shell_bare);
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)d->n_shell_alloc * sizeof(uint32_t)), sh);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    free(ib); free(sh);
+    d->shoes_hidden = modular_shoes_hidden(&d->modular);
+    d->mask_dirty = 0;
+    d->shadow_valid = 0;
+}
+
+static void upload_stocking_ubo(DrawGL *d, int force_feet)
+{
+    float u[16];
+    const StockingState *s = &d->modular.stockings;
+    memset(u, 0, sizeof u);
+    u[0] = s->tint[0]; u[1] = s->tint[1]; u[2] = s->tint[2]; u[3] = s->enabled ? 1.0f : 0.0f;
+    u[4] = s->denier; u[5] = s->fresnel_power; u[6] = s->fresnel_edge; u[7] = s->transmission;
+    u[8] = s->height; u[9] = 0.018f; u[10] = s->sheen; u[11] = force_feet ? 1.0f : 0.0f;
+    glBindBuffer(GL_UNIFORM_BUFFER, d->ubo_stocking);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, 64, u);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 2, d->ubo_stocking);
 }
 
 static GLuint make_sampler(GLint minf, GLint magf, GLint wrap, float aniso, int no_cmp)
@@ -686,11 +718,13 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
     GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve};
-    GLuint bufs[9] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare, d->vb_feet, d->ib_feet};
-    glDeleteSamplers(5, samps); glDeleteBuffers(9, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
+    GLuint bufs[10] = {d->ubo_frame, d->ubo_stocking, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare, d->vb_feet, d->ib_feet};
+    glDeleteSamplers(5, samps); glDeleteBuffers(10, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
     glDeleteVertexArrays(3, d->vao); glDeleteVertexArrays(2, d->vao_bare);
     if (d->vao_feet) glDeleteVertexArrays(1, &d->vao_feet);
     bare_feet_free(&d->feet);
+    modular_manifest_free(&d->modular);
+    free(d->ib_cpu); free(d->sh_cpu);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -806,12 +840,64 @@ int draw_gl_mat_visible(const DrawGL *d, int mat_idx)
 void draw_gl_set_shoes_visible(DrawGL *d, int visible)
 {
     if (!d) return;
+    int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_SHOES);
+    if (li >= 0) modular_set_visible(&d->modular, li, visible);
     d->shoes_hidden = visible ? 0 : 1;
+    d->mask_dirty = 1;
     d->shadow_valid = 0;
 }
 int draw_gl_shoes_visible(const DrawGL *d)
 {
     return (!d || !d->shoes_hidden) ? 1 : 0;
+}
+int draw_gl_modular_count(const DrawGL *d)
+{
+    return d ? d->modular.n_layers : 0;
+}
+const char *draw_gl_modular_name(const DrawGL *d, int idx)
+{
+    if (!d || idx < 0 || idx >= d->modular.n_layers) return "";
+    return d->modular.layers[idx].name;
+}
+int draw_gl_modular_visible(const DrawGL *d, int idx)
+{
+    return modular_visible(d ? &d->modular : NULL, idx);
+}
+void draw_gl_set_modular_visible(DrawGL *d, int idx, int visible)
+{
+    if (!d) return;
+    modular_set_visible(&d->modular, idx, visible);
+    d->shoes_hidden = modular_shoes_hidden(&d->modular);
+    d->mask_dirty = 1;
+    d->shadow_valid = 0;
+}
+void draw_gl_reset_modular(DrawGL *d)
+{
+    if (!d) return;
+    modular_manifest_reset(&d->modular);
+    d->shoes_hidden = 0;
+    d->mask_dirty = 1;
+    d->shadow_valid = 0;
+}
+void draw_gl_set_stockings(DrawGL *d, const StockingState *s)
+{
+    if (!d || !s) return;
+    d->modular.stockings = *s;
+    int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_STOCKINGS);
+    if (li >= 0) d->modular.visible[li] = s->enabled ? 1 : 0;
+}
+void draw_gl_get_stockings(const DrawGL *d, StockingState *s)
+{
+    if (!s) return;
+    if (!d) { modular_stocking_defaults(s); return; }
+    *s = d->modular.stockings;
+}
+void draw_gl_apply_stocking_preset(DrawGL *d, int preset)
+{
+    if (!d) return;
+    modular_stocking_apply_preset(&d->modular.stockings, preset);
+    int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_STOCKINGS);
+    if (li >= 0) d->modular.visible[li] = d->modular.stockings.enabled ? 1 : 0;
 }
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
@@ -848,6 +934,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->has_vb = 1; d->shadow_valid = 0; d->feet_vb_valid = 0;
     }
 
+    if (d->mask_dirty) rebuild_modular_ib(d);
+    d->shoes_hidden = modular_shoes_hidden(&d->modular);
     int draw_feet = (d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
     if (draw_feet && !d->feet_vb_valid) {
         bare_feet_skin(&d->feet, pk, fr, d->dyn_cpu);
@@ -872,9 +960,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
     glBindBuffer(GL_UNIFORM_BUFFER, d->ubo_frame); glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)sizeof(FrameCB), &fcb);
     glBindBuffer(GL_UNIFORM_BUFFER, 0); glBindBufferBase(GL_UNIFORM_BUFFER, 0, d->ubo_frame);
+    upload_stocking_ubo(d, 0);
 
-    GLuint main_vao  = (d->shoes_hidden && d->vao_bare[0]) ? d->vao_bare[0] : d->vao[0];
-    GLuint shell_vao = (d->shoes_hidden && d->vao_bare[1]) ? d->vao_bare[1] : d->vao[1];
+    GLuint main_vao  = d->vao_bare[0] ? d->vao_bare[0] : d->vao[0];
+    GLuint shell_vao = d->vao_bare[1] ? d->vao_bare[1] : d->vao[1];
 
     /* Pass 1: Shadow map (skipped when pose and light are unchanged) */
     int light_dirty = fabsf(fcb.light[0] - d->last_light[0]) > 1e-6f || fabsf(fcb.light[1] - d->last_light[1]) > 1e-6f ||
@@ -918,6 +1007,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     if (draw_feet && body_slot) {
         apply_cull(CULL_BACK);
         bind_slot(d, body_slot, 0);
+        upload_stocking_ubo(d, 1);
         glUseProgram(d->prog[P_FEET]);
         if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
         glBindVertexArray(d->vao_feet);

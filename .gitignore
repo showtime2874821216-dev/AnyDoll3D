@@ -12,6 +12,8 @@ android/local.properties
 *.o
 *.keystore
 test_engine
+tools/inspect_pack_components
+tools/qa_render_macro
 __pycache__/
 .DS_Store
 android/app/src/main/assets/bundled_models/

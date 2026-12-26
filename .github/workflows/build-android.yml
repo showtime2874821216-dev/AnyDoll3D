@@ -20,7 +20,7 @@ jobs:
             engine/robin_core/body.c engine/robin_core/geom.c engine/robin_core/live_app.c \
             engine/robin_core/motion.c engine/robin_core/motion_ik.c engine/robin_core/motion_layers.c \
             engine/robin_core/motion_spring.c engine/robin_core/pupil.c engine/robin_core/skirt_touch.c \
-            engine/robin_core/draw_gl.c \
+            engine/robin_core/modular_layers.c engine/robin_core/draw_gl.c \
             engine/universal/uni_retarget.c engine/universal/uni_spring.c \
             engine/universal/glb_vrm_loader.c engine/universal/pmx_loader.c \
             engine/universal/vmd_loader.c engine/universal/uni_motion_lib.c \
