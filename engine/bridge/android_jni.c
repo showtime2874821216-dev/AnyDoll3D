@@ -476,4 +476,35 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeApplyStockingPreset(JNIEnv
     anydoll_apply_stocking_preset(eng(h), preset);
 }
 
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStockingPull(JNIEnv *env, jclass cls, jlong h,
+        jfloat leftH, jfloat rightH) {
+    (void)env; (void)cls;
+    anydoll_set_stocking_pull(eng(h), leftH, rightH);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetStockingPull(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float v[4] = {0};
+    anydoll_get_stocking_pull(eng(h), v);
+    jfloatArray arr = (*env)->NewFloatArray(env, 4);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 4, v);
+    return arr;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingHit(JNIEnv *env, jclass cls, jlong h,
+        jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return anydoll_stocking_hit(eng(h), nx, ny);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingDrag(JNIEnv *env, jclass cls, jlong h,
+        jint leg, jfloat dy) {
+    (void)env; (void)cls;
+    return anydoll_stocking_drag(eng(h), leg, dy);
+}
+
 #endif /* __ANDROID__ */

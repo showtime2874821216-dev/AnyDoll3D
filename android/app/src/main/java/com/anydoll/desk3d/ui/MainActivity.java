@@ -96,6 +96,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private boolean movedMuch;
     private int draggingHandle = -1;
     private int lastSelectedHandle = 0;
+    private int stockingDragLeg = 0;
 
     private final Runnable hideFeedbackTask = () -> {
         if (feedbackPill != null) feedbackPill.setVisibility(View.GONE);
@@ -567,6 +568,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.modularHiddenMask = 0;
                 options.stockingOn = false;
                 options.stockingPreset = 0;
+                options.stockingHeightL = 0.82f;
+                options.stockingHeightR = 0.82f;
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
@@ -637,6 +640,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                         options.stockingTintG = st[8];
                         options.stockingTintB = st[9];
                     }
+                    options.stockingHeightL = options.stockingHeight;
+                    options.stockingHeightR = options.stockingHeight;
                     ModelLibraryManager.saveOptions(this, options);
                     refreshSheetContent();
                     showFeedback("丝袜: " + hoseNames[preset]);
@@ -664,6 +669,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     renderer.setStockings(true, options.stockingPreset, options.stockingDenier, options.stockingHeight,
                             options.stockingFresnelPower, options.stockingFresnelEdge, options.stockingTransmission,
                             options.stockingTintR, options.stockingTintG, options.stockingTintB);
+                    renderer.setStockingPull(options.stockingHeightL, options.stockingHeightR);
                 }
                 @Override public void onStartTrackingTouch(SeekBar seekBar) {}
                 @Override public void onStopTrackingTouch(SeekBar seekBar) {
@@ -672,18 +678,26 @@ public final class MainActivity extends Activity implements SensorEventListener 
             });
             addBottomMargin(sheetBody, denBar, dp(4));
 
+            TextView hoseHint = new TextView(this);
+            hoseHint.setText("互动模式：按住左/右腿上下拖，可单独把丝袜拉到任意高度");
+            hoseHint.setTextColor(0xFF9AB0D4);
+            hoseHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            addBottomMargin(sheetBody, hoseHint, dp(4));
+
             TextView hLbl = new TextView(this);
             hLbl.setText("丝袜高度  " + String.format(java.util.Locale.US, "%.2f", options.stockingHeight));
             hLbl.setTextColor(0xFF9AB0D4);
             hLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             sheetBody.addView(hLbl);
             SeekBar hBar = new SeekBar(this);
-            hBar.setMax(50);
-            hBar.setProgress(Math.max(0, Math.min(50, Math.round((options.stockingHeight - 0.38f) * 100f))));
+            hBar.setMax(74);
+            hBar.setProgress(Math.max(0, Math.min(74, Math.round((options.stockingHeight - 0.12f) * 100f))));
             hBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                     if (!fromUser) return;
-                    options.stockingHeight = 0.38f + progress / 100f;
+                    options.stockingHeight = 0.12f + progress / 100f;
+                    options.stockingHeightL = options.stockingHeight;
+                    options.stockingHeightR = options.stockingHeight;
                     options.stockingOn = true;
                     hLbl.setText("丝袜高度  " + String.format(java.util.Locale.US, "%.2f", options.stockingHeight));
                     renderer.setStockings(true, options.stockingPreset, options.stockingDenier, options.stockingHeight,
@@ -877,6 +891,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
             downTimeMs = System.currentTimeMillis();
             movedMuch = false;
             draggingHandle = -1;
+            stockingDragLeg = 0;
+
+            if (interactMode == MODE_INTERACT && options.stockingOn) {
+                float nx0 = downX / Math.max(v.getWidth(), 1);
+                float ny0 = downY / Math.max(v.getHeight(), 1);
+                stockingDragLeg = renderer.stockingHit(nx0, ny0);
+            }
 
             if (interactMode == MODE_POSE) {
                 int hit = gizmoOverlay.hitTestHandle(downX, downY, 34f);
@@ -889,6 +910,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         } else if (act == MotionEvent.ACTION_POINTER_DOWN && cnt >= 2) {
             draggingHandle = -1;
+            stockingDragLeg = 0;
             gizmoOverlay.setActiveHandle(-1);
             prevPinchDist = pinchDist(e);
             prevX = 0.5f * (e.getX(0) + e.getX(1));
@@ -906,6 +928,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     /* Direct 3D On-Model Dragging & 2-Bone CCD IK! */
                     renderer.dragHandle(draggingHandle, nx, ny, dx, dy);
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                } else if (interactMode == MODE_INTERACT && stockingDragLeg != 0) {
+                    /* Independent left/right stocking pull along the thigh-to-foot axis. */
+                    if (renderer.stockingDrag(stockingDragLeg, dy) != 0) {
+                        gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                        syncStockingPullFromRenderer();
+                    }
                 } else if (interactMode == MODE_INTERACT) {
                     /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */
                     int hit = renderer.grabDrag(nx, ny, dx, dy);
@@ -930,6 +958,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
             if (interactMode == MODE_INTERACT) renderer.setLook(0f, 0f);
+            if (stockingDragLeg != 0) {
+                syncStockingPullFromRenderer();
+                ModelLibraryManager.saveOptions(this, options);
+                stockingDragLeg = 0;
+            }
             if (draggingHandle >= 0) {
                 draggingHandle = -1;
                 gizmoOverlay.setActiveHandle(-1);
@@ -963,6 +996,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         }
         return true;
+    }
+
+    private void syncStockingPullFromRenderer() {
+        float[] pull = renderer.getStockingPull();
+        if (pull == null || pull.length < 2) return;
+        options.stockingHeightL = pull[0];
+        options.stockingHeightR = pull[1];
+        options.stockingHeight = Math.max(pull[0], pull[1]);
+        options.stockingOn = true;
+        if (options.stockingPreset == 0) options.stockingPreset = 6;
     }
 
     private static String zoneFeedbackText(int zone) {
@@ -1386,6 +1429,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         options.modularHiddenMask = 0;
         options.stockingOn = false;
         options.stockingPreset = 0;
+        options.stockingHeightL = 0.82f;
+        options.stockingHeightR = 0.82f;
         renderer.resetModular();
         ModelLibraryManager.saveOptions(this, options);
         showFeedback("已还原全部服装与鞋子");

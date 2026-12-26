@@ -19,6 +19,69 @@ static int name_has(const char *s, const char *tok)
     return s && tok && strstr(s, tok) != NULL;
 }
 
+float modular_stocking_clamp_y(float y)
+{
+    if (y < STOCKING_Y_MIN) return STOCKING_Y_MIN;
+    if (y > STOCKING_Y_MAX) return STOCKING_Y_MAX;
+    return y;
+}
+
+void modular_stocking_sync_shared(StockingState *s)
+{
+    if (!s) return;
+    s->height_l = modular_stocking_clamp_y(s->height_l);
+    s->height_r = modular_stocking_clamp_y(s->height_r);
+    s->height = s->height_l > s->height_r ? s->height_l : s->height_r;
+}
+
+void modular_stocking_normalize(StockingState *s)
+{
+    if (!s) return;
+    if (s->height_l <= 0.0f && s->height_r <= 0.0f && s->height > 0.10f) {
+        s->height_l = s->height;
+        s->height_r = s->height;
+    }
+    if (s->rest_height <= 0.10f)
+        s->rest_height = s->height > 0.10f ? s->height : modular_stocking_height_y(STOCKING_HEIGHT_PANTYHOSE);
+    modular_stocking_sync_shared(s);
+}
+
+void modular_stocking_set_shared_height(StockingState *s, float y)
+{
+    if (!s) return;
+    y = modular_stocking_clamp_y(y);
+    s->height_l = y;
+    s->height_r = y;
+    s->height = y;
+    s->rest_height = y;
+}
+
+void modular_stocking_set_leg_height(StockingState *s, int leg, float y)
+{
+    if (!s) return;
+    y = modular_stocking_clamp_y(y);
+    if (leg == STOCKING_LEG_LEFT) s->height_l = y;
+    else if (leg == STOCKING_LEG_RIGHT) s->height_r = y;
+    else {
+        s->height_l = y;
+        s->height_r = y;
+    }
+    modular_stocking_sync_shared(s);
+}
+
+float modular_stocking_bunch(const StockingState *s, int leg)
+{
+    if (!s) return 0.0f;
+    float rest = s->rest_height > 0.10f ? s->rest_height : s->height;
+    float h = (leg == STOCKING_LEG_RIGHT) ? s->height_r : s->height_l;
+    float span = rest - STOCKING_Y_MIN;
+    if (span < 0.04f) span = 0.04f;
+    float pull = (rest - h) / span;
+    if (pull < 0.0f) pull = 0.0f;
+    if (pull > 1.0f) pull = 1.0f;
+    return pull;
+}
+
 void modular_stocking_defaults(StockingState *s)
 {
     if (!s) return;
@@ -28,6 +91,9 @@ void modular_stocking_defaults(StockingState *s)
     s->denier = 20.0f;
     s->height_mode = STOCKING_HEIGHT_PANTYHOSE;
     s->height = modular_stocking_height_y(s->height_mode);
+    s->height_l = s->height;
+    s->height_r = s->height;
+    s->rest_height = s->height;
     s->fresnel_power = 2.4f;
     s->fresnel_edge = 0.55f;
     s->transmission = 0.72f;
@@ -94,6 +160,9 @@ void modular_stocking_apply_preset(StockingState *s, int preset)
         break;
     }
     s->height = modular_stocking_height_y(s->height_mode);
+    s->height_l = s->height;
+    s->height_r = s->height;
+    s->rest_height = s->height;
 }
 
 static int classify_point(const BodyPack *pk, const BodyMesh *me, uint32_t mesh_idx,

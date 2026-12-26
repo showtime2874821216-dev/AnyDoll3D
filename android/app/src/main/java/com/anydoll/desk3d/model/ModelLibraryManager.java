@@ -157,6 +157,8 @@ public final class ModelLibraryManager {
         public float stockingFresnelEdge = 0.55f;
         public float stockingTransmission = 0.72f;
         public float stockingTintR = 0.04f, stockingTintG = 0.04f, stockingTintB = 0.05f;
+        public float stockingHeightL = 0.82f;
+        public float stockingHeightR = 0.82f;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -201,6 +203,8 @@ public final class ModelLibraryManager {
         o.stockingTintR = p.getFloat("stocking_tint_r", 0.04f);
         o.stockingTintG = p.getFloat("stocking_tint_g", 0.04f);
         o.stockingTintB = p.getFloat("stocking_tint_b", 0.05f);
+        o.stockingHeightL = p.getFloat("stocking_height_l", o.stockingHeight);
+        o.stockingHeightR = p.getFloat("stocking_height_r", o.stockingHeight);
         return o;
     }
 
@@ -241,6 +245,8 @@ public final class ModelLibraryManager {
                 .putFloat("stocking_tint_r", o.stockingTintR)
                 .putFloat("stocking_tint_g", o.stockingTintG)
                 .putFloat("stocking_tint_b", o.stockingTintB)
+                .putFloat("stocking_height_l", o.stockingHeightL)
+                .putFloat("stocking_height_r", o.stockingHeightR)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

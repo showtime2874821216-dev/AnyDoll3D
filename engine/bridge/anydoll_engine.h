@@ -97,6 +97,10 @@ void        anydoll_set_stockings(AnyDollEngine *e, int enabled, int style, floa
                                   float tint_r, float tint_g, float tint_b);
 void        anydoll_get_stockings(const AnyDollEngine *e, float out10[10]);
 void        anydoll_apply_stocking_preset(AnyDollEngine *e, int preset);
+void        anydoll_set_stocking_pull(AnyDollEngine *e, float left_h, float right_h);
+void        anydoll_get_stocking_pull(const AnyDollEngine *e, float out4[4]);
+int         anydoll_stocking_hit(AnyDollEngine *e, float norm_x, float norm_y);
+int         anydoll_stocking_drag(AnyDollEngine *e, int leg, float dy_px);
 
 /* Pose & Expression Studio Sliders */
 void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);

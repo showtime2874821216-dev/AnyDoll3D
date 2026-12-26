@@ -60,7 +60,9 @@ If Category B, continue to Stage 2. Otherwise register the layer in `modular_lay
 ## Stage 3 — Shader / runtime
 
 - Replacement anatomy uses `ROBIN_GL_FS_COMMON_A/B` and the source material UBO + albedo.
-- Stockings apply on Body_1 skin legs **and** grafted bare feet, with the same height cutoff and cuff.
+- Stockings apply on Body_1 skin legs **and** grafted bare feet, with independent left/right cuff heights.
+- Left leg is armature `+X` (`Bip001 L *`); right leg is `-X`. Finger-drag in interact mode projects onto that leg axis.
+- Pulled-down fabric bunches at a slightly curved elastic cuff; persist `stocking_height_l/r` with the rest of `RenderOptions`.
 - Persist layer mask + stocking state in `RenderOptions` so preview and live wallpaper (including screen off/on) restore the same look.
 - Do not reset action presets in `onVisibilityChanged` unless the preset actually changed.
 
@@ -73,6 +75,8 @@ If Category B, continue to Stage 2. Otherwise register the layer in `modular_lay
    - sheer white
    - accessory off
    - shoes off + stockings
+   - asymmetric left/right pull-down + cuff bunching
+   - shoes off + asymmetric pull, including the v3.8.9 bare-foot ankles
    in front / side / angle / bent views.
 3. Confirm JNI count equality.
 4. Build the APK, then `zipalign -c -P 16 4` and `llvm-readelf` LOAD `0x4000`.

@@ -43,6 +43,7 @@ void        draw_gl_reset_modular(DrawGL *d);
 void        draw_gl_set_stockings(DrawGL *d, const StockingState *s);
 void        draw_gl_get_stockings(const DrawGL *d, StockingState *s);
 void        draw_gl_apply_stocking_preset(DrawGL *d, int preset);
+void        draw_gl_set_stocking_pull(DrawGL *d, float left_h, float right_h);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

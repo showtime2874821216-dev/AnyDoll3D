@@ -140,6 +140,10 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         engine.setStockings(enabled, style, denier, height, fresnelPower, fresnelEdge, transmission, tintR, tintG, tintB);
     }
     public float[] getStockings() { return engine.getStockings(); }
+    public void setStockingPull(float leftH, float rightH) { engine.setStockingPull(leftH, rightH); }
+    public float[] getStockingPull() { return engine.getStockingPull(); }
+    public int stockingHit(float nx, float ny) { return engine.stockingHit(nx, ny); }
+    public int stockingDrag(int leg, float dy) { return engine.stockingDrag(leg, dy); }
 
     public static void applyModularOptions(NativeDollEngine engine, RenderOptions o) {
         if (engine == null || o == null) return;
@@ -154,6 +158,9 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
             engine.setStockings(o.stockingOn || o.stockingPreset > 0, o.stockingPreset, o.stockingDenier, o.stockingHeight,
                     o.stockingFresnelPower, o.stockingFresnelEdge, o.stockingTransmission,
                     o.stockingTintR, o.stockingTintG, o.stockingTintB);
+            float left = o.stockingHeightL > 0.04f ? o.stockingHeightL : o.stockingHeight;
+            float right = o.stockingHeightR > 0.04f ? o.stockingHeightR : o.stockingHeight;
+            engine.setStockingPull(left, right);
         } else {
             engine.applyStockingPreset(0);
         }

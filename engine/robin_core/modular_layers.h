@@ -50,17 +50,25 @@ enum {
     STOCKING_HEIGHT_PANTYHOSE = 3
 };
 
+#define STOCKING_Y_MIN  0.05f
+#define STOCKING_Y_MAX  0.86f
+#define STOCKING_LEG_LEFT  1
+#define STOCKING_LEG_RIGHT 2
+
 typedef struct StockingState {
     int   enabled;
     int   style;          /* preset id 0..5, or 6 = custom */
     float denier;         /* 15..120 */
-    float height;         /* armature-space Y cutoff */
+    float height;         /* shared / slider cutoff (max of L/R) */
     int   height_mode;    /* STOCKING_HEIGHT_* */
     float fresnel_power;
     float fresnel_edge;
     float transmission;   /* skin_transmission_blend */
     float sheen;
     float tint[3];
+    float height_l;       /* left leg (+X) continuous cuff Y */
+    float height_r;       /* right leg (-X) continuous cuff Y */
+    float rest_height;    /* last fully-worn height; bunching grows as legs pull below this */
 } StockingState;
 
 typedef struct ModularLayerDesc {
@@ -84,6 +92,12 @@ typedef struct ModularManifest {
 void modular_stocking_defaults(StockingState *s);
 void modular_stocking_apply_preset(StockingState *s, int preset);
 float modular_stocking_height_y(int height_mode);
+float modular_stocking_clamp_y(float y);
+void modular_stocking_set_shared_height(StockingState *s, float y);
+void modular_stocking_set_leg_height(StockingState *s, int leg, float y);
+void modular_stocking_sync_shared(StockingState *s);
+float modular_stocking_bunch(const StockingState *s, int leg);
+void modular_stocking_normalize(StockingState *s);
 
 int  modular_manifest_build(ModularManifest *m, const BodyPack *pk);
 void modular_manifest_free(ModularManifest *m);

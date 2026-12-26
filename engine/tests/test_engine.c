@@ -351,6 +351,18 @@ int main(void) {
             modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_SHEER_BLACK);
             assert(man.stockings.enabled == 1);
             assert(fabsf(man.stockings.denier - 20.0f) < 1e-4f);
+            assert(fabsf(man.stockings.height_l - man.stockings.height_r) < 1e-5f);
+            modular_stocking_set_leg_height(&man.stockings, STOCKING_LEG_LEFT, 0.28f);
+            modular_stocking_set_leg_height(&man.stockings, STOCKING_LEG_RIGHT, 0.54f);
+            assert(fabsf(man.stockings.height_l - 0.28f) < 1e-5f);
+            assert(fabsf(man.stockings.height_r - 0.54f) < 1e-5f);
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) >
+                   modular_stocking_bunch(&man.stockings, STOCKING_LEG_RIGHT));
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) > 0.40f);
+            modular_stocking_set_shared_height(&man.stockings, 0.42f);
+            assert(fabsf(man.stockings.height_l - 0.42f) < 1e-5f);
+            assert(fabsf(man.stockings.height_r - 0.42f) < 1e-5f);
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) < 1e-5f);
             modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_OVERKNEE_WHT);
             assert(man.stockings.height_mode == STOCKING_HEIGHT_OVERKNEE);
             modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_BARE);
@@ -369,6 +381,10 @@ int main(void) {
         assert(st.enabled == 0 && fabsf(st.denier - 20.0f) < 1e-4f);
         modular_stocking_apply_preset(&st, STOCKING_PRESET_OPAQUE_BLACK);
         assert(st.enabled == 1 && fabsf(st.denier - 80.0f) < 1e-4f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_LEFT, 0.22f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_RIGHT, 0.70f);
+        assert(fabsf(st.height_l - 0.22f) < 1e-5f && fabsf(st.height_r - 0.70f) < 1e-5f);
+        assert(modular_stocking_bunch(&st, STOCKING_LEG_LEFT) > modular_stocking_bunch(&st, STOCKING_LEG_RIGHT));
     }
 
     anydoll_destroy(e);

@@ -88,13 +88,25 @@ static void raster_tri(Img *im, float *zbuf,
             float b = alb[2] * (0.35f + 0.65f * ndl);
             if (st && st->enabled) {
                 /* Skirt hem sits near y=0.80; keep the QA overlay on exposed leg skin only. */
+                int left = armx >= 0.0f;
+                float cutoff = left ? st->height_l : st->height_r;
+                float bunch = modular_stocking_bunch(st, left ? STOCKING_LEG_LEFT : STOCKING_LEG_RIGHT);
+                float curve = 0.011f * sinf(armx * 18.0f);
+                float local_cut = cutoff + curve;
                 int leg = feet || (fabsf(armx) < 0.22f && army < 0.79f);
-                float cover = feet ? 1.0f : (army < st->height && army < 0.79f ? 1.0f : 0.0f);
+                float cover = (cutoff > 0.055f && army < local_cut && (feet || army < 0.79f)) ? 1.0f : 0.0f;
                 if (leg && cover > 0.0f) {
-                    float alpha = 0.20f + 0.74f * ((st->denier - 15.0f) / 105.0f);
+                    float band = (army > local_cut - 0.055f - 0.07f * bunch) ? 1.0f : 0.0f;
+                    float den = st->denier + bunch * band * 42.0f;
+                    if (den > 120.0f) den = 120.0f;
+                    float alpha = 0.20f + 0.74f * ((den - 15.0f) / 105.0f);
                     r = r * (1.0f - alpha) + st->tint[0] * alpha;
                     g = g * (1.0f - alpha) + st->tint[1] * alpha;
                     b = b * (1.0f - alpha) + st->tint[2] * alpha;
+                    if (band > 0.0f) {
+                        float wr = 0.62f + 0.18f * sinf(army * 160.0f + armx * 40.0f);
+                        r *= wr; g *= wr; b *= wr;
+                    }
                     float fres = powf(1.0f - fmaxf(ny, 0.0f), st->fresnel_power);
                     r *= 1.0f - 0.45f * fres * st->fresnel_edge;
                     g *= 1.0f - 0.45f * fres * st->fresnel_edge;
@@ -144,6 +156,17 @@ int main(int argc, char **argv)
     else if (!strcmp(mode, "sheer_white")) modular_stocking_apply_preset(&st, STOCKING_PRESET_SHEER_WHITE);
     else if (!strcmp(mode, "bare_acc_off")) { hide_halo = hide_wings = 1; }
     else if (!strcmp(mode, "shoes_off")) { hide_shoes = 1; modular_stocking_apply_preset(&st, STOCKING_PRESET_SHEER_BLACK); }
+    else if (!strcmp(mode, "asym_pull")) {
+        modular_stocking_apply_preset(&st, STOCKING_PRESET_OPAQUE_BLACK);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_LEFT, 0.30f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_RIGHT, 0.68f);
+    }
+    else if (!strcmp(mode, "shoes_off_asym")) {
+        hide_shoes = 1;
+        modular_stocking_apply_preset(&st, STOCKING_PRESET_OPAQUE_BLACK);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_LEFT, 0.18f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_RIGHT, 0.50f);
+    }
     if (hide_halo) modular_set_visible(&man, modular_layer_index_by_id(&man, MODULAR_ID_HALO), 0);
     if (hide_wings) modular_set_visible(&man, modular_layer_index_by_id(&man, MODULAR_ID_WINGS), 0);
     if (hide_shoes) modular_set_visible(&man, modular_layer_index_by_id(&man, MODULAR_ID_SHOES), 0);

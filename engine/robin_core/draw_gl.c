@@ -246,7 +246,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=3) in vec2 a_uv;\n"
         "layout(location=4) in float a_blush;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
-        "out float v_army, v_armx;\n"
+        "out float v_army, v_armx, v_armz;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
         "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm;\n"
@@ -255,7 +255,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    v_wt = vec4(t0, 1.0);\n"
         "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
-        "    v_army = a_pos.y; v_armx = a_pos.x;\n"
+        "    v_army = a_pos.y; v_armx = a_pos.x; v_armz = a_pos.z;\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
     static const char *const VS_FEET_SHADOW =
@@ -272,7 +272,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=4) in float a_blush;\n"
         "layout(location=5) in float a_ow;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
-        "out float v_army, v_armx;\n"
+        "out float v_army, v_armx, v_armz;\n"
         "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
         "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
         "void main() {\n"
@@ -293,7 +293,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    v_wt = vec4(t0, 1.0);\n"
         "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
-        "    v_army = a_pos.y; v_armx = a_pos.x;\n"
+        "    v_army = a_pos.y; v_armx = a_pos.x; v_armz = a_pos.z;\n"
         "}\n";
     static const char *const FS_FEET =
         "void main() {\n"
@@ -518,11 +518,15 @@ static void rebuild_modular_ib(DrawGL *d)
 static void upload_stocking_ubo(DrawGL *d, int force_feet)
 {
     float u[16];
-    const StockingState *s = &d->modular.stockings;
+    StockingState s = d->modular.stockings;
+    modular_stocking_normalize(&s);
     memset(u, 0, sizeof u);
-    u[0] = s->tint[0]; u[1] = s->tint[1]; u[2] = s->tint[2]; u[3] = s->enabled ? 1.0f : 0.0f;
-    u[4] = s->denier; u[5] = s->fresnel_power; u[6] = s->fresnel_edge; u[7] = s->transmission;
-    u[8] = s->height; u[9] = 0.018f; u[10] = s->sheen; u[11] = force_feet ? 1.0f : 0.0f;
+    u[0] = s.tint[0]; u[1] = s.tint[1]; u[2] = s.tint[2]; u[3] = s.enabled ? 1.0f : 0.0f;
+    u[4] = s.denier; u[5] = s.fresnel_power; u[6] = s.fresnel_edge; u[7] = s.transmission;
+    u[8] = s.rest_height; u[9] = 0.018f; u[10] = s.sheen; u[11] = force_feet ? 1.0f : 0.0f;
+    u[12] = s.height_l; u[13] = s.height_r;
+    u[14] = modular_stocking_bunch(&s, STOCKING_LEG_LEFT);
+    u[15] = modular_stocking_bunch(&s, STOCKING_LEG_RIGHT);
     glBindBuffer(GL_UNIFORM_BUFFER, d->ubo_stocking);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, 64, u);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
@@ -883,8 +887,9 @@ void draw_gl_set_stockings(DrawGL *d, const StockingState *s)
 {
     if (!d || !s) return;
     d->modular.stockings = *s;
+    modular_stocking_normalize(&d->modular.stockings);
     int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_STOCKINGS);
-    if (li >= 0) d->modular.visible[li] = s->enabled ? 1 : 0;
+    if (li >= 0) d->modular.visible[li] = d->modular.stockings.enabled ? 1 : 0;
 }
 void draw_gl_get_stockings(const DrawGL *d, StockingState *s)
 {
@@ -898,6 +903,15 @@ void draw_gl_apply_stocking_preset(DrawGL *d, int preset)
     modular_stocking_apply_preset(&d->modular.stockings, preset);
     int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_STOCKINGS);
     if (li >= 0) d->modular.visible[li] = d->modular.stockings.enabled ? 1 : 0;
+}
+void draw_gl_set_stocking_pull(DrawGL *d, float left_h, float right_h)
+{
+    if (!d) return;
+    modular_stocking_set_leg_height(&d->modular.stockings, STOCKING_LEG_LEFT, left_h);
+    modular_stocking_set_leg_height(&d->modular.stockings, STOCKING_LEG_RIGHT, right_h);
+    d->modular.stockings.enabled = 1;
+    int li = modular_layer_index_by_id(&d->modular, MODULAR_ID_STOCKINGS);
+    if (li >= 0) d->modular.visible[li] = 1;
 }
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }

@@ -286,6 +286,24 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeApplyStockingPreset(handle, preset);
     }
 
+    public synchronized void setStockingPull(float leftHeight, float rightHeight) {
+        if (handle != 0L) nativeSetStockingPull(handle, leftHeight, rightHeight);
+    }
+
+    public synchronized float[] getStockingPull() {
+        if (handle == 0L) return new float[4];
+        float[] v = nativeGetStockingPull(handle);
+        return (v != null && v.length == 4) ? v : new float[4];
+    }
+
+    public synchronized int stockingHit(float nx, float ny) {
+        return handle != 0L ? nativeStockingHit(handle, nx, ny) : 0;
+    }
+
+    public synchronized int stockingDrag(int leg, float dy) {
+        return handle != 0L ? nativeStockingDrag(handle, leg, dy) : 0;
+    }
+
     public synchronized int getMode() {
         return handle != 0L ? nativeMode(handle) : MODE_NONE;
     }
@@ -705,4 +723,8 @@ public final class NativeDollEngine {
                                                   float tintR, float tintG, float tintB);
     private static native float[] nativeGetStockings(long h);
     private static native void nativeApplyStockingPreset(long h, int preset);
+    private static native void nativeSetStockingPull(long h, float leftH, float rightH);
+    private static native float[] nativeGetStockingPull(long h);
+    private static native int nativeStockingHit(long h, float nx, float ny);
+    private static native int nativeStockingDrag(long h, int leg, float dy);
 }
