@@ -1850,14 +1850,17 @@ def transfer_calf_weights(pos, bones, wgts, body):
 
 
 def smooth_knee_weights(pos, bones, wgts, tris):
-    """Average leg weights across the knee so a bent pose cannot open a ring."""
+    """Average leg weights across the knee so a bent pose cannot open a ring.
+
+    More iterations and a wider band keep the knee continuous under large bends.
+    """
     adj = [[] for _ in range(len(pos))]
     for a, b, c in tris:
         adj[int(a)].extend((int(b), int(c)))
         adj[int(b)].extend((int(a), int(c)))
         adj[int(c)].extend((int(a), int(b)))
-    mask = (np.abs(pos[:, 0]) > 0.03) & (np.abs(pos[:, 0]) < 0.20) & (pos[:, 1] > 0.40) & (pos[:, 1] < 0.66)
-    for _ in range(6):
+    mask = (np.abs(pos[:, 0]) > 0.03) & (np.abs(pos[:, 0]) < 0.22) & (pos[:, 1] > 0.36) & (pos[:, 1] < 0.70)
+    for _ in range(12):
         nxt_b = bones.copy()
         nxt_w = wgts.copy()
         for i in np.where(mask)[0]:
@@ -1866,7 +1869,7 @@ def smooth_knee_weights(pos, bones, wgts, tris):
             acc = _weight_dict(bones[i], wgts[i])
             for j in adj[i]:
                 for bone, w in _weight_dict(bones[j], wgts[j]).items():
-                    acc[bone] = acc.get(bone, 0.0) + 0.55 * w
+                    acc[bone] = acc.get(bone, 0.0) + 0.70 * w
             nxt_b[i], nxt_w[i] = _store_weight_dict(acc)
         bones, wgts = nxt_b, nxt_w
     print(f"smoothed knee weight verts={int(mask.sum())}")
