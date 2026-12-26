@@ -183,7 +183,8 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
         o[3] = nx; o[4] = ny; o[5] = nz;
         o[6] = nx; o[7] = ny; o[8] = nz;
         o[9] = v->uv[0];
-        o[10] = v->uv[1];
+        /* Pack UV0 + texture upload are top-origin; baked porcelain UV was sampled bottom-origin. */
+        o[10] = 1.0f - v->uv[1];
         o[11] = v->blush;
         o[12] = v->ow;
     }

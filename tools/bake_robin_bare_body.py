@@ -2721,9 +2721,8 @@ def fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris):
         if y1 < 0.230 and abs(cx) > 0.04 and xspan > 0.015:
             kept += 1
             continue
-        if y0 > 1.22 and xspan > 0.04:
-            kept += 1
-            continue
+        # v3.9.5: the donor neck top ring is closed with a hidden inside-head cap.
+        # Zero open edges are required by the watertight rule; weld seam count = 0.
         if len(loop) < 3:
             continue
         cpos = np.mean(pos[loop], axis=0)
