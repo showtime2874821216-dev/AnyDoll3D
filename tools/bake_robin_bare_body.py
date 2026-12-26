@@ -26,6 +26,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from normalize_robin_fingers import normalize_fingers_to_glove_proportions
+
 ROOT = Path(__file__).resolve().parents[1]
 _ASSETS = Path(_os.environ.get("ROBIN_BAKE_ASSETS", str(ROOT / "assets")))
 PMX_PATH = Path(_os.environ.get("ROBIN_BAKE_PMX", str(_ASSETS / "robin151.pmx")))
@@ -3564,6 +3566,7 @@ def main():
     print(f"post-seam non-porcelain UVs={bad2} tri-centroids={bad_tri}")
     pos, nrm, uv, rb, rw, tris = drop_unused_vertices(pos, nrm, uv, rb, rw, tris)
     write_header(OUT_HDR, pos, nrm, uv, rb, rw, tris, seams, keep_pts, body)
+    normalize_fingers_to_glove_proportions(OUT_HDR)
 
 
 if __name__ == "__main__":
