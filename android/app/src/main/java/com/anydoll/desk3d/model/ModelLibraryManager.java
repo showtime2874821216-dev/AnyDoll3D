@@ -28,6 +28,7 @@ import java.util.zip.ZipInputStream;
  */
 public final class ModelLibraryManager {
     private static final String TAG = "AnyDollLib";
+    private static final long ROBIN_HEAD_ATLAS_BYTES = 4096L * 2048L * 4L + 32L;
     public static final String PREFS_NAME = "anydoll_desk3d_prefs";
     public static final String KEY_ACTIVE_ID = "active_model_id";
     public static final String KEY_MODELS_JSON = "models_json";
@@ -238,7 +239,43 @@ public final class ModelLibraryManager {
     }
 
     public static ModelEntry ensureMaterialized(Context ctx, ModelEntry e) {
+        if (e != null && ModelEntry.TYPE_ROBIN.equals(e.type)) {
+            ensureRobinHeadAtlas(ctx, e.dirPath);
+        }
         return e;
+    }
+
+    /** Copies the 4096x2048 donor-head RTEX from APK assets into an imported Robin pack dir.
+     *  Existing downloads from before this patch do not contain it; the native loader now
+     *  needs donor_head_atlas.rtex next to robin.pack or t_head samples white. */
+    public static void ensureRobinHeadAtlas(Context ctx, String dirPath) {
+        if (ctx == null || dirPath == null || dirPath.isEmpty()) return;
+        File dir = new File(dirPath);
+        if (!dir.isDirectory()) return;
+        File out = new File(dir, "donor_head_atlas.rtex");
+        if (out.isFile() && out.length() == ROBIN_HEAD_ATLAS_BYTES) return;
+        File tmp = new File(dir, "donor_head_atlas.rtex.tmp");
+        try (InputStream in = ctx.getAssets().open("donor_head_atlas.rtex");
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed extracting donor_head_atlas.rtex: " + t.getMessage());
+            tmp.delete();
+            return;
+        }
+        if (out.exists() && !out.delete()) {
+            Log.w(TAG, "Cannot replace old donor_head_atlas.rtex");
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(out)) {
+            Log.w(TAG, "Cannot move donor_head_atlas.rtex into " + dir);
+            tmp.delete();
+            return;
+        }
+        Log.i(TAG, "Extracted donor_head_atlas.rtex (" + out.length() + " bytes)");
     }
 
     public static ModelEntry builtinDemo() {

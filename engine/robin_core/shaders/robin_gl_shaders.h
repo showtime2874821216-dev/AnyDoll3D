@@ -86,6 +86,7 @@ static const char *const ROBIN_GL_FS_COMMON_A =
     "};\n"
     "uniform sampler2D t_main, t_light, t_other, t_other2;\n"
     "uniform sampler2D t_mc0, t_mc1, t_mc2, t_mc3, t_mc4, t_shadow;\n"
+    "uniform sampler2D t_head;\n"
     "uniform int u_shadow_taps;\n"
     "in vec3 v_wpos, v_wn; in vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
     "layout(location=0) out vec4 frag_color;\n"

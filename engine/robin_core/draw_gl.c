@@ -8,8 +8,11 @@
 #include <string.h>
 #include "draw_gl.h"
 #include "shaders/robin_gl_shaders.h"
+static int qa_hair_hidden(void);
+static int qa_hide_all_native(void);
 
 #define ROBIN_MAX_TEX 128
+#define ROBIN_HEAD_TEX 120
 #define ROBIN_MAX_MAT ROBIN_SCENE_MAX_MAT
 #define ROBIN_FILTER_RADIUS 1.5f
 
@@ -217,7 +220,7 @@ static GLuint compile_sh(GLenum type, const char *const *parts, int n, const cha
 
 static GLuint link_prog(GLuint vs, GLuint fs, const char *lbl, char *err, size_t el)
 {
-    static const char *const SAMP[11] = { "t_main","t_light","t_other","t_other2","t_mc0","t_mc1","t_mc2","t_mc3","t_mc4","t_shadow","t_color" };
+    static const char *const SAMP[12] = { "t_main","t_light","t_other","t_other2","t_mc0","t_mc1","t_mc2","t_mc3","t_mc4","t_shadow","t_color","t_head" };
     GLuint p = glCreateProgram();
     if (!p) { set_err(err, el, "glCreateProgram %s", lbl); return 0; }
     glAttachShader(p, vs); glAttachShader(p, fs); glLinkProgram(p);
@@ -229,7 +232,7 @@ static GLuint link_prog(GLuint vs, GLuint fs, const char *lbl, char *err, size_t
     GLuint bi = glGetUniformBlockIndex(p, "Frame"); if (bi != GL_INVALID_INDEX) glUniformBlockBinding(p, bi, 0);
     bi = glGetUniformBlockIndex(p, "Mat");          if (bi != GL_INVALID_INDEX) glUniformBlockBinding(p, bi, 1);
     glUseProgram(p);
-    for (int i = 0; i < 11; i++) { GLint l = glGetUniformLocation(p, SAMP[i]); if (l >= 0) glUniform1i(l, i == 10 ? 0 : i); }
+    for (int i = 0; i < 12; i++) { GLint l = glGetUniformLocation(p, SAMP[i]); if (l >= 0) glUniform1i(l, i == 10 ? 0 : i); }
     glUseProgram(0);
     return p;
 }
@@ -296,11 +299,17 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "void main() {\n"
         "    /* Match Body_1 Zone-2 skin: same UV0 island, LightTex normal map, and mip bias as the calf. */\n"
         "    vec2 uv0 = v_uv.xy;\n"
-        "    vec3 leg_alb = texture(t_main, uv0, -0.45).rgb * m_color.rgb;\n"
+        "    float ishead = step(1.0, uv0.x);\n"
+        "    vec2 uvh = clamp(uv0 - vec2(ishead, 0.0), vec2(0.0), vec2(1.0));\n"
+        "    vec3 hcol = texture(t_head, uvh, -0.25).rgb;\n"
+        "    /* 1.51 authored head atlas (颜/发/脖子) is already lit art. Use its colors directly;\n"
+        "       feeding them through the body skin toon normal bands made face/neck wrinkles. */\n"
+        "    if (ishead > 0.5) { frag_color = vec4(hcol, 1.0); return; }\n"
+        "    vec3 leg_alb = mix(texture(t_main, uv0, -0.45).rgb, hcol, ishead) * m_color.rgb;\n"
         "    float blush = sat(v_uv.z);\n"
         "    vec3 alb = mix(leg_alb, leg_alb * vec3(1.03, 0.87, 0.88), blush * 0.45);\n"
-        "    vec3 Nt = texture(t_light, uv0, -0.35).rgb;\n"
-        "    float bump = m_f0.x, nx = (sat(Nt.r)*2.0-1.004)*bump, ny = (sat(Nt.g)*2.0-1.004)*bump;\n"
+        "    vec3 Nt = texture(t_light, mix(uv0, vec2(0.3205539, 0.7308309), ishead), -0.35).rgb;\n"
+        "    float bump = m_f0.x * (1.0 - ishead), nx = (sat(Nt.r)*2.0-1.004)*bump, ny = (sat(Nt.g)*2.0-1.004)*bump;\n"
         "    float nz = sqrt(max(1.0 - min(nx*nx + ny*ny, 1.0), 0.0));\n"
         "    vec3 nv = safe_norm(v_wn), T = safe_norm(v_wt.xyz);\n"
         "    vec3 npert = safe_norm(normal_map(vec3(nx, ny, nz), T, v_wt.w, nv));\n"
@@ -308,7 +317,8 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float NdL = dot(npert, L);\n"
         "    const int zi = 2;\n"
         "    vec4 w03; vec3 w46; band_terms(NdL, max(z_p1[zi].x, 1e-5), w03, w46);\n"
-        "    float vis = shadow_vis_b(v_wpos, NdL, 0.003);\n"
+        "    /* Head/neck region uses clean toon bands (no shadow-map stair artifacts); body keeps its shadows. */\n"
+        "    float vis = (ishead > 0.5 || v_wpos.z > 1.23) ? 1.0 : shadow_vis_b(v_wpos, NdL, 0.003);\n"
         "    vis = (vis >= 0.0 && vis <= 1.0) ? vis : 1.0;\n"
         "    float lit = sat(vis * 2.0 - 1.0), mid = sat(min(vis * 2.0, 2.0 - vis * 2.0)), shd = max(1.0 - lit - mid, 0.0);\n"
         "    float lm = lit + mid, upper = (w03.w + w46.x) + (w46.y + w46.z);\n"
@@ -854,6 +864,8 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         geom_pack_shell_ib(pk, sh_cpu);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
+        if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
             if (sd->pass) for (uint32_t k = 0; k < sd->index_count; k++) sh_cpu[sd->index_start + k] += (uint32_t)sd->base_vertex;
         }
     }
@@ -1266,7 +1278,26 @@ int draw_gl_upload_textures_rtex(DrawGL *d, const BodyPack *pk, char *err, size_
         if (body_texture_read(path, &w, &h, &fl, buf, (size_t)maxp * 4) != 0) { free(buf); set_err(err, el, "cannot read %s", path); return -1; }
         draw_gl_set_texture_rgba(d, (int)i, (int)w, (int)h, ((bt->flags | fl) & BODY_TEX_SRGB) != 0, buf);
     }
+    if (draw_gl_upload_head_atlas(d, pk, err, el) != 0) { free(buf); return -1; }
     free(buf); return 0;
+}
+
+/* Android's Java texture loop uploads only the 17 pack textures; this helper is
+ * also called from anydoll_gl_init so t_head=slot 120 actually gets its atlas. */
+int draw_gl_upload_head_atlas(DrawGL *d, const BodyPack *pk, char *err, size_t el)
+{
+    if (!d || !pk) { set_err(err, el, "null DrawGL/BodyPack"); return -1; }
+    /* 4096x2048 top-origin RTEX (4x2 cells of 1024). body_texture_read only
+     * accepts RTEX; a .ppm here silently failed and left t_head on t_main/white. */
+    char hp[700]; snprintf(hp, sizeof hp, "%s/donor_head_atlas.rtex", pk->dir);
+    const size_t hcap=(size_t)4096*2048*4; uint32_t hw=0, hh=0, hf=0;
+    uint8_t *hb=(uint8_t*)malloc(hcap);
+    if (!hb || body_texture_read(hp, &hw, &hh, &hf, hb, hcap) != 0) {
+        free(hb); set_err(err, el, "cannot read %s", hp); return -1;
+    }
+    draw_gl_set_texture_rgba(d, ROBIN_HEAD_TEX, (int)hw, (int)hh, 1, hb);
+    free(hb);
+    return 0;
 }
 
 int draw_gl_resize(DrawGL *d, int width, int height)
@@ -1360,6 +1391,8 @@ int draw_gl_skirt_visible(const DrawGL *d)
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
+static int qa_hair_hidden(void){static int v=-1; if(v<0){const char*e=getenv("ROBIN_HIDE_HAIR"); v=(e&&e[0]=='1')?1:0;} return v;}
+static int qa_hide_all_native(void){static int v=-1; if(v<0){const char*e=getenv("ROBIN_QA_NATIVE_OFF"); v=(e&&e[0]=='1')?1:0;} return v;}
 static void apply_cull(int c) { if (c == CULL_NONE) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(c == CULL_FRONT ? GL_FRONT : GL_BACK); } }
 
 static void bind_slot(const DrawGL *d, const SlotDraw *sd, int pt_light)
@@ -1372,6 +1405,9 @@ static void bind_slot(const DrawGL *d, const SlotDraw *sd, int pt_light)
         glBindTexture(GL_TEXTURE_2D, ok ? d->tex[ti] : fallback);
         glBindSampler((GLuint)i, (i == 1 && pt_light) ? d->samp_nearest : (ok && !d->tex_has_mip[ti] ? d->samp_lin_nomip : d->samp_lin));
     }
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 11));
+    glBindTexture(GL_TEXTURE_2D, d->tex[ROBIN_HEAD_TEX] ? d->tex[ROBIN_HEAD_TEX] : d->tex_white);
+    glBindSampler(11, d->tex_has_mip[ROBIN_HEAD_TEX] ? d->samp_lin : d->samp_lin_nomip);
 }
 
 static void draw_slot(const SlotDraw *sd)
@@ -1469,6 +1505,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glUseProgram(d->prog[P_SHADOW]); glBindVertexArray(main_vao);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
+        if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
             if (sd->pass == 0 && !sd->eye && sd->index_count && !d->mat_hidden[sd->material]) draw_slot(sd);
         }
         if (draw_feet) {
@@ -1496,6 +1534,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glBindVertexArray(main_vao);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
+        if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
         if (sd->pass != 0 || sd->eye || !sd->index_count || d->mat_hidden[sd->material]) continue;
         apply_cull(sd->cull); bind_slot(d, sd, 0);
         if (sd->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
@@ -1526,6 +1566,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (d->loc_taps_outline >= 0) glUniform1i(d->loc_taps_outline, d->profile.shadow_taps);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
+        if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
             if (!sd->pass || !sd->index_count || d->mat_hidden[sd->material]) continue;
             bind_slot(d, sd, 0);
             if (d->loc_outline_is_face >= 0) glUniform1i(d->loc_outline_is_face, sd->shader == BODY_SHADER_FACE ? 1 : 0);
@@ -1556,6 +1598,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glUseProgram(d->prog[P_EYE]);
     for (int s = 0; s < d->sc.n_slots; s++) {
         const SlotDraw *sd = &d->sc.slots[s];
+        if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
         if (sd->pass == 0 && sd->eye && sd->index_count && !d->mat_hidden[sd->material]) { apply_cull(sd->cull); bind_slot(d, sd, 1); draw_slot(sd); }
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);

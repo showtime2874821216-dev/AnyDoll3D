@@ -388,6 +388,11 @@ int anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char 
         e->robin_gl = draw_gl_create(&e->robin_pk, e->robin_look_side, e->robin_look_len,
                                      e->width, e->height, init_tier, NULL, err, errlen);
         if (!e->robin_gl) return -1;
+        /* Android uploads pack textures from Java, not draw_gl_upload_textures_rtex().
+         * Load the donor-head atlas here or t_head falls back to white on device. */
+        if (draw_gl_upload_head_atlas(e->robin_gl, &e->robin_pk, err, errlen) != 0) {
+            draw_gl_destroy(e->robin_gl); e->robin_gl = NULL; return -1;
+        }
         draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
         apply_robin_bg(e);
         apply_quality_internal(e);
