@@ -9,6 +9,11 @@ BUILD_TOOLS="${BUILD_TOOLS:-$SDK_DIR/build-tools/35.0.0}"
 PLATFORM_JAR="$SDK_DIR/platforms/android-35/android.jar"
 OUT_DIR="${1:-$ROOT_DIR/dist}"
 WORK_DIR="${WORK_DIR:-/tmp/anydoll3d_apk_build}"
+GRADLE_FILE="$ROOT_DIR/android/app/build.gradle"
+VERSION_CODE="$(sed -n 's/.*versionCode \([0-9][0-9]*\).*/\1/p' "$GRADLE_FILE" | head -n 1)"
+VERSION_NAME="$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" "$GRADLE_FILE" | head -n 1)"
+: "${VERSION_CODE:?cannot read versionCode from build.gradle}"
+: "${VERSION_NAME:?cannot read versionName from build.gradle}"
 
 mkdir -p "$OUT_DIR" "$WORK_DIR/res_compiled" "$WORK_DIR/gen" "$WORK_DIR/classes" "$WORK_DIR/dex" "$WORK_DIR/apk_root/lib/arm64-v8a"
 
@@ -53,8 +58,8 @@ fi
   --java "$WORK_DIR/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 25 \
-  --version-name "3.9.3" \
+  --version-code "$VERSION_CODE" \
+  --version-name "$VERSION_NAME" \
   "${ASSETS_ARGS[@]}" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res_compiled/res.zip"
@@ -79,7 +84,7 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=AnyDoll3D,O=AnyDoll3D,C=CN" >/dev/null 2>&1
 fi
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$WORK_DIR/unaligned.apk" "$WORK_DIR/aligned.apk"
-APK_OUT="$OUT_DIR/AnyDoll3D_v3.9.3_arm64_debug.apk"
+APK_OUT="$OUT_DIR/AnyDoll3D_v${VERSION_NAME}_arm64_debug.apk"
 "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey --out "$APK_OUT" "$WORK_DIR/aligned.apk"
 "$BUILD_TOOLS/apksigner" verify --verbose "$APK_OUT"
