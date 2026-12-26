@@ -321,7 +321,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
         "    /* Native neck renders warmer and brighter than this graft path. */\n"
-        "    col *= vec3(1.045, 1.068, 1.038);\n"
+        "    col *= vec3(1.038, 1.059, 1.031);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const FS_FEET_OUTLINE =
@@ -591,29 +591,22 @@ static void flatten_neck_weld(DrawGL *d, const BodyPack *pk, const BodyFrame *fr
     }
     cx /= (float)cn; cy /= (float)cn; cz /= (float)cn;
 
-    /* Force a flat horizontal cut. The native collar rim is curved; projecting
-     * each seam vert onto the neck-axis plane still follows that curve.
-     * Compute one average height, then snap every seam vert to that height. */
-    float avg_h = 0.f;
-    int hn = 0;
-    for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
-        uint32_t rv = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s];
-        if (rv >= nv) continue;
-        avg_h += d->dyn_cpu[13 * (size_t)rv + 1];
-        hn++;
-    }
-    if (hn > 0) avg_h /= (float)hn;
-
+    /* Pull every kept neck vert on the graft side of the plane onto the ring,
+     * including the front flaps that otherwise hang below the weld. */
     for (uint32_t v = 0; v < nv; v++) {
         if (!keep[v]) continue;
         float *rd = d->dyn_cpu + 13 * (size_t)v;
+        float along = (rd[0] - cx) * ax + (rd[1] - cy) * ay + (rd[2] - cz) * az;
         int seam = 0;
         for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
             if ((uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s] == v) { seam = 1; break; }
         }
+        /* Move only the welded rim. Pulling every vert below the plane
+         * collapsed the front collar and opened the neck. */
         if (seam) {
-            /* Snap Y to the average ring height, keep X/Z. */
-            rd[1] = avg_h;
+            rd[0] -= ax * along;
+            rd[1] -= ay * along;
+            rd[2] -= az * along;
             dist[v] = 0;
         }
     }
@@ -737,63 +730,6 @@ static void flatten_neck_weld(DrawGL *d, const BodyPack *pk, const BodyFrame *fr
         rd[10] = rd[3]; rd[11] = rd[4]; rd[12] = rd[5];
     }
     free(keep); free(dist); free(queue); free(next);
-}
-
-/* Horizontal neck seam (v3.9.4).
- *
- * The native neck rim (ROBIN_BB_SEAM_ROBIN_VT) climbs the side of the neck, so the
- * welded graft seam reads as an arc instead of the flat cut drawn in the spec.  After
- * the native skinned VB is built, project the rim + a smooth falloff band onto the
- * horizontal plane (mean rim height).  The graft seam verts copy these positions in
- * bare_body_skin(), so both sides of the seam land on the same straight line. */
-static void flatten_neck_seam_runtime(DrawGL *d, const BodyPack *pk, const BodyFrame *fr)
-{
-    if (!d || !pk || !fr || !fr->deform || !d->dyn_cpu || pk->n_meshes == 0) return;
-    const BodyMesh *m0 = &pk->meshes[0];
-    uint32_t nv = pk->n_verts;
-    if (ROBIN_BB_NSEAM < 8) return;
-    float ysum = 0.f; int yn = 0;
-    for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
-        uint32_t vt = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s] + m0->vert0;
-        if (vt >= nv) continue;
-        ysum += d->dyn_cpu[13 * (size_t)vt + 1];
-        yn++;
-    }
-    if (yn < 8) return;
-    float y_cut = ysum / (float)yn;
-    const float band = 0.024f;
-    /* 1) exact plane for the seam ring itself */
-    for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
-        uint32_t vt = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s] + m0->vert0;
-        if (vt >= nv) continue;
-        d->dyn_cpu[13 * (size_t)vt + 1] = y_cut;
-    }
-    /* 2) smooth falloff band over the kept native neck verts (radial + height gate
-     *    so the jaw and shoulders stay untouched) */
-    float cx = 0.f, cz = 0.f;
-    {
-        float sx = 0.f, sz = 0.f; int n = 0;
-        for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
-            uint32_t vt = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s] + m0->vert0;
-            if (vt >= nv) continue;
-            sx += d->dyn_cpu[13 * (size_t)vt + 0];
-            sz += d->dyn_cpu[13 * (size_t)vt + 2];
-            n++;
-        }
-        if (n) { cx = sx / (float)n; cz = sz / (float)n; }
-    }
-    for (uint32_t i = 0; i < ROBIN_BB_NKEEP; i++) {
-        uint32_t vt = (uint32_t)ROBIN_BB_KEEP_VT[i] + m0->vert0;
-        if (vt >= nv) continue;
-        float *o = d->dyn_cpu + 13 * (size_t)vt;
-        float rad = sqrtf((o[0] - cx) * (o[0] - cx) + (o[2] - cz) * (o[2] - cz));
-        if (rad > 0.055f) continue;          /* jaw / shoulders / collar */
-        float dy = o[1] - y_cut;
-        if (fabsf(dy) > band) continue;
-        float t = 1.0f - fabsf(dy) / band;
-        t = t * t * (3.0f - 2.0f * t);
-        o[1] = y_cut + dy * (1.0f - t);
-    }
 }
 
 static void sync_neck_outline(DrawGL *d, int bare)
@@ -1449,16 +1385,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     if (d->outfit_dirty) {
         rebuild_outfit_ib(d);
         d->outfit_dirty = 0;
-        /* outfit change alters whether the bare graft + flat neck seam are drawn,
-         * so the native VB must be rebuilt (flatten applied) on this frame. */
-        d->has_vb = 0;
     }
     if (pose_dirty || !d->has_vb) {
         geom_scene_build_vb(&d->sc, pk, fr, d->dyn_cpu);
-        /* Flat horizontal neck seam (v3.9.4): project the native neck rim + band to a
-         * horizontal plane; the graft seam copies these positions in bare_body_skin. */
-        if ((d->outer_hidden || d->skirt_hidden || d->shoes_hidden) && d->vao_body)
-            flatten_neck_seam_runtime(d, pk, fr);
         GLsizeiptr vb_sz = (GLsizeiptr)((size_t)d->n_verts * 13 * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_dyn);
         glBufferData(GL_ARRAY_BUFFER, vb_sz, NULL, GL_STREAM_DRAW);

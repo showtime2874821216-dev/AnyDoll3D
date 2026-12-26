@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Bake Robin 1.51 [20] Arm + [21] Body onto robin.pack rest space.
+"""Bake Robin 1.51 [20] Arm + [21] Body onto robin.pack rest space (v3.9.5).
 
-The native pack stays the character: head, hair, face, clothes, and the
-v3.8.9 bare feet. This script produces the bare-body graft, including the
-1.51 legs down to the ankle loop the bare feet already weld to.
+The native pack supplies head, hair, face, clothes and voice.  The bare body is
+a single 1.51 body+arm shell.  Its complete 22-vertex neck ring now continues
+up under the native jaw (no cut/seam is drawn on the neck); only the native
+head/nape islands above y=1.36 remain.  The old curved collar weld is gone.
 
 Pitfalls handled here:
-  * every grafted vertex, not just seams, is mapped into a porcelain skin island
-    of Robin_Body_Map1_D so interior interpolation cannot pick clothing texels
+  * every graft vertex maps into a porcelain skin island of Body_Map1_D so
+    interior interpolation cannot pick clothing texels
   * MMD Z-flip plus reversed winding, then outward-normal rebuild
   * neck-to-ankle similarity align into robin.pack rest space, then twist/chest/finger weights
-  * gradual joint weights, accessory-hole caps, and seam snap at neck and calves
+  * feet/toes bind to Foot/Toe0 (not Skn_*_Calf_Adv or Pelvis); joint weights
+    are diffused across shoulders/waist/hips and cross-side / cloth leaks are removed
+  * accessory-hole caps and topology-safe manifold cleanup (never weld sub-mm edges)
 """
 from __future__ import annotations
 
 import math
+import os as _os
 import struct
 from collections import defaultdict, deque
 from pathlib import Path
@@ -23,7 +27,6 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-import os as _os
 _ASSETS = Path(_os.environ.get("ROBIN_BAKE_ASSETS", str(ROOT / "assets")))
 PMX_PATH = Path(_os.environ.get("ROBIN_BAKE_PMX", str(_ASSETS / "robin151.pmx")))
 BODY1_BIN = Path(_os.environ.get("ROBIN_BAKE_BODY1", str(_ASSETS / "robin_body1.bin")))
@@ -1102,7 +1105,8 @@ def neck_rim_height(body, rim, p):
 
 
 def cut_graft(pos, nrm, bones, wgts, tris, body, tex):
-    """Keep torso, arms, hands, and continuous legs; drop the donor head and feet."""
+    """v3.9.5: keep the whole 1.51 neck ring; its top sits under the Robin jaw."""
+    return pos, nrm, bones, wgts, tris
     rim = native_neck_rim_points(body, tex)
     keep_v = np.ones(len(pos), dtype=bool)
     for i, p in enumerate(pos):
@@ -1495,7 +1499,8 @@ def bare_foot_ankle_targets(body):
 
 
 def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
-    """Snap neck and ankle rings onto native skin and record runtime weld pairs."""
+    """v3.9.5: no neck weld - the donor neck ring is hidden under the native head."""
+    return pos, uv, []
     keep_ids = np.where(keep_pts)[0]
     # native vertex index (Body_1 local vert) for each point: pick first vert
     pt_to_vt = {}
@@ -1852,17 +1857,14 @@ def transfer_calf_weights(pos, bones, wgts, body):
 
 
 def smooth_knee_weights(pos, bones, wgts, tris):
-    """Average leg weights across the knee so a bent pose cannot open a ring.
-
-    More iterations and a wider band keep the knee continuous under large bends.
-    """
+    """Average leg weights across the knee so a bent pose cannot open a ring."""
     adj = [[] for _ in range(len(pos))]
     for a, b, c in tris:
         adj[int(a)].extend((int(b), int(c)))
         adj[int(b)].extend((int(a), int(c)))
         adj[int(c)].extend((int(a), int(b)))
-    mask = (np.abs(pos[:, 0]) > 0.03) & (np.abs(pos[:, 0]) < 0.22) & (pos[:, 1] > 0.36) & (pos[:, 1] < 0.70)
-    for _ in range(12):
+    mask = (np.abs(pos[:, 0]) > 0.03) & (np.abs(pos[:, 0]) < 0.20) & (pos[:, 1] > 0.40) & (pos[:, 1] < 0.66)
+    for _ in range(6):
         nxt_b = bones.copy()
         nxt_w = wgts.copy()
         for i in np.where(mask)[0]:
@@ -1871,7 +1873,7 @@ def smooth_knee_weights(pos, bones, wgts, tris):
             acc = _weight_dict(bones[i], wgts[i])
             for j in adj[i]:
                 for bone, w in _weight_dict(bones[j], wgts[j]).items():
-                    acc[bone] = acc.get(bone, 0.0) + 0.70 * w
+                    acc[bone] = acc.get(bone, 0.0) + 0.55 * w
             nxt_b[i], nxt_w[i] = _store_weight_dict(acc)
         bones, wgts = nxt_b, nxt_w
     print(f"smoothed knee weight verts={int(mask.sum())}")
@@ -2406,76 +2408,6 @@ def fmt_list(vals, per, cast=str):
     return "\n".join(lines)
 
 
-def flatten_neck_seam_ring(pos, nrm, tris, seams, body):
-    """Put the graft's neck seam loop on ONE horizontal plane (same Y for every ring vert).
-
-    The seam ring follows the native neck-collar rim, which climbs the sides of the neck, so
-    the added ring reads as a curved "collar" instead of a flat cut.  Snap the loop to a given
-    plane and relax the first few rings below it so the neck stays continuous.
-    """
-    neck = [(int(g), int(r)) for g, r in seams if pos[int(g), 1] > 1.22]
-    if len(neck) < 8:
-        print("flatten neck seam: no neck seam found")
-        return pos, nrm
-    ring = [g for g, _ in neck]
-    ys = []
-    for g, r in neck:
-        if 0 <= r < len(body["vt_point"]):
-            ys.append(float(body["pos"][int(body["vt_point"][r]), 1]))
-    if not ys:
-        ys = [float(pos[g, 1]) for g in ring]
-    y_cut = float(np.mean(ys))
-    out = pos.copy()
-    for g in ring:
-        out[g, 1] = y_cut
-    # Relax the next few rings below so the neck surface climbs smoothly to the cut.
-    adj = [[] for _ in range(len(pos))]
-    for a, b, c in tris:
-        adj[int(a)].extend((int(b), int(c)))
-        adj[int(b)].extend((int(a), int(c)))
-        adj[int(c)].extend((int(a), int(b)))
-    locked = set(ring)
-    # BFS rings from seam
-    dist = [-1] * len(pos)
-    q = deque()
-    for g in ring:
-        dist[g] = 0
-        q.append(g)
-    while q:
-        i = q.popleft()
-        if dist[i] >= 5:
-            continue
-        for j in adj[i]:
-            if dist[j] < 0:
-                dist[j] = dist[i] + 1
-                q.append(j)
-    for it in range(8):
-        nxt = out.copy()
-        for i in range(len(pos)):
-            if i in locked:
-                continue
-            d = dist[i]
-            if d < 1 or d > 5:
-                continue
-            if abs(float(out[i, 1]) - y_cut) > 0.05:
-                continue
-            w = 0.35 * (1.0 - (d - 1) / 5.0)
-            acc = np.zeros(3)
-            n = 0
-            for j in adj[i]:
-                if dist[j] == 0 or (0 < dist[j] < d):
-                    acc += out[j]
-                    n += 1
-            if n:
-                nxt[i] = out[i] * (1 - w) + (acc / n) * w
-            # pull the ring's neighbours' Y toward the plane a bit
-            if abs(float(nxt[i, 1]) - y_cut) < 0.03:
-                nxt[i, 1] = float(out[i, 1]) * (1 - w) + y_cut * w
-        out = nxt
-    print(f"flat neck seam y_cut={y_cut:.4f} ring={len(ring)}")
-    return out, nrm
-
-
 def write_header(path, pos, nrm, uv, bones, wgts, tris, seams, keep_pts, body):
     nverts = len(pos)
     nidx = tris.size
@@ -2504,15 +2436,6 @@ def write_header(path, pos, nrm, uv, bones, wgts, tris, seams, keep_pts, body):
     text.append(f"#define ROBIN_BB_NINDICES {nidx}u")
     text.append(f"#define ROBIN_BB_NSEAM {nseam}u")
     text.append(f"#define ROBIN_BB_NKEEP {len(keep_vt)}u")
-    # Horizontal neck cut plane.  The runtime flattens the native neck rim to this Y too,
-    # so the seam is a straight horizontal line (rest space, metres).
-    neck = [(int(g), int(r)) for g, r in seams if pos[int(g), 1] > 1.22]
-    y_list = []
-    for g, r in neck:
-        if 0 <= r < len(body["vt_point"]):
-            y_list.append(float(body["pos"][int(body["vt_point"][r]), 1]))
-    y_cut = float(np.mean(y_list)) if y_list else 0.0
-    text.append(f"#define ROBIN_BB_NECK_CUT_Y {y_cut:.6f}f")
     text.append("static const uint16_t ROBIN_BB_SEAM_BB_IDX[] = {")
     text.append(fmt_list(seam_g, 16) if seam_g else "    0")
     text.append("};")
@@ -2933,7 +2856,7 @@ def diffuse_joint_weights(pos, bones, wgts, tris, seams, passes=10):
     for i, p in enumerate(pos):
         shoulder = 1.08 < p[1] < 1.32 and abs(p[0]) > 0.035
         neck = p[1] > 1.22 and abs(p[0]) < 0.10
-        waist = 0.78 < p[1] < 1.02 and abs(p[0]) < 0.16
+        waist = 0.76 < p[1] < 1.10 and abs(p[0]) < 0.18
         if shoulder or neck or waist:
             mask[i] = True
     for _ in range(passes):
@@ -3051,7 +2974,8 @@ def weld_coincident_seams(pos, nrm, uv, bones, wgts, tris, seams, eps=1e-7):
 
 
 def cover_seam_loops(pos, tris, seams, body, tex):
-    """Every neck and ankle boundary vertex must own a native weld target."""
+    """v3.9.5: no seam loop to cover."""
+    return pos, seams
     pt_to_vt = {}
     for v, p in enumerate(body["vt_point"]):
         pt_to_vt.setdefault(int(p), v)
@@ -3095,160 +3019,6 @@ def cover_seam_loops(pos, tris, seams, body, tex):
     print(f"covered seam boundary verts added={added} total={len(have)} border={len(border)}")
     del keep_ids
     return pos, seams
-
-
-
-def strip_cloth_bone_weights(pos, bones, wgts, body):
-    """Move graft weights off clothing bones (sleeve/skirt/tape/glove...) to skin bones.
-
-    The 1.51 body is bare skin, but its weights were sampled from robin.pack's dressed
-    mesh.  Skn_L_SleeveUA_01 etc. drive cloth that gets hidden when the clothes are
-    removed, so any skin vertex left on a cloth bone tears away from the body.
-    """
-    tc = _os.environ.get("ROBIN_CLOTH_TAGS", "Sleeve,Skirt,Tape,Glove,Cuff,Ribbon,Bow,Bag,Frill")
-    tags = [t.strip() for t in tc.split(",") if t.strip()]
-    cloth = set()
-    for i, nm in enumerate(body["names"]):
-        if any(t in nm for t in tags):
-            cloth.add(i)
-    if not cloth:
-        return bones, wgts
-    # Candidate fallback: nearest "clean" bone by rest head distance, preferring
-    # the same side and a skin-ish name.
-    skin_ok = set()
-    for i, nm in enumerate(body["names"]):
-        if i in cloth:
-            continue
-        if any(k in nm for k in ("Twist", "UpperArm", "Forearm", "ForeArm", "Hand", "Finger",
-                                 "Clavicle", "Spine", "Chest", "Neck", "Head", "Pelvis",
-                                 "Thigh", "Calf", "Foot", "Shin", "Toe")):
-            if "Sleeve" in nm or "Skirt" in nm or "Tape" in nm:
-                continue
-            skin_ok.add(i)
-    heads = body["heads"]
-    cleaned = 0
-    for i in range(len(pos)):
-        acc = _weight_dict(bones[i], wgts[i])
-        moved = 0.0
-        for b in list(acc):
-            if b in cloth:
-                moved += acc.pop(b)
-        if moved <= 1e-5:
-            continue
-        if not acc:
-            # No clean weight left: fall back to the nearest clean bone.
-            p = pos[i]
-            best = min(skin_ok, key=lambda b: float(np.linalg.norm(heads[b] - p))) if skin_ok else 0
-            acc = {best: 1.0}
-        else:
-            # Split the removed weight across the surviving bones proportionally.
-            total = sum(acc.values())
-            if total <= 1e-6:
-                best = min(skin_ok, key=lambda b: float(np.linalg.norm(heads[b] - pos[i]))) if skin_ok else 0
-                acc = {best: 1.0}
-            else:
-                for b in list(acc):
-                    acc[b] += moved * acc[b] / total
-        bones[i], wgts[i] = _store_weight_dict(acc)
-        cleaned += 1
-    print(f"stripped cloth bone weights verts={cleaned} cloth_bones={len(cloth)}")
-    return bones, wgts
-
-
-def smooth_weight_discontinuities(pos, bones, wgts, tris, iterations=6, alpha=0.55, min_jump=0.12):
-    """Diffuse weight jumps across the whole mesh so idle/shoulder poses cannot tear.
-
-    A vertex pair sharing an edge should not differ by >~0.7 in one bone's weight;
-    Laplacian smoothing over all edges removes those cliffs.
-    """
-    adj = [[] for _ in range(len(pos))]
-    for a, b, c in tris:
-        adj[int(a)].extend((int(b), int(c)))
-        adj[int(b)].extend((int(a), int(c)))
-        adj[int(c)].extend((int(a), int(b)))
-    # Only process vertices that actually sit on a big-jump edge, to keep it local.
-    hot = set()
-    for a, b, c in tris:
-        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
-            du = _weight_dict(bones[u], wgts[u])
-            dv = _weight_dict(bones[v], wgts[v])
-            for k in set(du) | set(dv):
-                if abs(du.get(k, 0.0) - dv.get(k, 0.0)) > min_jump:
-                    hot.add(u); hot.add(v)
-                    break
-    if not hot:
-        print("no weight discontinuities to smooth")
-        return bones, wgts
-    hot = np.array(sorted(hot), dtype=int)
-    for it in range(iterations):
-        nb = bones.copy(); nw = wgts.copy()
-        for i in hot:
-            if not adj[i]:
-                continue
-            acc = defaultdict(float)
-            for j in adj[i]:
-                for b, w in _weight_dict(bones[j], wgts[j]).items():
-                    acc[b] += w
-            if not acc:
-                continue
-            n = len(adj[i])
-            avg = {b: w / n for b, w in acc.items()}
-            cur = _weight_dict(bones[i], wgts[i])
-            blended = _blend_weight_dicts(cur, avg, alpha)
-            nb[i], nw[i] = _store_weight_dict(blended)
-        bones, wgts = nb, nw
-    print(f"smooth weight discontinuities verts={len(hot)} iters={iterations}")
-    return bones, wgts
-
-
-def weld_short_edges_to_weights(pos, bones, wgts, tris, eps=0.0010):
-    """Merge ultra-short edges (<eps) so weighted skinning cannot stretch them 20x+.
-
-    These come from the 1.51 donor's dense micro-triangles, scaled down to Robin's
-    rest space.  Their vertices share the same bone set but differ in blend weights,
-    so any rotation of the chest_jiggle/twist bones splits the pair by centimetres.
-    Merging to one vertex with the averaged weights removes the crack completely.
-    """
-    n = len(pos)
-    parent = list(range(n))
-
-    def find(x):
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    for a, b, c in tris:
-        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
-            if np.linalg.norm(pos[u] - pos[v]) < eps:
-                ru, rv = find(u), find(v)
-                if ru != rv:
-                    parent[rv] = ru
-    groups = defaultdict(list)
-    for i in range(n):
-        groups[find(i)].append(i)
-    if all(len(g) == 1 for g in groups.values()):
-        print("no ultra-short edges to weld")
-        return pos, bones, wgts, tris
-    remap = np.zeros(n, dtype=np.int32)
-    new_pos = []; new_b = []; new_w = []
-    for root, members in groups.items():
-        rep = len(new_pos)
-        for m in members:
-            remap[m] = rep
-        new_pos.append(pos[members].mean(axis=0).astype(np.float32))
-        acc = defaultdict(float)
-        for m in members:
-            for b, w in _weight_dict(bones[m], wgts[m]).items():
-                acc[b] += w / len(members)
-        if not acc:
-            acc = {int(bones[members[0], 0]): 1.0}
-        bb, ww = _store_weight_dict(acc)
-        new_b.append(bb); new_w.append(ww)
-    tris = np.asarray([(int(remap[a]), int(remap[b]), int(remap[c])) for a, b, c in tris], np.int32)
-    tris = tris[(tris[:, 0] != tris[:, 1]) & (tris[:, 1] != tris[:, 2]) & (tris[:, 0] != tris[:, 2])]
-    print(f"welded ultra-short edges merged={n - len(new_pos)} verts {n} -> {len(new_pos)} tris -> {len(tris)}")
-    return np.asarray(new_pos, np.float32), np.asarray(new_b), np.asarray(new_w, np.float32), tris, remap
 
 
 def finalize_manifold(pos, nrm, uv, bones, wgts, tris, seams, body, keep_pts, tex):
@@ -3429,6 +3199,53 @@ def seat_collar_shelf(pos, seams, body, keep_pts):
     return out
 
 
+def strip_cloth_bone_influences(pos, bones, wgts, body):
+    """Bare skin must not follow robe/sleeve helper bones that the cloth layer drives."""
+    tags = ('Sleeve', 'Skirt', 'Tape', 'Glove', 'Cuff', 'Ribbon', 'Bow', 'Bag', 'Frill')
+    names = body['names']
+    moved = 0
+    for i in range(len(pos)):
+        acc = _weight_dict(bones[i], wgts[i])
+        drop = [b for b in acc if any(t in (names[b] if 0 <= b < len(names) else '') for t in tags)]
+        if not drop:
+            continue
+        for b in drop:
+            acc.pop(b, None)
+        if not acc:
+            acc = {find_bone(body, 'Bip001 Pelvis'): 1.0}
+        bones[i], wgts[i] = _store_weight_dict(acc)
+        moved += 1
+    print(f'stripped cloth bone influences verts={moved}')
+    return bones, wgts
+
+def strip_cross_side_limb_weights(pos, bones, wgts, body):
+    """Remove opposite-side limb influences that leaked across the crotch during diffusion."""
+    tags = ('Thigh', 'Calf', 'Foot', 'Toe', 'Forearm', 'ForeArm', 'UpperArm', 'UpArm', 'Hand', 'Finger', 'Elbow')
+    names = body['names']
+    moved = 0
+    for i, p in enumerate(pos):
+        side = 'L' if p[0] > 0.02 else ('R' if p[0] < -0.02 else '')
+        if not side:
+            continue
+        opp = 'R' if side == 'L' else 'L'
+        acc = _weight_dict(bones[i], wgts[i])
+        drop = []
+        for b in acc:
+            nm = names[b] if 0 <= b < len(names) else ''
+            if any(t in nm for t in tags) and ((' ' + opp + ' ') in nm or ('_' + opp + '_') in nm):
+                drop.append(b)
+        if not drop:
+            continue
+        for b in drop:
+            acc.pop(b, None)
+        if not acc:
+            # Extremely unlikely: fall back to pelvis for central, else nearest side thigh.
+            acc = {find_bone(body, 'Bip001 Pelvis'): 1.0}
+        bones[i], wgts[i] = _store_weight_dict(acc)
+        moved += 1
+    print(f'stripped cross-side limb weights verts={moved}')
+    return bones, wgts
+
 def bind_feet_and_toes(pos, bones, wgts, body):
     """Keep the foot on the foot bone and the toes on Toe0.
 
@@ -3598,6 +3415,9 @@ def main():
     print(f"PMX ver={ver} verts={len(verts)} bones={len(pmx_bones)}")
     verts = apply_flatfoot_morph(PMX_PATH, verts)
     keep_pts, roots = classify_keep_points(body, tex)
+    # v3.9.5: the 1.51 neck now runs all the way under the jaw; keep only the native
+    # head/nape islands (>=1.36 m), never the old curved collar tube.
+    keep_pts[body['pos'][:, 1] < 1.36] = 0
     bone_map = pmx_to_robin_bone_map(pmx_bones, body)
     pos, nrm, bones, wgts, tris = extract_donor(verts, indices, mats)
     # Weld only identical rest positions. Rounding to 5 decimals glued the groin
@@ -3653,44 +3473,15 @@ def main():
     pos, nrm, uv, rb, rw, tris, seams = finalize_manifold(
         pos, nrm, uv, rb, rw, tris, seams, body, keep_pts, tex
     )
-    # --- skin-weight hardening for the bare graft (v3.9.4) ---
-    # 1) graft skin must never follow robin.pack's clothing bones (sleeve/skirt/tape)
-    rb, rw = strip_cloth_bone_weights(pos, rb, rw, body)
-    # 2) tame weight cliffs (Skn_*_UpArm_Twist01 vs 02 was 0.7 jumps at idle)
-    rb, rw = smooth_weight_discontinuities(pos, rb, rw, tris, iterations=10)
-    # 3) merge the donor's sub-millimetre micro edges so skinning cannot crack them
-    pos, rb, rw, tris, wremap = weld_short_edges_to_weights(pos, rb, rw, tris)
-    nrm = rebuild_normals(pos, tris)
-    uv, _bad = assign_uvs(pos, tex)
-    seams = [(int(wremap[int(g)]), int(r)) for g, r in seams if int(g) < len(wremap)]
-    # re-run the seam pair sync on the merged mesh
-    for gi, rv in seams:
-        if 0 <= gi < len(pos) and 0 <= rv < len(body["vt_point"]):
-            pos[gi] = body["pos"][int(body["vt_point"][rv])]
-    # --- flat horizontal neck seam (v3.9.4) ---
-    # The seam loop followed the climbing native collar rim (y 1.307..1.334), which reads as
-    # a curved "collar" in the app.  Snap the whole loop onto one horizontal plane.
-    pos, nrm = flatten_neck_seam_ring(pos, nrm, tris, seams, body)
-    # flattening pulled ring verts closer together; merge any new sub-millimetre edges
-    pos, rb, rw, tris, wremap2 = weld_short_edges_to_weights(pos, rb, rw, tris)
-    nrm = rebuild_normals(pos, tris)
-    uv, _bad = assign_uvs(pos, tex)
-    seams = [(int(wremap2[int(g)]), int(r)) for g, r in seams if int(g) < len(wremap2)]
-    # re-snap the (possibly merged) ring verts to the native rim X/Z but keep the flat Y
-    neck_y = [float(pos[g, 1]) for g, _ in seams if pos[g, 1] > 1.22]
-    if neck_y:
-        plane = float(np.mean(neck_y))
-        for gi, rv in seams:
-            if pos[gi, 1] > 1.22 and 0 <= rv < len(body["vt_point"]):
-                nat = body["pos"][int(body["vt_point"][rv])]
-                pos[gi, 0] = nat[0]
-                pos[gi, 2] = nat[2]
-                pos[gi, 1] = plane
-    nrm = rebuild_normals(pos, tris)
-    # The seam ring is drawn at the NATIVE rim positions while ring+1 uses graft
-    # weights.  Re-match the ring + neighbours to native weights so the neck seam
-    # cannot open a 4cm gap when the neck bends (smoothing above broke the match).
-    rb, rw = match_seam_weights(pos, rb, rw, seams, body, tris)
+    # v3.9.5 pose hardening: feet were copied onto Skn_*_Calf_Adv (and even Pelvis),
+    # so any Toe0/Foot animation stretched toes by up to 77x. Bind them to Foot/Toe0,
+    # then diffuse the remaining shoulder / hips / waist weight cliffs. The old
+    # v3.9.4 approach welded away 2765 vertices and blurred weights globally; do not
+    # use it. Clean the two small residual leaks afterwards instead.
+    rb, rw = bind_feet_and_toes(pos, rb, rw, body)
+    rb, rw = diffuse_joint_weights(pos, rb, rw, tris, seams, passes=10)
+    rb, rw = strip_cross_side_limb_weights(pos, rb, rw, body)
+    rb, rw = strip_cloth_bone_influences(pos, rb, rw, body)
     # re-check UVs after seam snap, including triangle centroids so interior
     # interpolation cannot leave the porcelain island.
     bad2 = 0

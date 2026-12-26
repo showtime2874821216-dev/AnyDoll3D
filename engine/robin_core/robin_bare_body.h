@@ -1,6 +1,6 @@
-/* robin_bare_body.h: 1.51 Arm+Body graft welded onto robin.pack native neck/calf skin.
- * Runtime bit-exact pos/nrm/sdir seam sync from d->dyn_cpu, 4-bone skinning onto
- * robin.pack twist/chest/finger bones, and porcelain UV0 already baked per vertex. */
+/* robin_bare_body.h: complete 1.51 Arm+Body shell; its neck ring tucks under the native jaw.
+ * No collar weld is drawn (NSEAM=0). 4-bone skinning onto robin.pack twist/chest/finger
+ * bones, plus a permanent bone-level fix so feet/toes follow Foot/Toe0 (see bake script). */
 #ifndef ROBIN_BARE_BODY_H
 #define ROBIN_BARE_BODY_H
 
@@ -101,23 +101,13 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             if (neck > hide) hide = neck;
             v->ow = 0.502f * (1.0f - hide);
             /* Feet keep a short hull. A calf-width outline crosses the toe gaps
-             * and the coincident back faces show through as brown clumps.
-             * Stronger attenuation on thin toe geometry. */
-            if (v->pos[1] < 0.200f) {
+             * and the coincident back faces show through as brown clumps. */
+            if (v->pos[1] < 0.175f) {
                 float foot = 1.0f;
-                if (v->pos[1] > 0.060f) foot = (0.200f - v->pos[1]) / 0.140f;
+                if (v->pos[1] > 0.080f) foot = (0.175f - v->pos[1]) / 0.095f;
                 if (foot < 0.0f) foot = 0.0f;
                 if (foot > 1.0f) foot = 1.0f;
-                v->ow *= 1.0f - 0.90f * foot;
-            }
-            /* Wrist / mid-forearm is thin. A full outline extrudes through the
-             * arm and reads as a dark jagged ring. */
-            if (v->pos[1] > 0.70f && v->pos[1] < 1.05f && ax > 0.28f && ax < 0.42f) {
-                float wrist = 1.0f;
-                if (v->pos[1] > 0.85f) wrist = (1.05f - v->pos[1]) / 0.20f;
-                if (wrist < 0.0f) wrist = 0.0f;
-                if (wrist > 1.0f) wrist = 1.0f;
-                v->ow *= 1.0f - 0.65f * wrist;
+                v->ow *= 1.0f - 0.75f * foot;
             }
         }
         float wsum = 0.0f;
@@ -287,7 +277,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
             }
             free(dist); free(queue);
         }
-        if (1 && m->nbr && m->nbr_off) {
+        if (0 && m->nbr && m->nbr_off) {
             uint8_t *seam = (uint8_t *)calloc(m->n_verts, 1);
             int *dist = (int *)malloc((size_t)m->n_verts * sizeof(int));
             uint32_t *queue = (uint32_t *)malloc((size_t)m->n_verts * sizeof(uint32_t));
@@ -329,7 +319,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
                             n++;
                         }
                         if (!n) continue;
-                        float t = 0.15f * (1.0f - (float)(ring - 1) / 4.0f);
+                        float t = 0.42f * (1.0f - (float)(ring - 1) / 4.0f);
                         next[3 * i + 0] = o[0] * (1.0f - t) + (ax / (float)n) * t;
                         next[3 * i + 1] = o[1] * (1.0f - t) + (ay / (float)n) * t;
                         next[3 * i + 2] = o[2] * (1.0f - t) + (az / (float)n) * t;
