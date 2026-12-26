@@ -98,8 +98,13 @@ public final class RootWallpaperApplier {
         script.append("HELPER_RC=$?\n");
         script.append("echo \"HELPER_RC=$HELPER_RC\"\n");
         script.append("sleep 0.35\n");
+        /* MagicOS SystemUI keeps drawing FLAG_LOCK ImageWallpaper while this key stays static_wallpaper. */
+        script.append("settings put secure lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
+        script.append("settings put system lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
+        script.append("echo \"LOCK_TYPE_SEC=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        script.append("echo \"LOCK_TYPE_SYS=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"---DUMPSYS---\"\n");
-        script.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+        script.append("dumpsys wallpaper 2>&1 | head -n 160\n");
 
         ShellOut out = runSu(script.toString(), 15000);
         String log = out.output;
@@ -115,17 +120,21 @@ public final class RootWallpaperApplier {
         boolean lockHasStaticImage = false;
         boolean lockHasOurService = false;
         String lowerDump = dumpSection.toLowerCase();
-        int lockIdx = lowerDump.indexOf("mlockwallpapermap");
+        int lockIdx = lowerDump.indexOf("lock wallpaper state");
+        if (lockIdx < 0) lockIdx = lowerDump.indexOf("mlockwallpapermap");
         if (lockIdx < 0) lockIdx = lowerDump.indexOf("lock wallpaper");
         if (lockIdx >= 0) {
-            String lockPart = dumpSection.substring(lockIdx, Math.min(dumpSection.length(), lockIdx + 900));
+            String lockPart = dumpSection.substring(lockIdx, Math.min(dumpSection.length(), lockIdx + 1400));
             if (lockPart.contains("DollWallpaperService")) {
                 lockHasOurService = true;
-            } else if (lockPart.contains("ImageWallpaper") || lockPart.contains("wallpaper_lock")) {
+            }
+            if (lockPart.contains("ImageWallpaper") || lockPart.contains("mBindSource=SET_STATIC")
+                    || lockPart.contains("wallpaper_lock")) {
                 lockHasStaticImage = true;
             }
         }
-        boolean lockLiveOk = homeBound && (lockHasOurService || !lockHasStaticImage);
+        boolean helperLockLive = log.contains("LOCK_LIVE_BOUND=true");
+        boolean lockLiveOk = homeBound && (lockHasOurService || helperLockLive) && !lockHasStaticImage;
 
         boolean lockStaticSynced = false;
         if (homeBound && !lockLiveOk && syncLockStaticIfBlocked && live3dSnapshot != null && !live3dSnapshot.isRecycled()) {
@@ -185,13 +194,18 @@ public final class RootWallpaperApplier {
         sb.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
           .append(RootWallpaperHelper.class.getName()).append(" inspect 2>&1\n");
         sb.append("echo '=== DUMPSYS WALLPAPER ==='\n");
-        sb.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+        sb.append("dumpsys wallpaper 2>&1 | head -n 180\n");
         sb.append("echo '=== /data/system/users/0/wallpaper* ==='\n");
         sb.append("ls -la /data/system/users/0/wallpaper* 2>&1\n");
-        sb.append("cat /data/system/users/0/wallpaper_info.xml 2>&1 | head -n 40\n");
-        sb.append("echo '=== SETTINGS (wall/lock/magaz) ==='\n");
-        sb.append("settings list system 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
-        sb.append("settings list secure 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
+        sb.append("echo '=== wallpaper_info.xml (text dump) ==='\n");
+        sb.append("(cat /data/system/users/0/wallpaper_info.xml 2>/dev/null | tr -cd '\\11\\12\\15\\40-\\176' | head -c 4000; echo)\n");
+        sb.append("echo '=== SETTINGS system (wall/lock/magaz) ==='\n");
+        sb.append("settings list system 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen|lockscreen' | head -n 40\n");
+        sb.append("echo '=== SETTINGS secure (wall/lock/magaz) ==='\n");
+        sb.append("settings list secure 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen|lockscreen' | head -n 40\n");
+        sb.append("echo '=== LOCK TYPE ==='\n");
+        sb.append("echo \"secure.lockscreen_wallpaper_type=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        sb.append("echo \"system.lockscreen_wallpaper_type=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
         ShellOut out = runSu(sb.toString(), 15000);
         return out.output;
     }

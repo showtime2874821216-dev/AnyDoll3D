@@ -158,6 +158,7 @@ static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame 
                 o[0] = rd[0];  o[1] = rd[1];  o[2] = rd[2];
                 o[3] = rd[3];  o[4] = rd[4];  o[5] = rd[5];
                 o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
+                /* UV stays on the baked seam values, which already match calf UV0. */
             }
         }
     }
