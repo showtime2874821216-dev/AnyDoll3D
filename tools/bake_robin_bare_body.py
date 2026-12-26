@@ -27,6 +27,7 @@ import numpy as np
 from PIL import Image
 
 from normalize_robin_fingers import normalize_fingers_to_glove_proportions
+from add_robin_neck_sleeve import add_robin_neck_sleeve
 
 ROOT = Path(__file__).resolve().parents[1]
 _ASSETS = Path(_os.environ.get("ROBIN_BAKE_ASSETS", str(ROOT / "assets")))
@@ -3567,6 +3568,7 @@ def main():
     pos, nrm, uv, rb, rw, tris = drop_unused_vertices(pos, nrm, uv, rb, rw, tris)
     write_header(OUT_HDR, pos, nrm, uv, rb, rw, tris, seams, keep_pts, body)
     normalize_fingers_to_glove_proportions(OUT_HDR)
+    add_robin_neck_sleeve(OUT_HDR)
 
 
 if __name__ == "__main__":
