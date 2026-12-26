@@ -276,9 +276,14 @@ int main(void) {
     anydoll_reset_manual(e);
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
-    const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
-    const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+    const char *robin_pack = "/tmp/robin_assets/robin.pack";
+    const char *robin_look = "/tmp/robin_assets/look.side";
     FILE *chk = fopen(robin_pack, "rb");
+    if (!chk) {
+        robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
+        robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+        chk = fopen(robin_pack, "rb");
+    }
     if (chk) {
         fclose(chk);
         printf("[5/5] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
@@ -306,6 +311,58 @@ int main(void) {
         anydoll_set_camera(e, 0.25f, -1.40f, 2.10f, 0.35f, -0.45f); /* Unlimited close-up zoom! */
         anydoll_get_camera(e, cam);
         assert(fabsf(cam[2] - 2.10f) < 1e-4f);
+        /* Robin virtual layers: shoes, full clothes, outer, skirt. */
+        assert(anydoll_part_count(e) >= 10);
+        int skirt = anydoll_part_count(e) - 1;
+        int outer = anydoll_part_count(e) - 2;
+        int clothes = anydoll_part_count(e) - 3;
+        int shoes = anydoll_part_count(e) - 4;
+        assert(strstr(anydoll_part_name(e, outer), "外套") != NULL);
+        assert(strstr(anydoll_part_name(e, skirt), "裙子") != NULL);
+        assert(strstr(anydoll_part_name(e, clothes), "服装") != NULL);
+        assert(strstr(anydoll_part_name(e, shoes), "鞋子") != NULL);
+        anydoll_set_part_visible(e, clothes, 0);
+        assert(anydoll_part_visible(e, clothes) == 0);
+        assert(anydoll_part_visible(e, shoes) == 0);
+        anydoll_reset_parts(e);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        assert(anydoll_part_visible(e, shoes) == 1);
+        anydoll_set_part_visible(e, outer, 0);
+        assert(anydoll_part_visible(e, outer) == 0);
+        assert(anydoll_part_visible(e, skirt) == 1);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        anydoll_set_part_visible(e, skirt, 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, clothes) == 0);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, skirt, 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, outer) == 1);
+        anydoll_reset_parts(e);
+        /* Same four presets the studio buttons send: 全脱, 脱外套, 脱裙子, 脱鞋露足. */
+        anydoll_set_part_visible(e, clothes, 0);
+        assert(anydoll_part_visible(e, clothes) == 0);
+        assert(anydoll_part_visible(e, outer) == 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, shoes) == 0);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, outer, 0);
+        assert(anydoll_part_visible(e, outer) == 0);
+        assert(anydoll_part_visible(e, skirt) == 1);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, skirt, 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, outer) == 1);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, shoes, 0);
+        assert(anydoll_part_visible(e, shoes) == 0);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        anydoll_reset_parts(e);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        assert(anydoll_part_visible(e, outer) == 1);
+        assert(anydoll_part_visible(e, skirt) == 1);
+        assert(anydoll_part_visible(e, shoes) == 1);
     } else {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }

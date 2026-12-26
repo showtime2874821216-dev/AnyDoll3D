@@ -34,6 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Restore stable signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANYDOLL_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo 'No stable signing secret; using ephemeral debug key'; exit 0; fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/anydoll_signing.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/anydoll_signing.keystore" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

@@ -21,6 +21,7 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
 void draw_gl_destroy(DrawGL *d);
 
 int  draw_gl_upload_textures_rtex(DrawGL *d, const BodyPack *pk, char *err, size_t errlen);
+int  draw_gl_upload_head_atlas(DrawGL *d, const BodyPack *pk, char *err, size_t errlen);
 void draw_gl_set_texture_rgba(DrawGL *d, int tex_idx, int w, int h, int is_srgb, const uint8_t *rgba);
 void draw_gl_bind_tex_for_upload(DrawGL *d, int tex_idx);
 void draw_gl_finish_tex_upload(DrawGL *d, int tex_idx);
@@ -34,6 +35,11 @@ void draw_gl_set_mat_visible(DrawGL *d, int mat_idx, int visible);
 int  draw_gl_mat_visible(const DrawGL *d, int mat_idx);
 void draw_gl_set_shoes_visible(DrawGL *d, int visible);
 int  draw_gl_shoes_visible(const DrawGL *d);
+void draw_gl_set_clothes_visible(DrawGL *d, int visible);
+int  draw_gl_clothes_visible(const DrawGL *d);
+void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skirt);
+int  draw_gl_outer_visible(const DrawGL *d);
+int  draw_gl_skirt_visible(const DrawGL *d);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

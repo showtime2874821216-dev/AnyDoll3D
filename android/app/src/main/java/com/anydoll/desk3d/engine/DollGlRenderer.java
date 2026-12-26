@@ -126,7 +126,11 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public int getPartCount() { return engine.getPartCount(); }
     public String getPartName(int idx) { return engine.getPartName(idx); }
     public boolean isPartVisible(int idx) { return engine.isPartVisible(idx); }
-    public void setPartVisible(int idx, boolean vis) { engine.setPartVisible(idx, vis); }
+    public void setPartVisible(int idx, boolean vis) {
+        /* Flags update immediately. The GLES outfit rebuild runs on the next
+         * onDrawFrame, which is the only thread with a current GL context. */
+        engine.setPartVisible(idx, vis);
+    }
     public void resetParts() { engine.resetParts(); }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }
@@ -323,8 +327,12 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             } else {
-                if (activeOptions.hideShoes && engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, false);
+                if (engine.getPartCount() > 3) {
+                    boolean full = activeOptions.hideClothes;
+                    engine.setPartVisible(engine.getPartCount() - 4, !activeOptions.hideShoes && !full);
+                    engine.setPartVisible(engine.getPartCount() - 3, !full);
+                    engine.setPartVisible(engine.getPartCount() - 2, !full && !activeOptions.hideOuter);
+                    engine.setPartVisible(engine.getPartCount() - 1, !full && !activeOptions.hideSkirt);
                 }
                 if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
