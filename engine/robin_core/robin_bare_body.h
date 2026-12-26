@@ -87,18 +87,14 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
                 if (ankle < 0.0f) ankle = 0.0f;
             }
             float hide = shoulder > ankle ? shoulder : ankle;
-            /* The neck tube is thin. A full outline extrudes through the front
-             * and reads as a vertical crease in idle. */
-            float neck = 0.0f;
-            if (v->pos[1] > 1.240f && v->pos[1] < 1.360f && ax < 0.062f) {
-                neck = 1.0f;
-                if (v->pos[1] < 1.286f) neck = (v->pos[1] - 1.240f) / 0.046f;
-                else if (v->pos[1] > 1.338f) neck = (1.360f - v->pos[1]) / 0.022f;
-                if (ax > 0.034f) neck *= (0.062f - ax) / 0.028f;
-                if (neck < 0.0f) neck = 0.0f;
-                if (neck > 1.0f) neck = 1.0f;
+            /* v3.9.5: fade the inverted hull out smoothly from the waist upward;
+             * a hull at the clavicle crease reads as a dark horizontal shelf line. */
+            if (v->pos[1] > 1.02f) {
+                float uy = (v->pos[1] - 1.02f) / 0.14f;
+                if (uy > 1.0f) uy = 1.0f;
+                uy = uy * uy * (3.0f - 2.0f * uy);
+                if (uy > hide) hide = uy;
             }
-            if (neck > hide) hide = neck;
             v->ow = 0.502f * (1.0f - hide);
             /* Feet keep a short hull. A calf-width outline crosses the toe gaps
              * and the coincident back faces show through as brown clumps. */
