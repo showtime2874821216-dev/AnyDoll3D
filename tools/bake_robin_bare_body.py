@@ -27,7 +27,6 @@ import numpy as np
 from PIL import Image
 
 from normalize_robin_fingers import normalize_fingers_to_glove_proportions
-from repair_robin_neck import repair_robin_neck_gap
 
 ROOT = Path(__file__).resolve().parents[1]
 _ASSETS = Path(_os.environ.get("ROBIN_BAKE_ASSETS", str(ROOT / "assets")))
@@ -1108,7 +1107,8 @@ def neck_rim_height(body, rim, p):
 
 
 def cut_graft(pos, nrm, bones, wgts, tris, body, tex):
-    """v3.9.3 native-neck seam path re-enabled for the head/neck gap fix."""
+    """v3.9.5: keep the whole 1.51 neck ring; its top sits under the Robin jaw."""
+    return pos, nrm, bones, wgts, tris
     rim = native_neck_rim_points(body, tex)
     keep_v = np.ones(len(pos), dtype=bool)
     for i, p in enumerate(pos):
@@ -1501,7 +1501,8 @@ def bare_foot_ankle_targets(body):
 
 
 def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
-    """v3.9.3 native-neck seam snap re-enabled."""
+    """v3.9.5: no neck weld - the donor neck ring is hidden under the native head."""
+    return pos, uv, []
     keep_ids = np.where(keep_pts)[0]
     # native vertex index (Body_1 local vert) for each point: pick first vert
     pt_to_vt = {}
@@ -3481,7 +3482,7 @@ def main():
     keep_pts, roots = classify_keep_points(body, tex)
     # v3.9.5: the 1.51 neck now runs all the way under the jaw; keep only the native
     # head/nape islands (>=1.36 m), never the old curved collar tube.
-    keep_pts[body['pos'][:, 1] < 1.30] = 0
+    keep_pts[body['pos'][:, 1] < 1.36] = 0
     bone_map = pmx_to_robin_bone_map(pmx_bones, body)
     pos, nrm, bones, wgts, tris = extract_donor(verts, indices, mats)
     # Weld only identical rest positions. Rounding to 5 decimals glued the groin
@@ -3566,7 +3567,6 @@ def main():
     pos, nrm, uv, rb, rw, tris = drop_unused_vertices(pos, nrm, uv, rb, rw, tris)
     write_header(OUT_HDR, pos, nrm, uv, rb, rw, tris, seams, keep_pts, body)
     normalize_fingers_to_glove_proportions(OUT_HDR)
-    repair_robin_neck_gap(OUT_HDR)
 
 
 if __name__ == "__main__":
