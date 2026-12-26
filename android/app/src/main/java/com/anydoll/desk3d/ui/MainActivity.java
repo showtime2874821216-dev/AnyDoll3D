@@ -885,11 +885,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void applyRootFullWallpaper() {
         syncCurrentCameraToPrefs();
-        showFeedback("⚡ 正在通过 Root 直连系统壁纸服务设置全桌面+锁屏...");
-        renderer.requestCaptureBitmap(snap -> ioExec.execute(() -> {
+        showFeedback("⚡ 正在通过 Root 直连系统壁纸服务设置全桌面+锁屏动态壁纸...");
+        ioExec.execute(() -> {
             RootWallpaperApplier.Result res = RootWallpaperApplier.applyFullHomeAndLock(
-                    getApplicationContext(), snap, true);
-            if (snap != null && !snap.isRecycled()) snap.recycle();
+                    getApplicationContext(), null, false);
             runOnUiThread(() -> {
                 showFeedback(res.summary);
                 Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
@@ -897,7 +896,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     launchLiveWallpaperPicker();
                 }
             });
-        }));
+        });
     }
 
     private void sync3dFrameToLockBackdrop() {

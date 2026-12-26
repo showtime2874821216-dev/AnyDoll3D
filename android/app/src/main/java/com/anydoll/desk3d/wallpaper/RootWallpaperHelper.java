@@ -54,19 +54,34 @@ public final class RootWallpaperHelper {
             }
             if ("apply_both".equals(mode) && args.length >= 3) {
                 ComponentName cn = new ComponentName(args[1], args[2]);
+                boolean lockLiveCap = checkLockLiveEnabled(wm);
+                System.out.println("LOCK_LIVE_CAP=" + lockLiveCap);
+
                 boolean cleared = tryClearLock(wm);
-                System.out.println("CLEAR_LOCK=" + cleared);
-                try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+                System.out.println("CLEAR_LOCK_PRE=" + cleared);
+                try { Thread.sleep(100); } catch (InterruptedException ignored) {}
 
                 String appliedSig = trySetLiveWallpaper(wm, cn, FLAG_BOTH);
                 if (appliedSig == null) {
-                    /* Fallback: set system first, then explicitly try lock flag */
                     String sysSig = trySetLiveWallpaper(wm, cn, FLAG_SYSTEM);
-                    String lockSig = trySetLiveWallpaper(wm, cn, FLAG_LOCK);
+                    String lockSig = lockLiveCap ? trySetLiveWallpaper(wm, cn, FLAG_LOCK) : null;
                     if (sysSig != null || lockSig != null) {
                         appliedSig = "split(sys=" + sysSig + ",lock=" + lockSig + ")";
                     }
+                } else if (lockLiveCap) {
+                    /* Ensure FLAG_LOCK is also explicitly bound if the OEM's FLAG_BOTH path only bound FLAG_SYSTEM */
+                    String lockVerify = tryGetLockComponent(wm);
+                    if (lockVerify == null || !lockVerify.contains(cn.getClassName())) {
+                        String lockSig = trySetLiveWallpaper(wm, cn, FLAG_LOCK);
+                        System.out.println("EXPLICIT_LOCK_BIND=" + lockSig);
+                    }
+                } else {
+                    /* Shared-engine OEM mode: lockscreen displays the LIVE Home wallpaper ONLY when FLAG_LOCK static is cleared! */
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) {}
+                    boolean postClear = tryClearLock(wm);
+                    System.out.println("CLEAR_LOCK_POST=" + postClear);
                 }
+
                 if (appliedSig != null) {
                     System.out.println("OK_METHOD=" + appliedSig);
                     System.exit(0);
@@ -117,6 +132,35 @@ public final class RootWallpaperHelper {
             } catch (Throwable ignored) {}
         }
         return false;
+    }
+
+    private static boolean checkLockLiveEnabled(Object wm) {
+        try {
+            Method m = wm.getClass().getMethod("isLockscreenLiveWallpaperEnabled");
+            Object res = m.invoke(wm);
+            if (res instanceof Boolean) return (Boolean) res;
+        } catch (Throwable ignored) {}
+        /* Android 14+ has setWallpaperComponentWithFlags when lockscreen live wallpaper is supported */
+        for (Method m : wm.getClass().getMethods()) {
+            if (m.getName().equals("setWallpaperComponentWithFlags") || m.getName().contains("WallpaperComponentWithDescription")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String tryGetLockComponent(Object wm) {
+        try {
+            Method m = wm.getClass().getMethod("getWallpaperInfoWithFlags", int.class, int.class);
+            Object info = m.invoke(wm, FLAG_LOCK, 0);
+            if (info != null) return info.toString();
+        } catch (Throwable ignored) {}
+        try {
+            Method m = wm.getClass().getMethod("getWallpaperInfo", int.class);
+            Object info = m.invoke(wm, 0);
+            if (info != null) return info.toString();
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static String trySetLiveWallpaper(Object wm, ComponentName cn, int which) {

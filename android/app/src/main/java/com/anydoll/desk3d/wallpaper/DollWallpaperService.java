@@ -103,6 +103,15 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         @Override
+        public android.os.Bundle onCommand(String action, int x, int y, int z, android.os.Bundle extras, boolean resultRequested) {
+            if (thread != null && action != null &&
+                    (action.contains("wakingup") || action.contains("keyguard") || action.contains("unlock"))) {
+                thread.setVisible(true);
+            }
+            return super.onCommand(action, x, y, z, extras, resultRequested);
+        }
+
+        @Override
         public void onTouchEvent(MotionEvent event) {
             if (thread == null) return;
             int act = event.getActionMasked();
