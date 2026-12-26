@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bake Robin 1.51 [20] Arm + [21] Body onto robin.pack rest space.
 
-The native pack stays the character: head, hair, face, clothes, calves, and the
-v3.8.9 bare feet. This script only produces the missing bare-body graft used
-when clothes are hidden.
+The native pack stays the character: head, hair, face, clothes, and the
+v3.8.9 bare feet. This script produces the bare-body graft, including the
+1.51 legs down to the ankle loop the bare feet already weld to.
 
 Pitfalls handled here:
   * every grafted vertex, not just seams, is mapped into a porcelain skin island
@@ -32,7 +32,9 @@ OUT_HDR = ROOT / "engine/robin_core/robin_bare_body_data.h"
 # The cooler torso swatch (0.512, 0.548) is porcelain but reads purple-white on device.
 SKIN_MATCH = (0.318, 0.728)
 SKIN_TORSO = SKIN_MATCH
-WELD_Y = 0.548
+# Native calf ankle loops the v3.8.9 bare feet already stitch to.
+# Left and right rings sit at different heights on robin.pack.
+ANKLE_Y = {1: 0.2042, -1: 0.1746}
 
 
 def r_u8(f):
@@ -405,7 +407,7 @@ def point_porcelain_mask(body, tex):
 
 
 def classify_keep_points(body, tex):
-    """Keep native neck + calves only. Graft supplies torso, arms, hands, thighs."""
+    """Keep the native neck weld only. The graft supplies calves down to the ankle."""
     roots = connected_components(body["n_points"], body["tris"], body["vt_point"])
     porcelain = point_porcelain_mask(body, tex)
     comps = defaultdict(lambda: {"pts": [], "ymin": 1e9, "ymax": -1e9, "bones": defaultdict(int)})
@@ -429,10 +431,9 @@ def classify_keep_points(body, tex):
         y0, y1 = c["ymin"], c["ymax"]
         porc_pts = [p for p in c["pts"] if porcelain[p]]
         keep_it = False
-        # Native calves stay so the v3.8.9 bare-foot ankle weld remains intact.
-        if (("Calf" in bname) or ("Knee" in bname)) and y0 > 0.16 and y1 < 0.82 and len(porc_pts) >= max(8, n // 3):
-            keep_it = True
         # Native neck / jaw underside, already porcelain on the clothed mesh.
+        # Calves are no longer kept: bare legs use the continuous 1.51 shell
+        # welded to the same ankle loop as the bare feet.
         if bname in ("Bip001 Neck", "Bip001 Head") and y0 > 1.255 and len(porc_pts) >= 8:
             keep_it = True
         if any(k in bname for k in ("Sleeve", "Skirt", "Tape", "Foot", "Toe", "BowTie", "Hand", "Finger")):
@@ -441,10 +442,6 @@ def classify_keep_points(body, tex):
             keep_it = False
         if keep_it:
             kept_here = porc_pts
-            # Native calf shells reach the upper thigh. Keep only the lower leg so the
-            # graft can weld at the knee without a second, wider thigh sticking out.
-            if "Calf" in bname or "Knee" in bname:
-                kept_here = [p for p in porc_pts if float(body["pos"][p, 1]) <= WELD_Y + 0.012]
             keep[kept_here] = 1
             keep_roots.append((r, n, bname, y0, y1, len(kept_here)))
         else:
@@ -661,13 +658,16 @@ def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, sca
             acc += w * (robin_head[rb] + R[pb] @ local)
             acc_n += w * (R[pb] @ nrm[vi])
             wsum += w
-        if arm_w < 0.35 or wsum < 1e-5:
+        # Legs and torso can carry stray arm weights. Only the shoulder girdle
+        # and the arm chain are allowed to move, otherwise the calf fit explodes.
+        if arm_w < 0.20 or wsum < 1e-5 or abs(float(pos[vi, 0])) < 0.075 or float(pos[vi, 1]) < 0.78:
             continue
         target = acc / wsum
-        # Blend from the shoulder so the torso weld stays put.
-        t = min(1.0, max(0.0, (arm_w - 0.35) / 0.45))
-        # Stronger snap once the vertex is out on the forearm / hand.
-        if abs(float(pos[vi, 0])) > 0.28:
+        # Smooth blend from the clavicle so a welded shoulder cannot shear open.
+        u = min(1.0, max(0.0, (arm_w - 0.20) / 0.55))
+        t = u * u * (3.0 - 2.0 * u)
+        # Hands and the outer forearm follow Robin's rest pose fully.
+        if abs(float(pos[vi, 0])) > 0.30:
             t = 1.0
         out[vi] = pos[vi] * (1.0 - t) + target * t
         nn = acc_n / wsum
@@ -681,55 +681,76 @@ def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, sca
     return out, out_n
 
 
-def fit_legs_to_native(pos, body, keep_pts):
-    """Slide each graft thigh onto the native leg axis and match the knee radius."""
-    out = pos.copy()
-    for sign in (1.0, -1.0):
-        native = [p for p in range(body["n_points"]) if keep_pts[p] and body["pos"][p, 0] * sign > 0.02]
-        if len(native) < 8:
+def native_calf_points(body, sign):
+    """Porcelain-free calf lookup: native lower-leg points on one side."""
+    ids = []
+    for p in range(body["n_points"]):
+        if body["pos"][p, 0] * sign <= 0.02:
             continue
-        # Native knee ring just under the weld.
-        ring = [p for p in native if abs(float(body["pos"][p, 1]) - WELD_Y) < 0.03]
-        if len(ring) < 6:
-            ring = native
-        nc = body["pos"][ring].mean(0)
-        nr = float(np.mean(np.linalg.norm(body["pos"][ring][:, [0, 2]] - nc[[0, 2]], axis=1)))
-        src = pos.copy()
-        for i, p in enumerate(src):
-            if p[0] * sign <= 0.025 or p[1] > 0.90 or p[1] < WELD_Y - 0.03:
+        y = float(body["pos"][p, 1])
+        if y < 0.16 or y > 0.82:
+            continue
+        bone = int(body["bones"][p, 0])
+        name = body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+        if "Calf" in name or "Knee" in name:
+            ids.append(p)
+    return ids
+
+
+def place_legs_to_ankles(pos, body):
+    """Slide each donor leg so the ankle meets the bare-feet loop.
+
+    The 1.51 knee is already a smooth shell. Matching every slice to the native
+    calf radius is what cut the stair-step, so this only translates the leg.
+    The move is zero at the upper thigh and full at the ankle.
+    """
+    out = pos.copy()
+    left, right = bare_foot_ankle_targets(body)
+    for sign, side in ((1.0, left), (-1.0, right)):
+        ankle_y = ANKLE_Y[1 if sign > 0 else -1]
+        band = pos[
+            (pos[:, 0] * sign > 0.03)
+            & (np.abs(pos[:, 0]) < 0.20)
+            & (np.abs(pos[:, 1] - ankle_y) < 0.016)
+            & (pos[:, 1] > ankle_y - 0.012)
+        ]
+        if len(band) < 8 or len(side) < 3:
+            print(f"place leg sign={sign:.0f} skipped band={len(band)} seam={len(side)}")
+            continue
+        graft_c = band.mean(0)
+        feet_c = np.mean([body["pos"][int(p)] for p, _vt in side], axis=0)
+        delta = (feet_c - graft_c).astype(np.float32)
+        delta[1] = 0.0
+        moved = 0
+        for i, p in enumerate(pos):
+            if p[0] * sign <= 0.015 or abs(float(p[0])) > 0.22 or p[1] > 0.90 or p[1] < ankle_y - 0.05:
                 continue
-            t = (0.90 - float(p[1])) / max(1e-4, 0.90 - WELD_Y)
+            t = (0.90 - float(p[1])) / max(1e-4, 0.90 - ankle_y)
             t = max(0.0, min(1.0, t))
             t = t * t * (3.0 - 2.0 * t)
-            band = src[(np.abs(src[:, 1] - p[1]) < 0.02) & (src[:, 0] * sign > 0.025) & (np.abs(src[:, 0]) < 0.20)]
-            if len(band) < 4:
-                continue
-            gc = band.mean(0)
-            gr = float(np.mean(np.linalg.norm(band[:, [0, 2]] - gc[[0, 2]], axis=1)))
-            radial = 1.0
-            if gr > 1e-4:
-                radial = 1.0 + t * ((nr / gr) - 1.0)
-            local = p.copy()
-            local[0] = nc[0] + (gc[0] - nc[0]) * (1.0 - t) + (p[0] - gc[0]) * radial
-            local[2] = nc[2] + (gc[2] - nc[2]) * (1.0 - t) + (p[2] - gc[2]) * radial
-            out[i] = local
-        print(f"fit leg sign={sign:.0f} native_knee_r={nr:.3f} center=({nc[0]:.3f},{nc[2]:.3f})")
+            out[i] = p + delta * t
+            moved += 1
+        print(
+            f"place leg sign={sign:.0f} delta=({delta[0]:+.3f},{delta[2]:+.3f}) "
+            f"ankle_y={ankle_y:.3f} moved={moved}"
+        )
     return out
 
 
 def cut_graft(pos, nrm, bones, wgts, tris, body):
-    """Keep torso/arms/hands/thighs/upper calves; drop the donor head and lower legs."""
-    neck_y = float(body["heads"][find_bone(body, "Bip001 Neck")][1])
+    """Keep torso, arms, hands, and continuous legs; drop the donor head and feet."""
+    del body
     keep_v = np.ones(len(pos), dtype=bool)
     for i, p in enumerate(pos):
         # Donor head stays off; native robin.pack head/face/hair remain.
         # Keep a full neck stump so the weld ring is the jaw line, not a pinched hole.
         if p[1] > 1.298 and abs(p[0]) < 0.120:
             keep_v[i] = False
-        # Lower calves/feet stay native so the v3.8.9 ankle bridge is untouched.
-        # Keep the graft down through the knee weld ring.
-        if p[1] < (WELD_Y - 0.018) and abs(p[0]) < 0.22:
-            keep_v[i] = False
+        # Drop donor feet only. The calf stays so the leg is one shell down to the ankle.
+        if abs(p[0]) < 0.22 and abs(p[0]) > 0.02:
+            ankle = ANKLE_Y[1 if p[0] > 0 else -1]
+            if p[1] < ankle - 0.010:
+                keep_v[i] = False
     new_tris = []
     for a, b, c in tris:
         if keep_v[a] and keep_v[b] and keep_v[c]:
@@ -746,10 +767,106 @@ def cut_graft(pos, nrm, bones, wgts, tris, body):
     return pos2, nrm2, bones2, wgts2, tris2
 
 
-def fill_accessory_holes(pos, nrm, bones, wgts, tris):
-    """Cap Body/Arm holes left by omitted accessory materials. Keep neck and calf weld rings."""
+def boundary_vertex_set(tris):
     edge_count = defaultdict(int)
+    for a, b, c in tris:
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            e = (u, v) if u < v else (v, u)
+            edge_count[e] += 1
+    border = set()
+    for (u, v), n in edge_count.items():
+        if n == 1:
+            border.add(u)
+            border.add(v)
+    return border
+
+
+def weld_open_seams(pos, nrm, bones, wgts, tris, eps=0.00045):
+    """Join Arm/Body seam verts that missed the rounded weld and would tear at the shoulder.
+
+    Only open-boundary vertices are candidates, so short interior edges stay intact.
+    The 1.51 shoulder seam is split by pairs about 1e-4 apart that straddle a 5-decimal
+    rounding boundary; leaving them unwelded is what opens the deltoid gap after retarget.
+    """
+    border = sorted(boundary_vertex_set(tris))
+    parent = {i: i for i in border}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    cell = eps
+    grid = defaultdict(list)
+    for i in border:
+        p = pos[i]
+        grid[(int(math.floor(p[0] / cell)), int(math.floor(p[1] / cell)), int(math.floor(p[2] / cell)))].append(i)
+    merged = 0
+    for i in border:
+        p = pos[i]
+        cx, cy, cz = int(math.floor(p[0] / cell)), int(math.floor(p[1] / cell)), int(math.floor(p[2] / cell))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for j in grid.get((cx + dx, cy + dy, cz + dz), []):
+                        if j <= i:
+                            continue
+                        if float(np.linalg.norm(pos[j] - p)) <= eps:
+                            ri, rj = find(i), find(j)
+                            if ri != rj:
+                                parent[rj] = ri
+                                merged += 1
+    groups = defaultdict(list)
+    for i in border:
+        groups[find(i)].append(i)
+    remap = np.arange(len(pos), dtype=np.int32)
+    drop = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        root = members[0]
+        pos[root] = np.mean(pos[members], axis=0)
+        nrm[root] = np.mean(nrm[members], axis=0)
+        nl = float(np.linalg.norm(nrm[root]))
+        if nl > 1e-8:
+            nrm[root] /= nl
+        acc = defaultdict(float)
+        for i in members:
+            for k in range(4):
+                acc[int(bones[i][k])] += float(wgts[i][k])
+        items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+        s = sum(w for _, w in items) or 1.0
+        bones[root] = [0, 0, 0, 0]
+        wgts[root] = [0.0, 0.0, 0.0, 0.0]
+        for k, (b, w) in enumerate(items):
+            bones[root][k] = b
+            wgts[root][k] = w / s
+        for i in members[1:]:
+            remap[i] = root
+            drop.add(i)
+    if not drop:
+        print("boundary seam weld merged=0")
+        return pos, nrm, bones, wgts, tris
+    keep = [i for i in range(len(pos)) if i not in drop]
+    compact = {old: new for new, old in enumerate(keep)}
+    pos2 = pos[keep]
+    nrm2 = nrm[keep]
+    bones2 = [bones[i] for i in keep]
+    wgts2 = [wgts[i] for i in keep]
+    tris2 = []
+    for a, b, c in tris:
+        t = (compact[int(remap[int(a)])], compact[int(remap[int(b)])], compact[int(remap[int(c)])])
+        if t[0] != t[1] and t[1] != t[2] and t[2] != t[0]:
+            tris2.append(t)
+    print(f"boundary seam weld merged={merged} verts {len(pos)} -> {len(pos2)}")
+    return pos2, nrm2, bones2, wgts2, np.array(tris2, np.int32)
+
+
+def ordered_boundary_cycles(tris):
+    """Walk open boundary edges into simple cycles. Branched vertices stay unfilled."""
     adj = defaultdict(list)
+    edge_count = defaultdict(int)
     for a, b, c in tris:
         for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
             e = (u, v) if u < v else (v, u)
@@ -758,22 +875,41 @@ def fill_accessory_holes(pos, nrm, bones, wgts, tris):
         if n == 1:
             adj[u].append(v)
             adj[v].append(u)
-    seen = set()
-    loops = []
+    used = set()
+    cycles = []
     for start in list(adj):
-        if start in seen:
+        if len(adj[start]) != 2:
             continue
-        q = deque([start])
-        seen.add(start)
-        loop = [start]
-        while q:
-            i = q.popleft()
-            for j in adj[i]:
-                if j not in seen:
-                    seen.add(j)
-                    q.append(j)
-                    loop.append(j)
-        loops.append(loop)
+        for nxt in adj[start]:
+            e0 = (start, nxt) if start < nxt else (nxt, start)
+            if e0 in used:
+                continue
+            cycle = [start]
+            prev, cur = start, nxt
+            used.add(e0)
+            guard = 0
+            while cur != start and guard < 10000:
+                cycle.append(cur)
+                nbrs = adj[cur]
+                if len(nbrs) != 2:
+                    cycle = []
+                    break
+                cand = nbrs[0] if nbrs[1] == prev else nbrs[1]
+                e = (cur, cand) if cur < cand else (cand, cur)
+                if e in used and cand != start:
+                    cycle = []
+                    break
+                used.add(e)
+                prev, cur = cur, cand
+                guard += 1
+            if len(cycle) >= 3 and cur == start:
+                cycles.append(cycle)
+    return cycles
+
+
+def fill_accessory_holes(pos, nrm, bones, wgts, tris):
+    """Cap Body/Arm holes left by omitted accessory materials. Keep neck and ankle weld rings."""
+    loops = ordered_boundary_cycles(tris)
 
     pos_l = [p.copy() for p in pos]
     nrm_l = [n.copy() for n in nrm]
@@ -785,19 +921,17 @@ def fill_accessory_holes(pos, nrm, bones, wgts, tris):
         pts = pos[loop]
         y0, y1 = float(pts[:, 1].min()), float(pts[:, 1].max())
         xspan = float(pts[:, 0].max() - pts[:, 0].min())
-        # Keep the two calf weld rings and the neck weld ring open.
-        if y1 < (WELD_Y + 0.02) and xspan > 0.025:
+        cx = float(pts[:, 0].mean())
+        # Keep the two ankle weld rings and the neck weld ring open.
+        if y1 < 0.230 and abs(cx) > 0.04 and xspan > 0.015:
             continue
         if y0 > 1.26 and xspan > 0.04:
             continue
         if len(loop) < 3:
             continue
-        cpos = np.mean(pos[loop], axis=0)
-        # Sort around the hole centroid; accessory holes are small and nearly planar.
-        ordered = sorted(
-            loop,
-            key=lambda i: math.atan2(float(pos[i, 2] - cpos[2]), float(pos[i, 0] - cpos[0] + 1e-6 * (pos[i, 1] - cpos[1]))),
-        )
+        # Cycle walk already orders the ring. Do not re-sort by centroid angle:
+        # a non-planar hole folds over itself and the cap leaves a slit.
+        ordered = list(loop)
         if len(ordered) < 3:
             continue
         cpos = np.mean(pos[ordered], axis=0)
@@ -879,34 +1013,39 @@ def nearest_native(p, native_pts, native_ids):
     return int(native_ids[k]), float(math.sqrt(dist[k]))
 
 
+def bare_foot_ankle_targets(body):
+    """Body_1 vertex ids of the ankle loops the v3.8.9 bare feet already weld to."""
+    hdr = (ROOT / "engine/robin_core/robin_bare_feet_data.h").read_text()
+    import re
+    m = re.search(r"ROBIN_BF_SEAM_ROBIN_VT\[.*?\]\s*=\s*\{(.*?)\};", hdr, re.S)
+    if not m:
+        raise SystemExit("missing bare-foot ankle seam table")
+    vts = [int(x) for x in m.group(1).replace("\n", " ").split(",") if x.strip()]
+    left, right = [], []
+    for vt in vts:
+        p = int(body["vt_point"][vt])
+        (left if body["pos"][p, 0] > 0 else right).append((p, vt))
+    return left, right
+
+
 def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
-    """Snap neck / thigh-calf rings onto native skin and record runtime weld pairs."""
+    """Snap neck and ankle rings onto native skin and record runtime weld pairs."""
     keep_ids = np.where(keep_pts)[0]
-    native_pts = body["pos"][keep_ids]
-    # native vertex index (Body_1 local vert) for each keep point: pick first vert
+    # native vertex index (Body_1 local vert) for each point: pick first vert
     pt_to_vt = {}
     for v, p in enumerate(body["vt_point"]):
-        if keep_pts[p] and int(p) not in pt_to_vt:
+        if int(p) not in pt_to_vt:
             pt_to_vt[int(p)] = v
 
     neck_ids = boundary_loops(pos, tris, lambda p: p[1] > 1.25 and abs(p[0]) < 0.13)
-    calf_ids = boundary_loops(pos, tris, lambda p: (WELD_Y - 0.03) <= p[1] <= (WELD_Y + 0.03) and abs(p[0]) > 0.03)
-    print(f"seam candidates neck={len(neck_ids)} calf={len(calf_ids)}")
+    ankle_ids = boundary_loops(pos, tris, lambda p: p[1] < 0.230 and abs(p[0]) > 0.03)
+    print(f"seam candidates neck={len(neck_ids)} ankle={len(ankle_ids)}")
 
     seams = []  # (graft_idx, robin_vt)
 
     def ring_targets(pred):
         ids = [int(p) for p in keep_ids if pred(body["pos"][p])]
         return ids
-
-    # Prefer the actual kept/unkept edge so the weld follows the native cut.
-    edge_count = defaultdict(int)
-    for a, b, c in body["tris"]:
-        pa, pb, pc = int(body["vt_point"][a]), int(body["vt_point"][b]), int(body["vt_point"][c])
-        for u, v in ((pa, pb), (pb, pc), (pc, pa)):
-            if keep_pts[u] != keep_pts[v]:
-                edge_count[u if keep_pts[u] else v] += 1
-    knee_edge = [p for p in edge_count if keep_pts[p] and body["pos"][p, 1] < 0.70]
 
     def snap_ring(graft_ids, native_ids, uv_fallback, max_dist):
         """Match a graft boundary to a native ring by angle so the weld cannot collapse."""
@@ -941,13 +1080,18 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         return snapped
 
     neck_native = ring_targets(lambda p: p[1] > 1.275 and abs(p[0]) < 0.12)
-    calf_l = [p for p in knee_edge if body["pos"][p, 0] > 0.03] or ring_targets(lambda p: (WELD_Y - 0.025) <= p[1] <= (WELD_Y + 0.020) and p[0] > 0.03)
-    calf_r = [p for p in knee_edge if body["pos"][p, 0] < -0.03] or ring_targets(lambda p: (WELD_Y - 0.025) <= p[1] <= (WELD_Y + 0.020) and p[0] < -0.03)
-    print(f"native knee edge L={len(calf_l)} R={len(calf_r)}")
+    ankle_l, ankle_r = bare_foot_ankle_targets(body)
+    calf_l = [p for p, _vt in ankle_l]
+    calf_r = [p for p, _vt in ankle_r]
+    # Feet seam table stores Body_1 vertex ids; snap_ring looks up point -> vert.
+    for p, vt in ankle_l + ankle_r:
+        pt_to_vt[int(p)] = int(vt)
+    print(f"native ankle edge L={len(calf_l)} R={len(calf_r)}")
     n_neck = snap_ring(neck_ids, neck_native, SKIN_TORSO, 0.090)
-    n_calf = snap_ring([i for i in calf_ids if pos[i, 0] > 0.0], calf_l, SKIN_TORSO, 0.090)
-    n_calf += snap_ring([i for i in calf_ids if pos[i, 0] < 0.0], calf_r, SKIN_TORSO, 0.090)
-    print(f"snapped seams={len(seams)} neck={n_neck}/{len(neck_ids)} calf={n_calf}/{len(calf_ids)} native_neck={len(neck_native)}")
+    n_calf = snap_ring([i for i in ankle_ids if pos[i, 0] > 0.0], calf_l, SKIN_TORSO, 0.080)
+    n_calf += snap_ring([i for i in ankle_ids if pos[i, 0] < 0.0], calf_r, SKIN_TORSO, 0.080)
+    print(f"snapped seams={len(seams)} neck={n_neck}/{len(neck_ids)} ankle={n_calf}/{len(ankle_ids)} native_neck={len(neck_native)}")
+    pos, seams = pin_ankle_ring_to_feet(pos, tris, seams, body)
 
     # pull a few rings of neighbors toward the seam so the join cannot scoop
     adj = [[] for _ in range(len(pos))]
@@ -969,22 +1113,344 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
             if dist[j] < 0:
                 dist[j] = dist[i] + 1
                 q.append(j)
-    # Laplacian smooth rings 1..7 so the knee join cannot shelf or zigzag.
-    for ring in range(1, 8):
+    # Light smooth only next to the ankle. A long Laplacian pull wrinkles the calf.
+    for ring in range(1, 4):
         nxt = pos.copy()
         for i in range(len(pos)):
             if dist[i] != ring or not adj[i]:
                 continue
             avg = np.mean(pos[adj[i]], axis=0)
-            t = 0.42 * (1.0 - (ring - 1) / 7.0)
+            t = 0.28 * (1.0 - (ring - 1) / 3.0)
             nxt[i] = pos[i] * (1.0 - t) + avg * t
         pos = nxt
     return pos, uv, seams
 
 
-def match_seam_weights(pos, bones, wgts, seams, body):
-    """Give knee-seam neighborhoods the native calf weights so idle flexion cannot open a ridge."""
-    seam = {g for g, _ in seams if pos[g, 1] < 0.80}
+def _closest_on_segment(p, a, b):
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom < 1e-12:
+        return a.copy()
+    t = float(np.dot(p - a, ab)) / denom
+    t = max(0.0, min(1.0, t))
+    return a + ab * t
+
+
+def pin_ankle_ring_to_feet(pos, tris, seams, body):
+    """Put every graft ankle-boundary vertex on the bare-feet seam loop.
+
+    The feet weld to 26 native calf verts. The graft ring is denser, and the
+    earlier angle snap left some feet seam points up to 3 cm off the graft
+    boundary, which reads as a dark ankle slit. Project the graft ring onto
+    that loop and snap one graft vertex onto each feet seam point.
+    """
+    left, right = bare_foot_ankle_targets(body)
+    border = set(boundary_loops(pos, tris, lambda p: p[1] < 0.230 and abs(p[0]) > 0.03))
+    ankle_seams = [(g, r) for g, r in seams if pos[g, 1] >= 0.28]
+    pinned = 0
+    for side in (left, right):
+        if len(side) < 3:
+            continue
+        targets = []
+        for p, vt in side:
+            targets.append((body["pos"][int(p)].astype(np.float32), int(vt)))
+        ring = [g for g in border if (pos[g, 0] > 0) == (targets[0][0][0] > 0)]
+        if len(ring) < 3:
+            print(f"ankle pin skipped, ring={len(ring)} targets={len(targets)}")
+            continue
+        # Project the graft boundary onto the feet loop so the two rings share one curve.
+        loop = [t[0] for t in targets]
+        for gi in ring:
+            best = None
+            best_d = 1e9
+            for k in range(len(loop)):
+                q = _closest_on_segment(pos[gi], loop[k], loop[(k + 1) % len(loop)])
+                d = float(np.linalg.norm(q - pos[gi]))
+                if d < best_d:
+                    best_d = d
+                    best = q
+            if best is not None and best_d < 0.045:
+                pos[gi] = best
+        used = set()
+        for target, vt in targets:
+            cand = [g for g in ring if g not in used]
+            if not cand:
+                break
+            gi = min(cand, key=lambda g: float(np.linalg.norm(pos[g] - target)))
+            if float(np.linalg.norm(pos[gi] - target)) > 0.045:
+                continue
+            pos[gi] = target
+            used.add(gi)
+            ankle_seams.append((gi, vt))
+            pinned += 1
+        # Remaining boundary verts stay on the loop and follow the nearest feet seam bone target.
+        for gi in ring:
+            if gi in used:
+                continue
+            vt = min(targets, key=lambda tv: float(np.linalg.norm(pos[gi] - tv[0])))[1]
+            ankle_seams.append((gi, vt))
+    print(f"ankle pin feet targets={pinned} ankle seams={sum(1 for g, _ in ankle_seams if pos[g, 1] < 0.28)}")
+    return pos, ankle_seams
+
+
+def collapse_slivers(pos, nrm, uv, bones, wgts, tris, seams, eps=0.00022):
+    """Weld vertices closer than the outline can hide, then drop zero-area triangles.
+
+    Shoulder relaxation leaves edges of a few quantization units. Those slivers
+    fold the inverted-hull outline into a jagged deltoid crease even when the
+    shaded surface looks closed.
+    """
+    bones = np.asarray(bones)
+    wgts = np.asarray(wgts, np.float32)
+    parent = np.arange(len(pos), dtype=np.int32)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    # Only collapse inside a triangle, so nearby fingers and seam rings stay separate
+    # unless the triangle itself has already degenerated.
+    merged = 0
+    for a, b, c in tris:
+        ids = (int(a), int(b), int(c))
+        for i in range(3):
+            u, v = ids[i], ids[(i + 1) % 3]
+            if float(np.linalg.norm(pos[u] - pos[v])) > eps:
+                continue
+            # Collapse only the deltoid. A global weld eats calf and hip edges and opens the legs.
+            pu, pv = pos[u], pos[v]
+            if not (
+                abs(float(pu[0])) > 0.07 and abs(float(pv[0])) > 0.07
+                and 1.10 < float(pu[1]) < 1.30 and 1.10 < float(pv[1]) < 1.30
+            ):
+                continue
+            ru, rv = find(u), find(v)
+            if ru == rv:
+                continue
+            parent[rv] = ru
+            merged += 1
+    if merged == 0:
+        print("sliver collapse merged=0")
+        return pos, nrm, uv, bones, wgts, tris, seams
+
+    groups = defaultdict(list)
+    for i in range(len(pos)):
+        groups[find(i)].append(i)
+    remap = np.empty(len(pos), np.int32)
+    keep = []
+    pos2, nrm2, uv2, bones2, wgts2 = [], [], [], [], []
+    for root, members in groups.items():
+        remap[members] = len(keep)
+        keep.append(root)
+        pos2.append(np.mean(pos[members], axis=0))
+        nn = np.mean(nrm[members], axis=0)
+        nl = float(np.linalg.norm(nn))
+        nrm2.append(nn / nl if nl > 1e-8 else nn)
+        uv2.append(np.mean(uv[members], axis=0))
+        acc = defaultdict(float)
+        for i in members:
+            for k in range(4):
+                acc[int(bones[i, k])] += float(wgts[i, k])
+        items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+        s = sum(w for _, w in items) or 1.0
+        bb = np.zeros(4, np.int16)
+        ww = np.zeros(4, np.float32)
+        for k, (b, w) in enumerate(items):
+            bb[k] = b
+            ww[k] = w / s
+        bones2.append(bb)
+        wgts2.append(ww)
+    tris2 = []
+    seen = set()
+    for a, b, c in tris:
+        t = (int(remap[int(a)]), int(remap[int(b)]), int(remap[int(c)]))
+        if t[0] == t[1] or t[1] == t[2] or t[2] == t[0]:
+            continue
+        key = tuple(sorted(t))
+        if key in seen:
+            continue
+        seen.add(key)
+        tris2.append(t)
+    seams2 = []
+    seam_seen = set()
+    for g, r in seams:
+        ng = int(remap[int(g)])
+        if ng in seam_seen:
+            continue
+        seam_seen.add(ng)
+        seams2.append((ng, int(r)))
+    print(f"sliver collapse merged={merged} verts {len(pos)} -> {len(pos2)} tris {len(tris)} -> {len(tris2)}")
+    return (
+        np.asarray(pos2, np.float32),
+        np.asarray(nrm2, np.float32),
+        np.asarray(uv2, np.float32),
+        np.asarray(bones2, np.int16),
+        np.asarray(wgts2, np.float32),
+        np.asarray(tris2, np.int32),
+        seams2,
+    )
+
+
+def _weight_dict(bone_row, wgt_row):
+    acc = {}
+    for k in range(4):
+        b = int(bone_row[k])
+        w = float(wgt_row[k])
+        if b < 0 or b > 60000 or w <= 1e-5:
+            continue
+        acc[b] = acc.get(b, 0.0) + w
+    return acc
+
+
+def _store_weight_dict(acc):
+    items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+    out_b = np.zeros(4, np.int16)
+    out_w = np.zeros(4, np.float32)
+    s = sum(w for _, w in items) or 1.0
+    for k, (b, w) in enumerate(items):
+        out_b[k] = b
+        out_w[k] = w / s
+    if out_w.sum() < 1e-5:
+        out_w[0] = 1.0
+    return out_b, out_w
+
+
+def _blend_weight_dicts(a, b, t):
+    acc = {}
+    for bone, w in a.items():
+        acc[bone] = acc.get(bone, 0.0) + w * (1.0 - t)
+    for bone, w in b.items():
+        acc[bone] = acc.get(bone, 0.0) + w * t
+    return acc
+
+
+def transfer_calf_weights(pos, bones, wgts, body):
+    """Ease native calf weights through the knee instead of a hard cut at mid-thigh.
+
+    A hard copy below y=0.54 left the thigh on twist bones and the calf on knee-fix
+    bones. Those two rings separate as soon as the knee bends, which is the
+    stair-step above the knee. Blend from the lower thigh into the native knee
+    weights, then keep the native calf weights down to the ankle seam.
+    """
+    for sign in (1.0, -1.0):
+        ids = native_calf_points(body, sign)
+        if len(ids) < 8:
+            continue
+        npos = body["pos"][ids]
+        for i, p in enumerate(pos):
+            if p[0] * sign < 0.03 or p[1] > 0.64 or p[1] < 0.16 or abs(p[0]) > 0.20:
+                continue
+            d = np.linalg.norm(npos - p, axis=1)
+            k = int(np.argmin(d))
+            if float(d[k]) > 0.055:
+                continue
+            src = ids[k]
+            native = _weight_dict(body["bones"][src, :4], body["wgts"][src, :4])
+            if not native:
+                continue
+            # 0 at the lower thigh, 1 from the knee down through the calf.
+            t = 1.0 if p[1] <= 0.50 else (0.64 - float(p[1])) / 0.14
+            t = max(0.0, min(1.0, t))
+            t = t * t * (3.0 - 2.0 * t)
+            cur = _weight_dict(bones[i], wgts[i])
+            bones[i], wgts[i] = _store_weight_dict(_blend_weight_dicts(cur, native, t))
+    return bones, wgts
+
+
+def smooth_knee_weights(pos, bones, wgts, tris):
+    """Average leg weights across the knee so a bent pose cannot open a ring."""
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    mask = (np.abs(pos[:, 0]) > 0.03) & (np.abs(pos[:, 0]) < 0.20) & (pos[:, 1] > 0.40) & (pos[:, 1] < 0.66)
+    for _ in range(6):
+        nxt_b = bones.copy()
+        nxt_w = wgts.copy()
+        for i in np.where(mask)[0]:
+            if not adj[i]:
+                continue
+            acc = _weight_dict(bones[i], wgts[i])
+            for j in adj[i]:
+                for bone, w in _weight_dict(bones[j], wgts[j]).items():
+                    acc[bone] = acc.get(bone, 0.0) + 0.55 * w
+            nxt_b[i], nxt_w[i] = _store_weight_dict(acc)
+        bones, wgts = nxt_b, nxt_w
+    print(f"smoothed knee weight verts={int(mask.sum())}")
+    return bones, wgts
+
+
+def smooth_shoulder_surface(pos, nrm, tris):
+    """Relax the deltoid so the outline cannot draw a pinched shoulder step."""
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    mask = (np.abs(pos[:, 0]) > 0.075) & (np.abs(pos[:, 0]) < 0.185) & (pos[:, 1] > 1.145) & (pos[:, 1] < 1.275)
+    out = pos.copy()
+    for _ in range(8):
+        nxt = out.copy()
+        for i in np.where(mask)[0]:
+            if not adj[i]:
+                continue
+            avg = np.mean(out[adj[i]], axis=0)
+            # Keep the outer arm from shrinking; only relax the join.
+            t = 0.42 if abs(float(out[i, 0])) < 0.145 else 0.22
+            nxt[i] = out[i] * (1.0 - t) + avg * t
+        out = nxt
+    # Rebuild local normals on the relaxed join.
+    nn = rebuild_normals(out, tris)
+    nrm = nn
+    print(f"smoothed shoulder verts={int(mask.sum())}")
+    return out, nrm
+
+
+def blend_shoulder_weights(pos, bones, wgts, body):
+    """Blend chest/clavicle into upper-arm weights across the deltoid so idle cannot open a gap."""
+    specs = [
+        (1.0, "Bip001 L Clavicle", "Bip001 L UpperArm", "Skn_L_Chest"),
+        (-1.0, "Bip001 R Clavicle", "Bip001 R UpperArm", "Skn_R_Chest"),
+    ]
+    for sign, clav_n, arm_n, chest_n in specs:
+        clav = find_bone(body, clav_n)
+        arm = find_bone(body, arm_n)
+        chest = find_bone(body, chest_n)
+        if clav < 0 or arm < 0:
+            continue
+        head = body["heads"][arm]
+        # Shoulder join sits between the chest and the upper arm.
+        for i, p in enumerate(pos):
+            if p[0] * sign < 0.055 or p[1] < 1.12 or p[1] > 1.30:
+                continue
+            # 0 at the torso side of the deltoid, 1 out on the upper arm.
+            axis = float(np.linalg.norm(p - head))
+            t = (float(p[0]) * sign - 0.07) / 0.09
+            t = max(0.0, min(1.0, t))
+            t = t * t * (3.0 - 2.0 * t)
+            if axis > 0.16 and t > 0.85:
+                continue
+            acc = {int(bones[i, k]): float(wgts[i, k]) for k in range(4) if wgts[i, k] > 1e-4}
+            # Pull the join toward a clavicle/upper-arm blend instead of a hard chest-to-twist cut.
+            acc[chest] = acc.get(chest, 0.0) * (1.0 - 0.55 * t) + (1.0 - t) * 0.15
+            acc[clav] = acc.get(clav, 0.0) * 0.45 + (1.0 - t) * 0.35
+            acc[arm] = acc.get(arm, 0.0) * 0.55 + t * 0.70
+            items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+            s = sum(w for _, w in items) or 1.0
+            bones[i] = 0
+            wgts[i] = 0
+            for k, (b, w) in enumerate(items):
+                bones[i, k] = b
+                wgts[i, k] = w / s
+    return bones, wgts
+
+
+def match_seam_weights(pos, bones, wgts, seams, body, tris=None):
+    """Give ankle-seam neighborhoods the native calf weights so idle flexion cannot open a ridge."""
+    seam = {g for g, _ in seams if pos[g, 1] < 0.28}
     if not seam:
         return bones, wgts
     # native point weights
@@ -996,6 +1462,45 @@ def match_seam_weights(pos, bones, wgts, seams, body):
         ww = body["wgts"][p, :4].astype(np.float32)
         s = float(ww.sum()) or 1.0
         wgts[gi] = ww / s
+    if tris is None:
+        return bones, wgts
+    # The seam ring is locked to the feet. Neighbors must share those weights,
+    # otherwise the next ring skins away and draws a dark ankle ridge.
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    dist = [-1] * len(pos)
+    q = deque(seam)
+    for g in seam:
+        dist[g] = 0
+    while q:
+        i = q.popleft()
+        if dist[i] >= 4:
+            continue
+        for j in adj[i]:
+            if dist[j] < 0:
+                dist[j] = dist[i] + 1
+                q.append(j)
+    for ring in range(1, 5):
+        t = 0.72 * (1.0 - (ring - 1) / 4.0)
+        for i in range(len(pos)):
+            if dist[i] != ring:
+                continue
+            acc = _weight_dict(bones[i], wgts[i])
+            pulled = {}
+            n = 0
+            for j in adj[i]:
+                if dist[j] < 0 or dist[j] >= ring:
+                    continue
+                n += 1
+                for bone, w in _weight_dict(bones[j], wgts[j]).items():
+                    pulled[bone] = pulled.get(bone, 0.0) + w
+            if n == 0:
+                continue
+            pulled = {b: w / n for b, w in pulled.items()}
+            bones[i], wgts[i] = _store_weight_dict(_blend_weight_dicts(acc, pulled, t))
     return bones, wgts
 
 
@@ -1170,22 +1675,28 @@ def main():
     tris = np.array([(int(remap[a]), int(remap[b]), int(remap[c])) for a, b, c in tris], np.int32)
     tris = np.array([t for t in tris if t[0] != t[1] and t[1] != t[2] and t[2] != t[0]], np.int32)
     print(f"welded donor verts -> {len(pos)} tris -> {len(tris)}")
+    pos, nrm, bones, wgts, tris = weld_open_seams(pos, nrm, bones, wgts, tris)
 
     pos, nrm, scale, zshift = align_donor_to_robin(pos, nrm, pmx_bones, body)
     pmx_neck = pmx_bone_head(pmx_bones, "首")
     robin_neck = body["heads"][find_bone(body, "Bip001 Neck")]
     pos, nrm = retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, scale, pmx_neck, robin_neck, zshift)
-    pos = fit_legs_to_native(pos, body, keep_pts)
+    pos = place_legs_to_ankles(pos, body)
     nrm = rebuild_normals(pos, tris)
     pos, nrm, bones, wgts, tris = cut_graft(pos, nrm, bones, wgts, tris, body)
     pos, nrm, bones, wgts, tris = fill_accessory_holes(pos, nrm, bones, wgts, tris)
     nrm = rebuild_normals(pos, tris)
     uv, bad = assign_uvs(pos, tex)
     pos, uv, seams = snap_seams(pos, nrm, uv, tris, body, keep_pts, tex)
-    nrm = rebuild_normals(pos, tris)
+    pos, nrm = smooth_shoulder_surface(pos, nrm, tris)
     rb, rw = remap_weights(bones, wgts, bone_map, body)
     rb, rw = smooth_joint_weights(pos, rb, rw, body)
-    rb, rw = match_seam_weights(pos, rb, rw, seams, body)
+    rb, rw = transfer_calf_weights(pos, rb, rw, body)
+    rb, rw = smooth_knee_weights(pos, rb, rw, tris)
+    rb, rw = blend_shoulder_weights(pos, rb, rw, body)
+    rb, rw = match_seam_weights(pos, rb, rw, seams, body, tris)
+    pos, nrm, uv, rb, rw, tris, seams = collapse_slivers(pos, nrm, uv, rb, rw, tris, seams)
+    nrm = rebuild_normals(pos, tris)
     # re-check UVs after seam snap, including triangle centroids so interior
     # interpolation cannot leave the porcelain island.
     bad2 = 0

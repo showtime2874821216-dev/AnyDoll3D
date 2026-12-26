@@ -391,7 +391,7 @@ static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint i
     glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4 };
+enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5 };
 
 static int bone_name_has(const BodyPack *pk, uint16_t bone, const char *key)
 {
@@ -483,6 +483,8 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         const char *nm = bone < pk->n_bones ? body_str(pk, pk->bones[bone].name) : "";
         uint8_t kind = HC_OUTER;
         if (cmaxy[root] < 0.220f) kind = HC_SHOE;
+        else if (nm && (strstr(nm, "Calf") || strstr(nm, "Knee")) && cmaxy[root] < 0.85f && cmaxy[root] > 0.16f)
+            kind = HC_CALF; /* native lower leg hides when the grafted bare calf is shown */
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
@@ -499,8 +501,8 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         uint32_t gv = m0->vert0 + v;
         uint32_t p = pk->vt_point[gv];
         if (p >= np) continue;
-        /* Only the baked porcelain neck and lower-calf verts stay. A Neck-weighted
-         * choker or collar is clothing and must hide with the outer layer. */
+        /* Only the baked porcelain neck verts stay in every bare-leg state.
+         * Native calves hide with the skirt so the continuous graft can meet the ankle. */
         if (keep && keep[gv]) d->hide_class[gv] = HC_KEEP;
         else d->hide_class[gv] = cls[uf_find(par, p)];
     }
@@ -516,6 +518,7 @@ static int class_hidden(const DrawGL *d, uint8_t cls)
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
     if (cls == HC_OUTER) return d->outer_hidden || full;
     if (cls == HC_SKIRT) return d->skirt_hidden || full;
+    if (cls == HC_CALF) return d->skirt_hidden || full;
     return 0;
 }
 

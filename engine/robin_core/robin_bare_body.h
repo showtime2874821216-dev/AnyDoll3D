@@ -60,7 +60,33 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
         v->uv[1] = (float)ROBIN_BB_UV[2 * i + 1] / 65535.0f;
         /* Same outline width as native calf skin. No blush tint: legs and feet use 0. */
         v->blush = 0.0f;
-        v->ow = 0.502f;
+        {
+            float ax = fabsf(v->pos[0]);
+            /* Closed deltoid and ankle welds: a full inverted-hull outline
+             * extrudes through the join and reads as a dark gap. Fade the
+             * outline out across those bands; the outer silhouette stays. */
+            float shoulder = 0.0f;
+            if (v->pos[1] > 1.02f && v->pos[1] < 1.34f && ax > 0.055f && ax < 0.250f) {
+                float ty = 1.0f;
+                if (v->pos[1] < 1.08f) ty = (v->pos[1] - 1.02f) / 0.06f;
+                else if (v->pos[1] > 1.28f) ty = (1.34f - v->pos[1]) / 0.06f;
+                float tx = 1.0f;
+                if (ax < 0.085f) tx = (ax - 0.055f) / 0.030f;
+                else if (ax > 0.210f) tx = (0.250f - ax) / 0.040f;
+                if (ty < 0.0f) ty = 0.0f; if (ty > 1.0f) ty = 1.0f;
+                if (tx < 0.0f) tx = 0.0f; if (tx > 1.0f) tx = 1.0f;
+                shoulder = ty * tx;
+            }
+            /* The right ankle weld sits near y=0.205. Keep the calf outline
+             * off through that ring and ramp it back only above the weld. */
+            float ankle = 0.0f;
+            if (ax > 0.035f && ax < 0.200f && v->pos[1] < 0.310f) {
+                ankle = v->pos[1] < 0.250f ? 1.0f : (0.310f - v->pos[1]) / 0.060f;
+                if (ankle < 0.0f) ankle = 0.0f;
+            }
+            float hide = shoulder > ankle ? shoulder : ankle;
+            v->ow = 0.502f * (1.0f - hide);
+        }
         float wsum = 0.0f;
         for (int k = 0; k < 4; k++) {
             v->bone[k] = ROBIN_BB_BONE[4 * i + k];

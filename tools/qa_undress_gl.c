@@ -105,7 +105,8 @@ int main(int argc, char **argv)
         fclose(lf);
     }
 
-    DrawGL *gl = draw_gl_create(&pk, look, look_len, 720, 1280, ROBIN_GPU_HIGH, NULL, err, sizeof err);
+    DrawGL *gl = draw_gl_create(&pk, look, look_len, 720, 1280, ROBIN_GPU_HIGH,
+                               (RobinGlGetProc)eglGetProcAddress, err, sizeof err);
     if (!gl) { fprintf(stderr, "draw_gl %s\n", err); return 1; }
     draw_gl_set_background(gl, 0.08f, 0.10f, 0.16f, 1.0f, 0);
     draw_gl_set_outfit(gl, 1, 1, 1);
@@ -154,7 +155,7 @@ int main(int argc, char **argv)
         if (strstr(shots[s].name, "hands")) live_app_pan_delta(&app, -80, -40, 1280);
         if (strstr(shots[s].name, "chest")) live_app_pan_delta(&app, 0, -80, 1280);
         if (strstr(shots[s].name, "thigh")) live_app_pan_delta(&app, 0, 80, 1280);
-        if (strstr(shots[s].name, "ankle")) live_app_pan_delta(&app, 0, 220, 1280);
+        if (strstr(shots[s].name, "ankle")) live_app_pan_delta(&app, 0, 420, 1280);
         live_app_step(&app, 0.0, 720.0 / 1280.0);
         draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
         glFinish();
@@ -203,6 +204,24 @@ int main(int argc, char **argv)
     draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
     glReadPixels(0, 0, 720, 1280, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     write_ppm("/tmp/undress_gl/gl_full.ppm", 720, 1280, rgba);
+
+    /* Raised-arm pose: SpecialSkill lifts the arm through the deltoid join. */
+    live_app_play_raw_clip(&app, body_find_clip(&pk, "Robin_Ani_HSRTactic_SpecialSkill"), 1);
+    app.raw_clip_t = 36.0 / 60.0;
+    live_app_preset(&app, ROBIN_CAM_FULL);
+    live_app_orbit_delta(&app, 25, 0);
+    for (int k = 0; k < 12; k++) live_app_step(&app, 1.0 / 60.0, 720.0 / 1280.0);
+    draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
+    glReadPixels(0, 0, 720, 1280, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    write_ppm("/tmp/undress_gl/gl_raised_arm.ppm", 720, 1280, rgba);
+
+    live_app_play_raw_clip(&app, body_find_clip(&pk, "Robin_Ani_HSRTactic_SpecialSkill"), 1);
+    app.raw_clip_t = 36.0 / 60.0;
+    live_app_preset(&app, ROBIN_CAM_FULL);
+    for (int k = 0; k < 12; k++) live_app_step(&app, 1.0 / 60.0, 720.0 / 1280.0);
+    draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
+    glReadPixels(0, 0, 720, 1280, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    write_ppm("/tmp/undress_gl/gl_skill_arm.ppm", 720, 1280, rgba);
 
     free(rgba); free(look);
     live_app_free(&app);
