@@ -277,7 +277,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
             }
             free(dist); free(queue);
         }
-        if (0 && m->nbr && m->nbr_off) {
+        if (1 && m->nbr && m->nbr_off) {
             uint8_t *seam = (uint8_t *)calloc(m->n_verts, 1);
             int *dist = (int *)malloc((size_t)m->n_verts * sizeof(int));
             uint32_t *queue = (uint32_t *)malloc((size_t)m->n_verts * sizeof(uint32_t));
@@ -319,7 +319,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
                             n++;
                         }
                         if (!n) continue;
-                        float t = 0.42f * (1.0f - (float)(ring - 1) / 4.0f);
+                        float t = 0.15f * (1.0f - (float)(ring - 1) / 4.0f);
                         next[3 * i + 0] = o[0] * (1.0f - t) + (ax / (float)n) * t;
                         next[3 * i + 1] = o[1] * (1.0f - t) + (ay / (float)n) * t;
                         next[3 * i + 2] = o[2] * (1.0f - t) + (az / (float)n) * t;
