@@ -179,6 +179,141 @@ def load_pmx(path: Path):
         return verts, indices, mats, bones, ver
 
 
+def apply_flatfoot_morph(path: Path, verts):
+    """Apply PMX morph [209] [Flatfoot] so the 1.51 feet sit flat."""
+    with path.open("rb") as f:
+        magic = f.read(4)
+        if magic != b"PMX ":
+            raise SystemExit("not a PMX")
+        r_f32(f)
+        gcnt = r_u8(f)
+        g = list(f.read(gcnt))
+        enc, add_uv, vidx, tidx, midx, bidx, moidx, ridx = g[:8]
+        for _ in range(4):
+            r_text(f, enc)
+        nv = r_i32(f)
+        for _ in range(nv):
+            f.read(12 + 12 + 8 + 16 * add_uv)
+            wtype = r_u8(f)
+            if wtype == 0:
+                r_index(f, bidx)
+            elif wtype == 1:
+                r_index(f, bidx); r_index(f, bidx); r_f32(f)
+            elif wtype in (2, 4):
+                for _k in range(4):
+                    r_index(f, bidx)
+                f.read(16)
+            elif wtype == 3:
+                r_index(f, bidx); r_index(f, bidx); r_f32(f); f.read(36)
+            else:
+                raise SystemExit(f"bad weight type {wtype}")
+            r_f32(f)
+        ni = r_i32(f)
+        f.read(ni * vidx)
+        nt = r_i32(f)
+        for _ in range(nt):
+            r_text(f, enc)
+        nm = r_i32(f)
+        for _ in range(nm):
+            r_text(f, enc); r_text(f, enc)
+            f.read(16 + 12 + 4 + 12 + 1 + 16 + 4)
+            r_index(f, tidx); r_index(f, tidx); r_u8(f)
+            toon_flag = r_u8(f)
+            if toon_flag == 0:
+                r_index(f, tidx)
+            else:
+                r_u8(f)
+            r_text(f, enc)
+            r_i32(f)
+        nb = r_i32(f)
+        for _ in range(nb):
+            r_text(f, enc); r_text(f, enc); f.read(12)
+            r_index(f, bidx); r_i32(f)
+            flags = struct.unpack("<H", f.read(2))[0]
+            if flags & 0x0001:
+                r_index(f, bidx)
+            else:
+                f.read(12)
+            if flags & (0x0100 | 0x0200):
+                r_index(f, bidx); r_f32(f)
+            if flags & 0x0400:
+                f.read(12)
+            if flags & 0x0800:
+                f.read(24)
+            if flags & 0x2000:
+                r_i32(f)
+            if flags & 0x0020:
+                r_index(f, bidx); r_i32(f); r_f32(f)
+                nlink = r_i32(f)
+                for _k in range(nlink):
+                    r_index(f, bidx)
+                    if r_u8(f):
+                        f.read(24)
+        nmorph = r_i32(f)
+        morphs = []
+        for _ in range(nmorph):
+            name = r_text(f, enc)
+            r_text(f, enc)
+            r_u8(f)
+            typ = r_u8(f)
+            cnt = r_i32(f)
+            data = []
+            if typ == 0:
+                for _k in range(cnt):
+                    data.append((r_index(f, moidx), r_f32(f)))
+            elif typ == 1:
+                for _k in range(cnt):
+                    vi = r_index(f, vidx, signed=False)
+                    data.append((vi, r_vec(f, 3)))
+            elif typ == 2:
+                for _k in range(cnt):
+                    r_index(f, bidx); f.read(28)
+            elif typ in (3, 4, 5, 6, 7):
+                for _k in range(cnt):
+                    r_index(f, vidx, signed=False); f.read(16)
+            elif typ == 8:
+                for _k in range(cnt):
+                    r_index(f, midx); r_u8(f)
+                    f.read(16 + 12 + 4 + 12 + 16 + 4 + 16 + 16 + 16)
+            else:
+                raise SystemExit(f"bad morph type {typ}")
+            morphs.append((name, typ, data))
+    if len(morphs) <= 209:
+        print("flatfoot morph missing")
+        return verts
+    name, typ, data = morphs[209]
+    print(f"flatfoot morph 209 {name} type={typ} members={len(data)}")
+    offsets = {}
+
+    def absorb(mi, weight, depth=0):
+        if depth > 4 or mi < 0 or mi >= len(morphs):
+            return
+        _n, t, payload = morphs[mi]
+        if t == 0:
+            for child, w in payload:
+                absorb(child, weight * w, depth + 1)
+        elif t == 1:
+            for vi, off in payload:
+                prev = offsets.get(vi, (0.0, 0.0, 0.0))
+                offsets[vi] = (prev[0] + off[0] * weight, prev[1] + off[1] * weight, prev[2] + off[2] * weight)
+
+    if typ == 0:
+        for child, w in data:
+            absorb(child, w)
+    elif typ == 1:
+        absorb(209, 1.0)
+    out = []
+    moved = 0
+    for i, (pos, nrm, uv, bones, wgts) in enumerate(verts):
+        if i in offsets:
+            dx, dy, dz = offsets[i]
+            pos = (pos[0] + dx, pos[1] + dy, pos[2] + dz)
+            moved += 1
+        out.append((pos, nrm, uv, bones, wgts))
+    print(f"flatfoot vertex offsets applied={moved}")
+    return out
+
+
 def load_body1(path: Path):
     data = path.read_bytes()
     n_points, n_verts, n_tris, n_bones, max_infl, n_all_verts = struct.unpack_from("<6I", data, 0)
@@ -915,9 +1050,10 @@ def place_legs_to_ankles(pos, body):
         delta[1] = 0.0
         moved = 0
         for i, p in enumerate(pos):
-            if p[0] * sign <= 0.015 or abs(float(p[0])) > 0.22 or p[1] > 0.90 or p[1] < ankle_y - 0.05:
+            if p[0] * sign <= 0.015 or abs(float(p[0])) > 0.22 or p[1] > 0.90:
                 continue
-            t = (0.90 - float(p[1])) / max(1e-4, 0.90 - ankle_y)
+            # Feet stay attached. The ankle shift is full from the ankle down.
+            t = 1.0 if p[1] <= ankle_y else (0.90 - float(p[1])) / max(1e-4, 0.90 - ankle_y)
             t = max(0.0, min(1.0, t))
             t = t * t * (3.0 - 2.0 * t)
             out[i] = p + delta * t
@@ -958,11 +1094,7 @@ def cut_graft(pos, nrm, bones, wgts, tris, body, tex):
         radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
         if radius < 0.038 and abs(float(p[0])) < 0.038 and float(p[1]) > neck_rim_height(body, rim, p) - 0.001:
             keep_v[i] = False
-        # Drop donor feet only. The calf stays so the leg is one shell down to the ankle.
-        if abs(p[0]) < 0.22 and abs(p[0]) > 0.02:
-            ankle = ANKLE_Y[1 if p[0] > 0 else -1]
-            if p[1] < ankle - 0.010:
-                keep_v[i] = False
+        # Keep the 1.51 feet and toes. The only open ring is the neck cut.
     new_tris = []
     for a, b, c in tris:
         if keep_v[a] and keep_v[b] and keep_v[c]:
@@ -1412,10 +1544,8 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
     print(f"seam candidates neck={len(neck_ids)} ankle={len(ankle_ids)}")
     print(f"native ankle edge L={len(calf_l)} R={len(calf_r)}")
     n_neck = snap_neck_loop(pos, uv, tris, neck_ids, neck_native, body, pt_to_vt, seams)
-    n_calf = snap_ring([i for i in ankle_ids if pos[i, 0] > 0.0], calf_l, SKIN_TORSO, 0.080)
-    n_calf += snap_ring([i for i in ankle_ids if pos[i, 0] < 0.0], calf_r, SKIN_TORSO, 0.080)
-    print(f"snapped seams={len(seams)} neck={n_neck}/{len(neck_ids)} ankle={n_calf}/{len(ankle_ids)} native_neck={len(neck_native)}")
-    pos, seams = pin_ankle_ring_to_feet(pos, tris, seams, body)
+    # The 1.51 feet stay closed. No ankle or forearm seam is recorded.
+    print(f"snapped seams={len(seams)} neck={n_neck}/{len(neck_ids)} ankle=0 native_neck={len(neck_native)}")
 
     # pull a few rings of neighbors toward the seam so the join cannot scoop
     adj = [[] for _ in range(len(pos))]
@@ -2821,10 +2951,6 @@ def cover_seam_loops(pos, tris, seams, body, tex):
         p = pos[gi]
         if p[1] > 1.22 and abs(p[0]) < 0.14:
             pool = targets["neck"]
-        elif p[1] < 0.24 and p[0] > 0.03:
-            pool = targets["L"]
-        elif p[1] < 0.24 and p[0] < -0.03:
-            pool = targets["R"]
         else:
             continue
         if not pool:
@@ -3033,6 +3159,7 @@ def main():
     body = load_body1(BODY1_BIN)
     verts, indices, mats, pmx_bones, ver = load_pmx(PMX_PATH)
     print(f"PMX ver={ver} verts={len(verts)} bones={len(pmx_bones)}")
+    verts = apply_flatfoot_morph(PMX_PATH, verts)
     keep_pts, roots = classify_keep_points(body, tex)
     bone_map = pmx_to_robin_bone_map(pmx_bones, body)
     pos, nrm, bones, wgts, tris = extract_donor(verts, indices, mats)

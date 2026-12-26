@@ -126,7 +126,11 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public int getPartCount() { return engine.getPartCount(); }
     public String getPartName(int idx) { return engine.getPartName(idx); }
     public boolean isPartVisible(int idx) { return engine.isPartVisible(idx); }
-    public void setPartVisible(int idx, boolean vis) { engine.setPartVisible(idx, vis); }
+    public void setPartVisible(int idx, boolean vis) {
+        /* Flags update immediately. The GLES outfit rebuild runs on the next
+         * onDrawFrame, which is the only thread with a current GL context. */
+        engine.setPartVisible(idx, vis);
+    }
     public void resetParts() { engine.resetParts(); }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }

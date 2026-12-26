@@ -149,6 +149,7 @@ struct DrawGL {
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     uint8_t *hide_class;
+    int outfit_dirty;
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_taps_feet, loc_taps_feet_outline;
@@ -514,11 +515,14 @@ static int class_hidden(const DrawGL *d, uint8_t cls)
 {
     if (!d || cls == HC_KEEP) return 0;
     int full = d->outer_hidden && d->skirt_hidden;
-    if (cls == HC_SHOE) return d->shoes_hidden || full;
+    /* Full undress keeps only the native head and neck stub. Every other
+     * body, clothing, glove, leg, shoe, and brooch triangle stays hidden. */
+    if (full) return 1;
+    if (cls == HC_SHOE) return d->shoes_hidden || d->skirt_hidden;
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
-    if (cls == HC_OUTER) return d->outer_hidden || full;
-    if (cls == HC_SKIRT) return d->skirt_hidden || full;
-    if (cls == HC_CALF) return d->skirt_hidden || full;
+    if (cls == HC_OUTER) return d->outer_hidden;
+    if (cls == HC_SKIRT) return d->skirt_hidden;
+    if (cls == HC_CALF) return d->skirt_hidden;
     return 0;
 }
 
@@ -567,9 +571,10 @@ static void rebuild_outfit_ib(DrawGL *d)
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f;
+                int foot = y < 0.22f;
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
-                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower);
+                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower) || (d->shoes_hidden && foot);
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
@@ -1048,7 +1053,10 @@ void draw_gl_set_shoes_visible(DrawGL *d, int visible)
     if (visible && d->clothes_hidden) return;
     d->shoes_hidden = visible ? 0 : 1;
     d->shadow_valid = 0;
-    rebuild_outfit_ib(d);
+    /* Outfit index rebuild uses GL buffers. The studio UI calls this from the
+     * Android UI thread, which has no current EGL context, so the rebuild
+     * waits until draw_gl_frame on the render thread. */
+    d->outfit_dirty = 1;
 }
 int draw_gl_shoes_visible(const DrawGL *d)
 {
@@ -1062,7 +1070,7 @@ void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skir
     d->skirt_hidden = hide_skirt ? 1 : 0;
     d->clothes_hidden = (d->outer_hidden && d->skirt_hidden) ? 1 : 0;
     if (d->clothes_hidden) d->shoes_hidden = 1;
-    rebuild_outfit_ib(d);
+    d->outfit_dirty = 1;
 }
 void draw_gl_set_clothes_visible(DrawGL *d, int visible)
 {
@@ -1107,6 +1115,10 @@ static void draw_slot(const SlotDraw *sd)
 int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const DrawView *v, int pose_dirty)
 {
     if (!d || !pk || !fr || !v) return -1;
+    if (d->outfit_dirty) {
+        rebuild_outfit_ib(d);
+        d->outfit_dirty = 0;
+    }
     if (pose_dirty || !d->has_vb) {
         geom_scene_build_vb(&d->sc, pk, fr, d->dyn_cpu);
         GLsizeiptr vb_sz = (GLsizeiptr)((size_t)d->n_verts * 13 * sizeof(float));
@@ -1118,9 +1130,11 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
 
     int hide_clothes = d->outer_hidden || d->skirt_hidden;
-    int hide_shoes = d->shoes_hidden || (d->outer_hidden && d->skirt_hidden);
-    int draw_feet = (hide_shoes && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
-    int draw_body = (hide_clothes && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
+    int hide_shoes = d->shoes_hidden || d->skirt_hidden || (d->outer_hidden && d->skirt_hidden);
+    /* The 1.51 body already includes seamless feet. The separate bare-feet
+     * mesh would sit on top of those toes and draw a second ankle seam. */
+    int draw_feet = 0;
+    int draw_body = ((hide_clothes || hide_shoes) && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     if (draw_feet && !d->feet_vb_valid) {
         bare_feet_skin(&d->feet, pk, fr, d->dyn_cpu);
         GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));

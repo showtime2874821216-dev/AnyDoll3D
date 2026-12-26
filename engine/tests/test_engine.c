@@ -339,6 +339,30 @@ int main(void) {
         assert(anydoll_part_visible(e, skirt) == 0);
         assert(anydoll_part_visible(e, outer) == 1);
         anydoll_reset_parts(e);
+        /* Same four presets the studio buttons send: 全脱, 脱外套, 脱裙子, 脱鞋露足. */
+        anydoll_set_part_visible(e, clothes, 0);
+        assert(anydoll_part_visible(e, clothes) == 0);
+        assert(anydoll_part_visible(e, outer) == 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, shoes) == 0);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, outer, 0);
+        assert(anydoll_part_visible(e, outer) == 0);
+        assert(anydoll_part_visible(e, skirt) == 1);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, skirt, 0);
+        assert(anydoll_part_visible(e, skirt) == 0);
+        assert(anydoll_part_visible(e, outer) == 1);
+        anydoll_reset_parts(e);
+        anydoll_set_part_visible(e, shoes, 0);
+        assert(anydoll_part_visible(e, shoes) == 0);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        anydoll_reset_parts(e);
+        assert(anydoll_part_visible(e, clothes) == 1);
+        assert(anydoll_part_visible(e, outer) == 1);
+        assert(anydoll_part_visible(e, skirt) == 1);
+        assert(anydoll_part_visible(e, shoes) == 1);
     } else {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }
