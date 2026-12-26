@@ -308,7 +308,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float NdL = dot(npert, L);\n"
         "    const int zi = 2;\n"
         "    vec4 w03; vec3 w46; band_terms(NdL, max(z_p1[zi].x, 1e-5), w03, w46);\n"
-        "    float vis = shadow_vis(v_wpos, NdL);\n"
+        "    float vis = shadow_vis_b(v_wpos, NdL, 0.003);\n"
         "    vis = (vis >= 0.0 && vis <= 1.0) ? vis : 1.0;\n"
         "    float lit = sat(vis * 2.0 - 1.0), mid = sat(min(vis * 2.0, 2.0 - vis * 2.0)), shd = max(1.0 - lit - mid, 0.0);\n"
         "    float lm = lit + mid, upper = (w03.w + w46.x) + (w46.y + w46.z);\n"
@@ -332,7 +332,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float Vv = maxc(c), Ss = Vv > 0.0 ? (Vv - minc(c)) / Vv : 0.0;\n"
         "    vec3 zv = safe_norm(g_cam_z.xyz), n0 = safe_norm(v_wn);\n"
         "    vec3 nf = n0 - zv * (2.0 * dot(n0, zv));\n"
-        "    float lit = sat((dot(nf, g_light.xyz) - 0.28) * 10.0) * shadow_vis(v_wpos, 1.0);\n"
+        "    float lit = sat((dot(nf, g_light.xyz) - 0.28) * 10.0) * shadow_vis_b(v_wpos, 1.0, 0.003);\n"
         "    float v2 = Vv * (0.8 - 0.2 * (1.0 + Vv - Ss)) * (lit * 0.3 + 0.7);\n"
         "    vec3 oc = (Vv > 0.0 ? c * (v2 / Vv) : vec3(0.0)) * z_outline[zi].rgb;\n"
         "    frag_color = vec4(oc * POST_OUTLINE_TINT * LIGHT_NORM + oc * ENTITY_AMBIENT, 1.0);\n"
@@ -1538,7 +1538,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
             glBindVertexArray(d->vao_feet);
             glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
         }
-        if (draw_body && body_slot) {
+        /* v3.9.5: bare-body inverted hull removed. At wrist/chest/crotch creases the
+         * extruded backfaces poked through and read as dark seam wedges; the skin uses
+         * PBR-Toon shading without an outline shell. Clothing/hair outlines are untouched. */
+        if (0 && draw_body && body_slot) {
             bind_slot(d, body_slot, 0);
             glUseProgram(d->prog[P_FEET_OUTLINE]);
             if (d->loc_taps_feet_outline >= 0) glUniform1i(d->loc_taps_feet_outline, d->profile.shadow_taps);

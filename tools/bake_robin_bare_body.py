@@ -3403,6 +3403,55 @@ def seat_neck_ring(pos, nrm, tris, body, tex, y_cut):
     return pos, nrm, seams
 
 
+def relax_wrist_crease(pos, tris, iters=6, lam=0.35):
+    """v3.9.5: relax the 1.51 hand/forearm weld band; retarget left an 89deg crease notch."""
+    n = len(pos)
+    adj = [set() for _ in range(n)]
+    for a, b, c in tris:
+        a, b, c = int(a), int(b), int(c)
+        adj[a].update((b, c)); adj[b].update((a, c)); adj[c].update((a, b))
+    m = (np.abs(pos[:, 0]) > 0.365) & (np.abs(pos[:, 0]) < 0.435) & (pos[:, 1] > 0.825) & (pos[:, 1] < 0.905)
+    idx = np.where(m)[0]
+    if len(idx) < 20:
+        print("wrist relax skipped", len(idx)); return pos
+    # one-ring closure so the band blends into untouched forearm/hand
+    acc = set(int(i) for i in idx)
+    for i in list(acc): acc.update(adj[i])
+    idx = np.array(sorted(acc), dtype=np.int32)
+    for _ in range(iters):
+        q = pos.copy()
+        for i in idx:
+            nb = list(adj[int(i)])
+            if len(nb) < 3: continue
+            q[i] = (1.0 - lam) * pos[i] + lam * pos[nb].mean(axis=0)
+        pos = q
+    print(f"wrist crease relaxed verts={len(idx)} iters={iters} lam={lam}")
+    return pos
+
+def relax_crotch_crease(pos, tris, iters=2, lam=0.25):
+    """v3.9.5: soften the 1.51 vulva lip ring; weld left sharp 90deg folds around the introitus."""
+    n = len(pos)
+    adj = [set() for _ in range(n)]
+    for a, b, c in tris:
+        a, b, c = int(a), int(b), int(c)
+        adj[a].update((b, c)); adj[b].update((a, c)); adj[c].update((a, b))
+    m = (np.abs(pos[:, 0]) < 0.045) & (pos[:, 1] > 0.845) & (pos[:, 1] < 0.960)
+    idx0 = np.where(m)[0]
+    if len(idx0) < 20:
+        print("crotch relax skipped", len(idx0)); return pos
+    acc = set(int(i) for i in idx0)
+    for i in list(acc): acc.update(adj[i])
+    idx = np.array(sorted(acc), dtype=np.int32)
+    for _ in range(iters):
+        q = pos.copy()
+        for i in idx:
+            nb = list(adj[int(i)])
+            if len(nb) < 3: continue
+            q[i] = (1.0 - lam) * pos[i] + lam * pos[nb].mean(axis=0)
+        pos = q
+    print(f"crotch crease relaxed verts={len(idx)} iters={iters} lam={lam}")
+    return pos
+
 def main():
     if not PMX_PATH.exists():
         raise SystemExit(f"missing {PMX_PATH}")
@@ -3472,6 +3521,10 @@ def main():
     pos, nrm, uv, rb, rw, tris, seams = finalize_manifold(
         pos, nrm, uv, rb, rw, tris, seams, body, keep_pts, tex
     )
+    pos = relax_wrist_crease(pos, tris)
+    nrm = rebuild_normals(pos, tris)
+    pos = relax_crotch_crease(pos, tris)
+    nrm = rebuild_normals(pos, tris)
     # v3.9.5 pose hardening: feet were copied onto Skn_*_Calf_Adv (and even Pelvis),
     # so any Toe0/Foot animation stretched toes by up to 77x. Bind them to Foot/Toe0,
     # then diffuse the remaining shoulder / hips / waist weight cliffs. The old
