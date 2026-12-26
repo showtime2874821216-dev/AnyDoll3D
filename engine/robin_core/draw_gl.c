@@ -591,22 +591,29 @@ static void flatten_neck_weld(DrawGL *d, const BodyPack *pk, const BodyFrame *fr
     }
     cx /= (float)cn; cy /= (float)cn; cz /= (float)cn;
 
-    /* Pull every kept neck vert on the graft side of the plane onto the ring,
-     * including the front flaps that otherwise hang below the weld. */
+    /* Force a flat horizontal cut. The native collar rim is curved; projecting
+     * each seam vert onto the neck-axis plane still follows that curve.
+     * Compute one average height, then snap every seam vert to that height. */
+    float avg_h = 0.f;
+    int hn = 0;
+    for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
+        uint32_t rv = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s];
+        if (rv >= nv) continue;
+        avg_h += d->dyn_cpu[13 * (size_t)rv + 1];
+        hn++;
+    }
+    if (hn > 0) avg_h /= (float)hn;
+
     for (uint32_t v = 0; v < nv; v++) {
         if (!keep[v]) continue;
         float *rd = d->dyn_cpu + 13 * (size_t)v;
-        float along = (rd[0] - cx) * ax + (rd[1] - cy) * ay + (rd[2] - cz) * az;
         int seam = 0;
         for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
             if ((uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s] == v) { seam = 1; break; }
         }
-        /* Move only the welded rim. Pulling every vert below the plane
-         * collapsed the front collar and opened the neck. */
         if (seam) {
-            rd[0] -= ax * along;
-            rd[1] -= ay * along;
-            rd[2] -= az * along;
+            /* Snap Y to the average ring height, keep X/Z. */
+            rd[1] = avg_h;
             dist[v] = 0;
         }
     }
