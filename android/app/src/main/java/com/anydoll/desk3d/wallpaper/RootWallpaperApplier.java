@@ -1,0 +1,243 @@
+package com.anydoll.desk3d.wallpaper;
+
+import android.app.WallpaperManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Root-powered full Home + Lockscreen Live Wallpaper applier tailored for Honor MagicOS & Android 14–16.
+ * Uses `su` + `app_process64` -> {@link RootWallpaperHelper} to invoke IWallpaperManager directly with uid=0,
+ * disables MagicOS magazine lockscreen overrides, whitelists the service from PowerGenie/Doze,
+ * verifies active bindings via `dumpsys wallpaper`, and supports live 3D frame sync for MagicOS PIN/Lock fallback.
+ */
+public final class RootWallpaperApplier {
+    private static final String TAG = "AnyDollRootWP";
+
+    public static final class Result {
+        public final boolean rootAvailable;
+        public final boolean homeApplied;
+        public final boolean lockLiveApplied;
+        public final boolean lockStaticFallbackApplied;
+        public final String summary;
+        public final String detailLog;
+
+        Result(boolean rootAvailable, boolean homeApplied, boolean lockLiveApplied,
+               boolean lockStaticFallbackApplied, String summary, String detailLog) {
+            this.rootAvailable = rootAvailable;
+            this.homeApplied = homeApplied;
+            this.lockLiveApplied = lockLiveApplied;
+            this.lockStaticFallbackApplied = lockStaticFallbackApplied;
+            this.summary = summary;
+            this.detailLog = detailLog;
+        }
+    }
+
+    private RootWallpaperApplier() {}
+
+    public static boolean hasRootAccess() {
+        ShellOut out = runSu("id", 4000);
+        return out.exitCode == 0 && out.output.contains("uid=0");
+    }
+
+    /**
+     * Applies AnyDoll3D live wallpaper directly to BOTH Home and Lock screen via root uid=0 Binder call.
+     * If Honor MagicOS's OEM WallpaperManagerService still keeps a static lockscreen layer despite FLAG_LOCK,
+     * optionally writes the live 3D Robin snapshot PNG to FLAG_LOCK so lockscreen/PIN never shows the old default wallpaper.
+     */
+    public static Result applyFullHomeAndLock(Context ctx, Bitmap live3dSnapshot, boolean syncLockStaticIfBlocked) {
+        String pkg = ctx.getPackageName();
+        String svc = DollWallpaperService.class.getName();
+        String apkPath = ctx.getApplicationInfo().sourceDir;
+
+        if (!hasRootAccess()) {
+            return new Result(false, false, false, false,
+                    "未获取到 Root 权限（请在 Magisk / KernelSU / APatch 中授权 AnyDoll3D）",
+                    "su id check failed");
+        }
+
+        String snapPath = "";
+        if (live3dSnapshot != null && !live3dSnapshot.isRecycled()) {
+            try {
+                File f = new File(ctx.getCacheDir(), "robin_lock_sync.png");
+                try (FileOutputStream fos = new FileOutputStream(f)) {
+                    live3dSnapshot.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                }
+                snapPath = f.getAbsolutePath();
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed saving 3D lock snapshot", t);
+            }
+        }
+
+        StringBuilder script = new StringBuilder();
+        script.append("set +e\n");
+        /* 1) Whitelist AnyDoll3D from Honor PowerGenie / Doze so loop motion & wallpaper never die on screen-off */
+        script.append("dumpsys deviceidle whitelist +").append(pkg).append(" >/dev/null 2>&1\n");
+        script.append("cmd appops set ").append(pkg).append(" RUN_IN_BACKGROUND allow >/dev/null 2>&1\n");
+        script.append("cmd appops set ").append(pkg).append(" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1\n");
+        /* 2) Disable Honor MagicOS Magazine Lockscreen (杂志锁屏 / 魔法画报) if enabled so it won't hijack lockscreen */
+        script.append("for k in magazine_unlock_enabled hw_magazine_unlock_enabled hn_magazine_unlock_enabled lockscreen_magazine_status; do\n");
+        script.append("  v=$(settings get system \"$k\" 2>/dev/null)\n");
+        script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put system \"$k\" 0 2>/dev/null; echo \"MAG_OFF_SYS=$k\"; fi\n");
+        script.append("  v=$(settings get secure \"$k\" 2>/dev/null)\n");
+        script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put secure \"$k\" 0 2>/dev/null; echo \"MAG_OFF_SEC=$k\"; fi\n");
+        script.append("done\n");
+        /* 3) Invoke RootWallpaperHelper via app_process64 as uid=0 to directly bind FLAG_SYSTEM | FLAG_LOCK */
+        script.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
+        script.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
+              .append(RootWallpaperHelper.class.getName())
+              .append(" apply_both ").append(pkg).append(" ").append(svc).append(" 2>&1\n");
+        script.append("HELPER_RC=$?\n");
+        script.append("echo \"HELPER_RC=$HELPER_RC\"\n");
+        script.append("sleep 0.35\n");
+        script.append("echo \"---DUMPSYS---\"\n");
+        script.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+
+        ShellOut out = runSu(script.toString(), 15000);
+        String log = out.output;
+        Log.i(TAG, "Root apply output:\n" + log);
+
+        boolean helperOk = log.contains("OK_METHOD=");
+        String dumpSection = "";
+        int di = log.indexOf("---DUMPSYS---");
+        if (di >= 0) dumpSection = log.substring(di);
+
+        boolean homeBound = dumpSection.contains(svc) || dumpSection.contains(".wallpaper.DollWallpaperService") || helperOk;
+        /* Check if lock screen is also bound to our live wallpaper or sharing system live wallpaper (no ImageWallpaper in lock map) */
+        boolean lockHasStaticImage = false;
+        boolean lockHasOurService = false;
+        String lowerDump = dumpSection.toLowerCase();
+        int lockIdx = lowerDump.indexOf("mlockwallpapermap");
+        if (lockIdx < 0) lockIdx = lowerDump.indexOf("lock wallpaper");
+        if (lockIdx >= 0) {
+            String lockPart = dumpSection.substring(lockIdx, Math.min(dumpSection.length(), lockIdx + 900));
+            if (lockPart.contains("DollWallpaperService")) {
+                lockHasOurService = true;
+            } else if (lockPart.contains("ImageWallpaper") || lockPart.contains("wallpaper_lock")) {
+                lockHasStaticImage = true;
+            }
+        }
+        boolean lockLiveOk = homeBound && (lockHasOurService || !lockHasStaticImage);
+
+        boolean lockStaticSynced = false;
+        if (homeBound && !lockLiveOk && syncLockStaticIfBlocked && live3dSnapshot != null && !live3dSnapshot.isRecycled()) {
+            lockStaticSynced = applyLockStaticBitmap(ctx, live3dSnapshot, snapPath);
+        }
+
+        String summary;
+        if (homeBound && lockLiveOk) {
+            summary = "✓ Root 直设成功！已绑定桌面+锁屏动态壁纸并加入后台白名单";
+        } else if (homeBound && lockStaticSynced) {
+            summary = "✓ 桌面动态壁纸已生效！荣耀锁屏/密码页底图已同步为当前 3D 知更鸟";
+        } else if (homeBound) {
+            summary = "✓ Root 桌面动态壁纸已强制生效（若荣耀锁屏仍显示旧图，点下方「同步锁屏底图」或「诊断」）";
+        } else {
+            summary = "⚠ Root 执行未确认绑定成功，请点「Root 壁纸诊断」查看荣耀系统接口";
+        }
+        return new Result(true, homeBound, lockLiveOk, lockStaticSynced, summary, log);
+    }
+
+    /**
+     * Writes the exact current live 3D Robin frame to FLAG_LOCK so Honor MagicOS's lockscreen & PIN password
+     * bouncer display the matching 3D Robin instead of the old default orange/blue wallpaper.
+     */
+    public static boolean applyLockStaticBitmap(Context ctx, Bitmap bmp, String optionalPngPath) {
+        if (bmp == null || bmp.isRecycled()) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK);
+                return true;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "WallpaperManager.setBitmap(FLAG_LOCK) failed, trying root helper", t);
+        }
+        if (optionalPngPath != null && !optionalPngPath.isEmpty()) {
+            String apkPath = ctx.getApplicationInfo().sourceDir;
+            String cmd = "AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n"
+                    + "CLASSPATH=\"" + apkPath + "\" \"$AP\" /system/bin "
+                    + RootWallpaperHelper.class.getName() + " set_lock_file \"" + optionalPngPath + "\" 2>&1\n";
+            ShellOut out = runSu(cmd, 10000);
+            return out.output.contains("SET_LOCK_FILE=true");
+        }
+        return false;
+    }
+
+    /** Runs full Honor MagicOS wallpaper diagnostics via root so exact OEM APIs and lockscreen states are visible. */
+    public static String runDiagnostics(Context ctx) {
+        if (!hasRootAccess()) {
+            return "未获取到 Root 权限（su 检查失败）。请先在 Magisk / KernelSU / APatch 中授予 AnyDoll3D Root 权限。";
+        }
+        String apkPath = ctx.getApplicationInfo().sourceDir;
+        StringBuilder sb = new StringBuilder();
+        sb.append("echo '=== DEVICE ==='\n");
+        sb.append("getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.display.id; getprop ro.magic.version 2>/dev/null\n");
+        sb.append("echo '=== IWallpaperManager APIs ==='\n");
+        sb.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
+        sb.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
+          .append(RootWallpaperHelper.class.getName()).append(" inspect 2>&1\n");
+        sb.append("echo '=== DUMPSYS WALLPAPER ==='\n");
+        sb.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+        sb.append("echo '=== /data/system/users/0/wallpaper* ==='\n");
+        sb.append("ls -la /data/system/users/0/wallpaper* 2>&1\n");
+        sb.append("cat /data/system/users/0/wallpaper_info.xml 2>&1 | head -n 40\n");
+        sb.append("echo '=== SETTINGS (wall/lock/magaz) ==='\n");
+        sb.append("settings list system 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
+        sb.append("settings list secure 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
+        ShellOut out = runSu(sb.toString(), 15000);
+        return out.output;
+    }
+
+    private static final class ShellOut {
+        final int exitCode;
+        final String output;
+        ShellOut(int exitCode, String output) { this.exitCode = exitCode; this.output = output; }
+    }
+
+    private static ShellOut runSu(String script, long timeoutMs) {
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("su");
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            final Process proc = p;
+            try (DataOutputStream os = new DataOutputStream(proc.getOutputStream())) {
+                os.write(script.getBytes(StandardCharsets.UTF_8));
+                os.writeBytes("\nexit\n");
+                os.flush();
+            }
+            StringBuilder out = new StringBuilder();
+            Thread reader = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        out.append(line).append('\n');
+                    }
+                } catch (Throwable ignored) {}
+            });
+            reader.start();
+            boolean finished = p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                reader.join(500);
+                return new ShellOut(-1, out + "\n[TIMEOUT]");
+            }
+            reader.join(1000);
+            return new ShellOut(p.exitValue(), out.toString());
+        } catch (Throwable t) {
+            return new ShellOut(-1, "su exec error: " + t.getMessage());
+        } finally {
+            if (p != null) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+}

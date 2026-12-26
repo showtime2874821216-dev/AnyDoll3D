@@ -1,6 +1,8 @@
 package com.anydoll.desk3d.engine;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,6 +16,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -28,11 +32,16 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         void onStatus(String summary, String error);
     }
 
+    public interface CaptureCallback {
+        void onCaptured(Bitmap bitmap);
+    }
+
     private final Context appContext;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final NativeDollEngine engine = new NativeDollEngine();
 
     private volatile StatusListener listener;
+    private volatile CaptureCallback pendingCapture;
     private volatile ModelEntry activeEntry;
     private volatile ModelEntry pendingEntry;
     private volatile RenderOptions activeOptions;
@@ -55,6 +64,10 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
 
     public void setStatusListener(StatusListener l) {
         this.listener = l;
+    }
+
+    public void requestCaptureBitmap(CaptureCallback cb) {
+        this.pendingCapture = cb;
     }
 
     public void requestLoadModel(ModelEntry entry) {
@@ -201,12 +214,48 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         if (dt > 0.05) dt = 0.05;
         engine.stepAndRender(dt);
 
+        CaptureCallback capCb = pendingCapture;
+        if (capCb != null) {
+            pendingCapture = null;
+            Bitmap snap = captureCurrentFramebuffer();
+            mainHandler.post(() -> capCb.onCaptured(snap));
+        }
+
         int cap = (activeOptions != null && activeOptions.fpsCap >= 24) ? activeOptions.fpsCap : 60;
         long budgetNs = 1_000_000_000L / cap;
         long sleepNs = budgetNs - (System.nanoTime() - frameStart);
         if (sleepNs > 1_500_000L) {
             try { Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L)); }
             catch (InterruptedException ignored) {}
+        }
+    }
+
+    private Bitmap captureCurrentFramebuffer() {
+        try {
+            int w = Math.max(viewW, 1), h = Math.max(viewH, 1);
+            ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
+            GLES30.glFinish();
+            GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1);
+            GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf);
+            byte[] rgba = new byte[w * h * 4];
+            buf.rewind();
+            buf.get(rgba);
+            int[] pixels = new int[w * h];
+            for (int y = 0; y < h; y++) {
+                int srcRow = (h - 1 - y) * w * 4;
+                int dstRow = y * w;
+                for (int x = 0; x < w; x++) {
+                    int i = srcRow + x * 4;
+                    int r = rgba[i] & 0xFF;
+                    int g = rgba[i + 1] & 0xFF;
+                    int b = rgba[i + 2] & 0xFF;
+                    pixels[dstRow + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
+        } catch (Throwable t) {
+            Log.w(TAG, "captureCurrentFramebuffer failed", t);
+            return null;
         }
     }
 

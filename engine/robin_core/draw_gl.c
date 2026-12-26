@@ -256,6 +256,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
         "layout(location=2) in float a_blush;\n"
+        "layout(location=3) in float a_ow;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
         "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
@@ -268,8 +269,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float d = -p.z * g_misc.y;\n"
         "    float w = mix(0.00105 * sat(d * 10.0), 0.005, sat(d - 0.1));\n"
         "    w = mix(w, 0.0035, sat(d * 0.5 - 1.05));\n"
-        "    float ow = mix(0.502, 0.28, sat(a_blush));\n"
-        "    vec3 pv = vec3(p.xy + nn * (w * ow), p.z);\n"
+        "    vec3 pv = vec3(p.xy + nn * (w * a_ow), p.z);\n"
         "    gl_Position = g_proj * vec4(pv, 1.0);\n"
         "    v_wpos = (g_camw * vec4(pv, 1.0)).xyz;\n"
         "    v_wn = arm3 * a_nrm;\n"
@@ -431,7 +431,8 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 if (p >= np) continue;
                 uint32_t r = p;
                 while (par[r] != r) { par[r] = par[par[r]]; r = par[r]; }
-                if (c_miny[r] < 0.125f && c_maxy[r] < 0.195f) is_shoe[gv] = 1;
+                /* Hide shoes + integrated ankle straps, stars, clasps & boot stumps cleanly (all have max_y <= 0.205) */
+                if (c_maxy[r] < 0.220f) is_shoe[gv] = 1;
             }
             for (uint32_t t = 0; t < pk->n_tris; t++) {
                 uint32_t i0 = ib_cpu[3*t], i1 = ib_cpu[3*t+1], i2 = ib_cpu[3*t+2];
@@ -460,17 +461,18 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     setup_mesh_vao(d->vao_bare[0], d->vb_static, d->vb_dyn, d->ib_bare);
     setup_mesh_vao(d->vao_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_bare);
 
-    /* Procedural sculpted anime bare feet (skinned to Robin's L/R Calf, Foot, Toe0) */
+    /* High-poly welded anime bare feet (skinned to Robin's L/R Calf, Foot, Toe0) */
     if (bare_feet_init(&d->feet, pk) == 0 && d->feet.n_verts > 0 && d->feet.n_indices > 0) {
-        d->vb_feet = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * 7 * sizeof(float)), d->feet.dyn_cpu, GL_STREAM_DRAW);
+        d->vb_feet = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * 8 * sizeof(float)), d->feet.dyn_cpu, GL_STREAM_DRAW);
         d->ib_feet = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_indices * sizeof(uint32_t)), d->feet.indices, GL_STATIC_DRAW);
         glGenVertexArrays(1, &d->vao_feet);
         glBindVertexArray(d->vao_feet);
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, (const void *)0);
-        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 28, (const void *)12);
-        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 28, (const void *)24);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (const void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (const void *)12);
+        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 32, (const void *)24);
+        glEnableVertexAttribArray(3); glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 32, (const void *)28);
         glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
@@ -834,7 +836,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     int draw_feet = (d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
     if (draw_feet && !d->feet_vb_valid) {
         bare_feet_skin(&d->feet, pk, fr);
-        GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * 7 * sizeof(float));
+        GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * 8 * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBufferData(GL_ARRAY_BUFFER, fsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, fsz, d->feet.dyn_cpu);

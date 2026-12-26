@@ -14,6 +14,7 @@ typedef struct BareFootVert {
     float pos[3];
     float nrm[3];
     float blush;
+    float ow;
     int32_t bone[3];
     float wgt[3];
 } BareFootVert;
@@ -23,7 +24,7 @@ typedef struct BareFeetMesh {
     uint32_t n_verts;
     uint32_t *indices;
     uint32_t n_indices;
-    float *dyn_cpu; /* n_verts * 7 floats: pos(3), nrm(3), blush(1) */
+    float *dyn_cpu; /* n_verts * 8 floats: pos(3), nrm(3), blush(1), ow(1) */
 } BareFeetMesh;
 
 static float bf_smoothstep(float e0, float e1, float x) {
@@ -38,14 +39,16 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
     int b_lc = body_find_bone(pk, "Bip001 L Calf"), b_lf = body_find_bone(pk, "Bip001 L Foot"), b_lt = body_find_bone(pk, "Bip001 L Toe0");
     int b_rc = body_find_bone(pk, "Bip001 R Calf"), b_rf = body_find_bone(pk, "Bip001 R Foot"), b_rt = body_find_bone(pk, "Bip001 R Toe0");
     if (b_lf < 0 || b_rf < 0) return -1;
-    if (b_lc < 0) b_lc = b_lf; if (b_lt < 0) b_lt = b_lf;
-    if (b_rc < 0) b_rc = b_rf; if (b_rt < 0) b_rt = b_rf;
+    if (b_lc < 0) b_lc = b_lf;
+    if (b_lt < 0) b_lt = b_lf;
+    if (b_rc < 0) b_rc = b_rf;
+    if (b_rt < 0) b_rt = b_rf;
 
     m->n_verts   = ROBIN_BF_NVERTS;
     m->n_indices = ROBIN_BF_NINDICES;
     m->verts     = (BareFootVert *)calloc(m->n_verts, sizeof(BareFootVert));
     m->indices   = (uint32_t *)malloc((size_t)m->n_indices * sizeof(uint32_t));
-    m->dyn_cpu   = (float *)calloc((size_t)m->n_verts * 7, sizeof(float));
+    m->dyn_cpu   = (float *)calloc((size_t)m->n_verts * 8, sizeof(float));
     if (!m->verts || !m->indices || !m->dyn_cpu) {
         free(m->verts); free(m->indices); free(m->dyn_cpu);
         memset(m, 0, sizeof *m);
@@ -75,6 +78,11 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         if (v->blush > 1.0f) v->blush = 1.0f;
 
         int is_left = (px >= 0.0f);
+        /* Match Robin's exact leg outline width (0.502), delicate on toes (0.28), 0.0 inside tucked calf overlap */
+        float y_join = is_left ? 0.203f : 0.174f;
+        float top_fade = 1.0f - bf_smoothstep(y_join - 0.002f, y_join + 0.004f, py);
+        v->ow = (0.502f + (0.280f - 0.502f) * v->blush) * top_fade;
+
         int bc = is_left ? b_lc : b_rc;
         int bf = is_left ? b_lf : b_rf;
         int bt = is_left ? b_lt : b_rt;
@@ -120,10 +128,11 @@ static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame 
         }
         float nl = sqrtf(nx*nx + ny*ny + nz*nz);
         if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
-        float *o = m->dyn_cpu + 7 * (size_t)i;
+        float *o = m->dyn_cpu + 8 * (size_t)i;
         o[0] = px; o[1] = py; o[2] = pz;
         o[3] = nx; o[4] = ny; o[5] = nz;
         o[6] = v->blush;
+        o[7] = v->ow;
     }
 }
 

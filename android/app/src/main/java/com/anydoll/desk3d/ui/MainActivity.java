@@ -1,10 +1,14 @@
 package com.anydoll.desk3d.ui;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.WallpaperManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Sensor;
@@ -37,6 +41,7 @@ import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
 import com.anydoll.desk3d.model.ModelLibraryManager.RenderOptions;
 import com.anydoll.desk3d.model.ModelLibraryManager.VmdEntry;
 import com.anydoll.desk3d.wallpaper.DollWallpaperService;
+import com.anydoll.desk3d.wallpaper.RootWallpaperApplier;
 
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -597,10 +602,28 @@ public final class MainActivity extends Activity implements SensorEventListener 
         } else if (activeSheet == SHEET_SETTINGS) {
             sheetTitle.setText("镜头 · 2K 画质 · 壁纸同步");
 
-            /* Primary CTA: Sync 1:1 & Apply Wallpaper */
-            TextView wpBtn = makeActionRowBtn("📌 同步当前自由视角/动作/2K画质 并设为桌面壁纸", 0xFF0FA968);
-            wpBtn.setOnClickListener(v -> launchLiveWallpaperPicker());
-            sheetBody.addView(wpBtn);
+            /* Primary CTA: Root Full Home + Lockscreen Direct Apply (bypasses Honor MagicOS picker restrictions) */
+            TextView wpRootBtn = makeActionRowBtn("⚡ Root 一键全桌面 + 锁屏直设 (绕过荣耀限制)", 0xFF0FA968);
+            wpRootBtn.setOnClickListener(v -> applyRootFullWallpaper());
+            sheetBody.addView(wpRootBtn);
+
+            LinearLayout wpSubRow = new LinearLayout(this);
+            wpSubRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView lockSnapBtn = makeGridChip("🖼️ 同步锁屏/密码底图", 0xFF282048, 0xFFE5D4FF);
+            lockSnapBtn.setOnClickListener(v -> sync3dFrameToLockBackdrop());
+            TextView sysPickBtn = makeGridChip("📱 系统预览", 0xFF162440, 0xFFDCEBFF);
+            sysPickBtn.setOnClickListener(v -> launchLiveWallpaperPicker());
+            TextView diagBtn = makeGridChip("🔧 Root诊断", 0xFF2A2618, 0xFFFFE4A8);
+            diagBtn.setOnClickListener(v -> showRootWallpaperDiagnostics());
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f);
+            lp1.rightMargin = dp(5);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+            lp2.rightMargin = dp(5);
+            LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
+            wpSubRow.addView(lockSnapBtn, lp1);
+            wpSubRow.addView(sysPickBtn, lp2);
+            wpSubRow.addView(diagBtn, lp3);
+            addBottomMargin(sheetBody, wpSubRow, dp(8));
 
             /* Camera preset row */
             LinearLayout camRow = new LinearLayout(this);
@@ -858,6 +881,69 @@ public final class MainActivity extends Activity implements SensorEventListener 
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivityForResult(intent, REQ_IMPORT_FOLDER);
+    }
+
+    private void applyRootFullWallpaper() {
+        syncCurrentCameraToPrefs();
+        showFeedback("⚡ 正在通过 Root 直连系统壁纸服务设置全桌面+锁屏...");
+        renderer.requestCaptureBitmap(snap -> ioExec.execute(() -> {
+            RootWallpaperApplier.Result res = RootWallpaperApplier.applyFullHomeAndLock(
+                    getApplicationContext(), snap, true);
+            if (snap != null && !snap.isRecycled()) snap.recycle();
+            runOnUiThread(() -> {
+                showFeedback(res.summary);
+                Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
+                if (!res.rootAvailable) {
+                    launchLiveWallpaperPicker();
+                }
+            });
+        }));
+    }
+
+    private void sync3dFrameToLockBackdrop() {
+        syncCurrentCameraToPrefs();
+        showFeedback("🖼️ 正在截取当前纯 3D 画面并同步到锁屏/密码页底图...");
+        renderer.requestCaptureBitmap(snap -> ioExec.execute(() -> {
+            boolean ok = RootWallpaperApplier.applyLockStaticBitmap(getApplicationContext(), snap, null);
+            if (snap != null && !snap.isRecycled()) snap.recycle();
+            runOnUiThread(() -> {
+                String msg = ok
+                        ? "✓ 锁屏与密码页底图已替换为当前 3D 知更鸟画面"
+                        : "⚠ 锁屏底图写入失败，请检查权限或使用 Root 一键直设";
+                showFeedback(msg);
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            });
+        }));
+    }
+
+    private void showRootWallpaperDiagnostics() {
+        showFeedback("🔧 正在通过 Root 采集荣耀 MagicOS 壁纸服务诊断信息...");
+        ioExec.execute(() -> {
+            String report = RootWallpaperApplier.runDiagnostics(getApplicationContext());
+            runOnUiThread(() -> {
+                ScrollView sv = new ScrollView(this);
+                TextView tv = new TextView(this);
+                tv.setText(report);
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                tv.setTextColor(0xFFE6EEFF);
+                tv.setTextIsSelectable(true);
+                tv.setPadding(dp(14), dp(12), dp(14), dp(12));
+                sv.addView(tv);
+                sv.setBackgroundColor(0xFF0E1424);
+                new AlertDialog.Builder(this)
+                        .setTitle("Root 荣耀壁纸服务诊断")
+                        .setView(sv)
+                        .setPositiveButton("一键复制日志", (d, w) -> {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("AnyDollRootDiag", report));
+                                Toast.makeText(this, "✓ 诊断日志已复制到剪贴板", Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNegativeButton("关闭", null)
+                        .show();
+            });
+        });
     }
 
     private void launchLiveWallpaperPicker() {
