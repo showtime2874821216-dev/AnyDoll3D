@@ -974,8 +974,26 @@ def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, sca
             out_n[vi] = nrm[vi] * (1.0 - t) + n_sw * t
             moved += 1
     # Fingers keep the per-bone placement. The deltoid is already excluded.
+    # |x| >= 0.30 also cuts through the mid-forearm after the arm swing, and
+    # replacing only the outer half of that ring folds the wrist into a brown outline band.
+    hand_bones = set()
+    for i, (njp, _e, _p, _par, _f) in enumerate(pmx_bones):
+        if "捩" in njp:
+            continue
+        # 足指 names also contain 指. Those toe verts must stay on the foot.
+        if "足" in njp:
+            continue
+        if "指" in njp or njp.endswith("手先"):
+            hand_bones.add(i)
     for vi in range(len(out)):
-        if abs(float(out[vi, 0])) < 0.30 or float(out[vi, 1]) < 0.70:
+        if float(out[vi, 1]) < 0.70:
+            continue
+        hand_w = 0.0
+        for k in range(4):
+            pb = int(bones[vi][k])
+            if pb in hand_bones:
+                hand_w += float(wgts[vi][k])
+        if hand_w < 0.35:
             continue
         acc = np.zeros(3, np.float32)
         acc_n = np.zeros(3, np.float32)
@@ -1092,7 +1110,11 @@ def cut_graft(pos, nrm, bones, wgts, tris, body, tex):
         # Stop the graft under the native collar. The native tube is the
         # visible neck, and graft skin inside it draws the front crease.
         radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
-        if radius < 0.038 and abs(float(p[0])) < 0.038 and float(p[1]) > neck_rim_height(body, rim, p) - 0.001:
+        # Keep the outer graft neck. It sits just outside the native tube and
+        # covers the open side edge that otherwise draws the curved seam.
+        if radius < 0.027 and abs(float(p[0])) < 0.030 and float(p[1]) > neck_rim_height(body, rim, p) - 0.001:
+            keep_v[i] = False
+        if p[1] > 1.342 and radius < 0.040 and abs(float(p[0])) < 0.045:
             keep_v[i] = False
         # Keep the 1.51 feet and toes. The only open ring is the neck cut.
     new_tris = []
@@ -1531,6 +1553,17 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
     neck_ids = boundary_loops(pos, tris, lambda p: p[1] > 1.22 and abs(p[0]) < 0.09)
     rim = native_neck_rim_points(body, tex)
     neck_native = [int(p) for p in rim]
+    # Only the lower collar welds to the native rim. Boundary verts above the
+    # rim stay as a cover over the open side edge.
+    rim_pos = body["pos"][neck_native] if neck_native else None
+    if rim_pos is not None and len(rim_pos):
+        kept_ids = []
+        for gi in neck_ids:
+            d = float(np.min(np.linalg.norm(rim_pos - pos[gi], axis=1)))
+            if d < 0.012 and float(pos[gi, 1]) < 1.336:
+                kept_ids.append(gi)
+        print(f"neck weld ids {len(kept_ids)}/{len(neck_ids)} cover left {len(neck_ids)-len(kept_ids)}")
+        neck_ids = kept_ids
     print(f"neck collar border={len(neck_ids)} native_rim={len(neck_native)}")
     if neck_ids:
         P = pos[neck_ids]
@@ -1568,10 +1601,13 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
                 dist[j] = dist[i] + 1
                 q.append(j)
     # Light smooth only next to the ankle. A long Laplacian pull wrinkles the calf.
+    # Neck cover verts above the rim stay put so they can hide the open side edge.
     for ring in range(1, 4):
         nxt = pos.copy()
         for i in range(len(pos)):
             if dist[i] != ring or not adj[i]:
+                continue
+            if float(pos[i, 1]) > 1.318:
                 continue
             avg = np.mean(pos[adj[i]], axis=0)
             t = 0.28 * (1.0 - (ring - 1) / 3.0)
@@ -2729,6 +2765,9 @@ def assert_seam_manifold(pos, tris, seams):
         pu, pv = pos[u], pos[v]
         neck = pu[1] > 1.22 and pv[1] > 1.22 and abs(pu[0]) < 0.14 and abs(pv[0]) < 0.14
         ankle = pu[1] < 0.24 and pv[1] < 0.24 and abs(pu[0]) > 0.03 and abs(pv[0]) > 0.03
+        cover = pu[1] > 1.330 and pv[1] > 1.330 and abs(pu[0]) < 0.06 and abs(pv[0]) < 0.06
+        if cover:
+            continue
         if not (neck or ankle) or u not in seam or v not in seam:
             bad.append((u, v, pu, pv))
     deg = 0
@@ -3023,12 +3062,14 @@ def finalize_manifold(pos, nrm, uv, bones, wgts, tris, seams, body, keep_pts, te
     for gi, rv in seams:
         if pos[gi, 1] > 1.22 and 0 <= rv < len(body["vt_point"]):
             pos[gi] = body["pos"][int(body["vt_point"][rv])]
-    pos = close_neck_collar(pos, tris, seams)
+    # close_neck_collar(pos, tris, seams)
     for gi, rv in seams:
         if pos[gi, 1] > 1.22 and 0 <= rv < len(body["vt_point"]):
             pos[gi] = body["pos"][int(body["vt_point"][rv])]
     pos = fill_neck_front_groove(pos, tris, seams)
-    pos = clear_neck_overlap(pos, seams, body, tex)
+    # Leave the outer graft neck above the rim. Pushing it down onto the
+    # climbing collar puts the open native edge back on the skin.
+    # pos = clear_neck_overlap(pos, seams, body, tex)
     nrm = rebuild_normals(pos, tris)
     nrm = smooth_region_normals(pos, nrm, tris)
     bones, wgts = strip_neck_foreign_weights(pos, bones, wgts, body, seams)
@@ -3148,6 +3189,164 @@ def seat_collar_shelf(pos, seams, body, keep_pts):
         moved += 1
     print(f"seated collar shelf verts={moved} shelf={len(shelf)}")
     return out
+
+
+def bind_feet_and_toes(pos, bones, wgts, body):
+    """Keep the foot on the foot bone and the toes on Toe0.
+
+    Donor toe bones used to inherit the calf, so the idle ankle bend folded
+    the toes into each other and the outline filled the gaps with brown.
+    """
+    moved = 0
+    for sign, foot_n, toe_n, calf_n in (
+        (1.0, "Bip001 L Foot", "Bip001 L Toe0", "Bip001 L Calf"),
+        (-1.0, "Bip001 R Foot", "Bip001 R Toe0", "Bip001 R Calf"),
+    ):
+        foot = find_bone(body, foot_n)
+        toe = find_bone(body, toe_n)
+        calf = find_bone(body, calf_n)
+        if foot < 0 or toe < 0:
+            continue
+        toe_z = float(body["heads"][toe, 2])
+        for i, p in enumerate(pos):
+            if p[0] * sign < 0.02 or p[1] > 0.150 or abs(float(p[0])) > 0.20:
+                continue
+            t = 1.0 if p[1] <= 0.095 else (0.150 - float(p[1])) / 0.055
+            t = max(0.0, min(1.0, t))
+            t = t * t * (3.0 - 2.0 * t)
+            toe_w = 0.0
+            if p[2] > toe_z - 0.018 and p[1] < 0.055:
+                toe_w = min(1.0, max(0.0, (float(p[2]) - (toe_z - 0.018)) / 0.028))
+                if p[1] > 0.032:
+                    toe_w *= max(0.0, (0.055 - float(p[1])) / 0.023)
+            target = {foot: 1.0 - toe_w, toe: toe_w}
+            cur = _weight_dict(bones[i], wgts[i])
+            if calf >= 0:
+                cur.pop(calf, None)
+            bones[i], wgts[i] = _store_weight_dict(_blend_weight_dicts(cur, target, t))
+            moved += 1
+    print(f"bound foot/toe verts={moved}")
+    return bones, wgts
+
+
+def slice_neck_plane(pos, nrm, uv, bones, wgts, tris, y_cut):
+    """Clip the graft to y <= y_cut and leave one horizontal neck ring."""
+    pos = np.asarray(pos, np.float32)
+    nrm = np.asarray(nrm, np.float32)
+    uv = np.asarray(uv, np.float32)
+    bones = np.asarray(bones)
+    wgts = np.asarray(wgts, np.float32)
+    new_pos, new_nrm, new_uv, new_b, new_w = [], [], [], [], []
+    remap_edge = {}
+
+    def emit_cross(i, j):
+        key = (i, j) if i < j else (j, i)
+        if key in remap_edge:
+            return remap_edge[key]
+        a, b = key
+        ya, yb = float(pos[a, 1]), float(pos[b, 1])
+        t = 0.0 if abs(yb - ya) < 1e-8 else (y_cut - ya) / (yb - ya)
+        t = max(0.0, min(1.0, t))
+        p = pos[a] * (1.0 - t) + pos[b] * t
+        p[1] = y_cut
+        n = nrm[a] * (1.0 - t) + nrm[b] * t
+        ln = float(np.linalg.norm(n))
+        n = n / ln if ln > 1e-8 else nrm[a]
+        acc = defaultdict(float)
+        for src, wsrc in ((a, 1.0 - t), (b, t)):
+            for k in range(4):
+                acc[int(bones[src, k])] += float(wgts[src, k]) * wsrc
+        bb, ww = _store_weight_dict(acc)
+        idx = len(pos) + len(new_pos)
+        new_pos.append(p.astype(np.float32))
+        new_nrm.append(np.asarray(n, np.float32))
+        new_uv.append((uv[a] * (1.0 - t) + uv[b] * t).astype(np.float32))
+        new_b.append(bb)
+        new_w.append(ww)
+        remap_edge[key] = idx
+        return idx
+
+    out_tris = []
+    for a, b, c in tris:
+        ids = [int(a), int(b), int(c)]
+        below = [float(pos[i, 1]) <= y_cut + 1e-5 for i in ids]
+        if all(below):
+            out_tris.append(tuple(ids))
+            continue
+        if not any(below):
+            continue
+        poly = []
+        for k in range(3):
+            i, j = ids[k], ids[(k + 1) % 3]
+            if below[k]:
+                poly.append(i)
+            if below[k] != below[(k + 1) % 3]:
+                poly.append(emit_cross(i, j))
+        for k in range(1, len(poly) - 1):
+            tri = (poly[0], poly[k], poly[k + 1])
+            if tri[0] != tri[1] and tri[1] != tri[2] and tri[2] != tri[0]:
+                out_tris.append(tri)
+    if new_pos:
+        pos = np.vstack([pos, np.asarray(new_pos, np.float32)])
+        nrm = np.vstack([nrm, np.asarray(new_nrm, np.float32)])
+        uv = np.vstack([uv, np.asarray(new_uv, np.float32)])
+        bones = np.vstack([bones, np.asarray(new_b)])
+        wgts = np.vstack([wgts, np.asarray(new_w, np.float32)])
+    used = sorted({i for tri in out_tris for i in tri})
+    compact = {old: n for n, old in enumerate(used)}
+    tris = np.asarray([(compact[a], compact[b], compact[c]) for a, b, c in out_tris], np.int32)
+    print(f"neck plane slice y={y_cut:.4f} verts={len(used)} tris={len(tris)} new_ring={len(new_pos)}")
+    return pos[used], nrm[used], uv[used], bones[used], wgts[used], tris
+
+
+def seat_neck_ring(pos, nrm, tris, body, tex, y_cut):
+    """Place the cut ring on one horizontal circle and pair it to native neck verts."""
+    border = sorted(boundary_vertex_set(tris))
+    ring = [i for i in border if abs(float(pos[i, 1]) - y_cut) < 0.0025 and abs(float(pos[i, 0])) < 0.08]
+    native = list(native_neck_rim_points(body, tex))
+    if len(native) < 8:
+        native = []
+        for p in range(body["n_points"]):
+            q = body["pos"][p]
+            radius = math.hypot(float(q[0]), float(q[2]) + 0.018)
+            if abs(float(q[1]) - y_cut) > 0.016 or abs(float(q[0])) > 0.055 or radius > 0.050 or radius < 0.012:
+                continue
+            native.append(p)
+    if len(ring) < 8 or len(native) < 8:
+        raise SystemExit(f"neck ring too small graft={len(ring)} native={len(native)}")
+    npos = body["pos"][native]
+    center = npos.mean(axis=0)
+    radius = float(np.mean(np.hypot(npos[:, 0] - center[0], npos[:, 2] - center[2])))
+    pt_to_vt = {}
+    for v, p in enumerate(body["vt_point"]):
+        pt_to_vt.setdefault(int(p), v)
+    seams = []
+    for gi in ring:
+        ang = math.atan2(float(pos[gi, 2] - center[2]), float(pos[gi, 0] - center[0]))
+        pos[gi, 0] = float(center[0] + radius * math.cos(ang))
+        pos[gi, 1] = y_cut
+        pos[gi, 2] = float(center[2] + radius * math.sin(ang))
+        best = None
+        best_d = 1e9
+        for p in native:
+            q = body["pos"][p]
+            dang = abs((ang - math.atan2(float(q[2] - center[2]), float(q[0] - center[0])) + math.pi) % (2.0 * math.pi) - math.pi)
+            if dang < best_d:
+                best_d = dang
+                best = p
+        if best is None or best not in pt_to_vt:
+            continue
+        seams.append((int(gi), int(pt_to_vt[best])))
+    for gi in ring:
+        n = np.array([pos[gi, 0] - center[0], 0.12, pos[gi, 2] - center[2]], np.float32)
+        ln = float(np.linalg.norm(n))
+        if ln > 1e-8:
+            nrm[gi] = n / ln
+    print(
+        f"seated neck ring verts={len(ring)} seams={len(seams)} "
+        f"radius={radius:.4f} center=({float(center[0]):.4f},{float(center[2]):.4f})"
+    )
+    return pos, nrm, seams
 
 
 def main():

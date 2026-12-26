@@ -90,16 +90,25 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             /* The neck tube is thin. A full outline extrudes through the front
              * and reads as a vertical crease in idle. */
             float neck = 0.0f;
-            if (v->pos[1] > 1.245f && v->pos[1] < 1.350f && ax < 0.050f) {
+            if (v->pos[1] > 1.240f && v->pos[1] < 1.360f && ax < 0.062f) {
                 neck = 1.0f;
-                if (v->pos[1] < 1.262f) neck = (v->pos[1] - 1.245f) / 0.017f;
-                else if (v->pos[1] > 1.332f) neck = (1.350f - v->pos[1]) / 0.018f;
-                if (ax > 0.032f) neck *= (0.050f - ax) / 0.018f;
+                if (v->pos[1] < 1.286f) neck = (v->pos[1] - 1.240f) / 0.046f;
+                else if (v->pos[1] > 1.338f) neck = (1.360f - v->pos[1]) / 0.022f;
+                if (ax > 0.034f) neck *= (0.062f - ax) / 0.028f;
                 if (neck < 0.0f) neck = 0.0f;
                 if (neck > 1.0f) neck = 1.0f;
             }
             if (neck > hide) hide = neck;
             v->ow = 0.502f * (1.0f - hide);
+            /* Feet keep a short hull. A calf-width outline crosses the toe gaps
+             * and the coincident back faces show through as brown clumps. */
+            if (v->pos[1] < 0.175f) {
+                float foot = 1.0f;
+                if (v->pos[1] > 0.080f) foot = (0.175f - v->pos[1]) / 0.095f;
+                if (foot < 0.0f) foot = 0.0f;
+                if (foot > 1.0f) foot = 1.0f;
+                v->ow *= 1.0f - 0.75f * foot;
+            }
         }
         float wsum = 0.0f;
         for (int k = 0; k < 4; k++) {
@@ -208,6 +217,166 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
                 o[3] = rd[3]; o[4] = rd[4]; o[5] = rd[5];
                 o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
             }
+        }
+        /* Blend graft normals into the welded rim so the join does not shade
+         * as a curved crease. Positions stay on the native collar. */
+        if (m->nbr && m->nbr_off) {
+            int *dist = (int *)malloc((size_t)m->n_verts * sizeof(int));
+            uint32_t *queue = (uint32_t *)malloc((size_t)m->n_verts * sizeof(uint32_t));
+            if (dist && queue) {
+                for (uint32_t i = 0; i < m->n_verts; i++) dist[i] = -1;
+                uint32_t qh = 0, qt = 0;
+                for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
+                    uint32_t gi = (uint32_t)ROBIN_BB_SEAM_BB_IDX[s];
+                    if (gi >= m->n_verts || dist[gi] == 0) continue;
+                    dist[gi] = 0;
+                    queue[qt++] = gi;
+                }
+                while (qh < qt) {
+                    uint32_t i = queue[qh++];
+                    if (dist[i] >= 3) continue;
+                    for (uint32_t k = m->nbr_off[i]; k < m->nbr_off[i + 1]; k++) {
+                        uint32_t j = m->nbr[k];
+                        if (j >= m->n_verts || dist[j] >= 0) continue;
+                        dist[j] = dist[i] + 1;
+                        queue[qt++] = j;
+                    }
+                }
+                for (int iter = 0; iter < 4; iter++) {
+                    for (uint32_t i = 0; i < m->n_verts; i++) {
+                        if (dist[i] < 1 || dist[i] > 3 || m->verts[i].pos[1] < 1.240f) continue;
+                        float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+                        float sx = o[3], sy = o[4], sz = o[5];
+                        uint32_t n = 1;
+                        for (uint32_t k = m->nbr_off[i]; k < m->nbr_off[i + 1]; k++) {
+                            uint32_t j = m->nbr[k];
+                            if (j >= m->n_verts) continue;
+                            const float *q = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)j;
+                            sx += q[3]; sy += q[4]; sz += q[5];
+                            n++;
+                        }
+                        float t = 0.55f * (1.0f - (float)(dist[i] - 1) / 3.0f);
+                        float nx = o[3] * (1.0f - t) + (sx / (float)n) * t;
+                        float ny = o[4] * (1.0f - t) + (sy / (float)n) * t;
+                        float nz = o[5] * (1.0f - t) + (sz / (float)n) * t;
+                        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+                        if (nl > 1e-6f) { o[3] = nx / nl; o[4] = ny / nl; o[5] = nz / nl; }
+                        o[6] = o[3]; o[7] = o[4]; o[8] = o[5];
+                    }
+                    for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
+                        uint32_t gi = (uint32_t)ROBIN_BB_SEAM_BB_IDX[s];
+                        uint32_t rv = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s];
+                        if (gi < m->n_verts && rv < pk->n_verts) {
+                            const float *rd = robin_dyn + 13 * (size_t)rv;
+                            float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)gi;
+                            o[3] = rd[3]; o[4] = rd[4]; o[5] = rd[5];
+                            o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
+                        }
+                    }
+                }
+            }
+            free(dist); free(queue);
+        }
+        if (0 && m->nbr && m->nbr_off) {
+            uint8_t *seam = (uint8_t *)calloc(m->n_verts, 1);
+            int *dist = (int *)malloc((size_t)m->n_verts * sizeof(int));
+            uint32_t *queue = (uint32_t *)malloc((size_t)m->n_verts * sizeof(uint32_t));
+            float *next = (float *)malloc((size_t)m->n_verts * 3 * sizeof(float));
+            if (seam && dist && queue && next) {
+                for (uint32_t i = 0; i < m->n_verts; i++) dist[i] = -1;
+                uint32_t qh = 0, qt = 0;
+                for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
+                    uint32_t gi = (uint32_t)ROBIN_BB_SEAM_BB_IDX[s];
+                    if (gi >= m->n_verts || seam[gi]) continue;
+                    seam[gi] = 1;
+                    dist[gi] = 0;
+                    queue[qt++] = gi;
+                }
+                while (qh < qt) {
+                    uint32_t i = queue[qh++];
+                    if (dist[i] >= 4) continue;
+                    for (uint32_t k = m->nbr_off[i]; k < m->nbr_off[i + 1]; k++) {
+                        uint32_t j = m->nbr[k];
+                        if (j >= m->n_verts || dist[j] >= 0) continue;
+                        dist[j] = dist[i] + 1;
+                        queue[qt++] = j;
+                    }
+                }
+                for (int ring = 1; ring <= 4; ring++) {
+                    for (uint32_t i = 0; i < m->n_verts; i++) {
+                        float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+                        next[3 * i + 0] = o[0];
+                        next[3 * i + 1] = o[1];
+                        next[3 * i + 2] = o[2];
+                        if (dist[i] != ring || m->verts[i].pos[1] < 1.230f) continue;
+                        float ax = 0.f, ay = 0.f, az = 0.f;
+                        uint32_t n = 0;
+                        for (uint32_t k = m->nbr_off[i]; k < m->nbr_off[i + 1]; k++) {
+                            uint32_t j = m->nbr[k];
+                            if (j >= m->n_verts) continue;
+                            const float *q = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)j;
+                            ax += q[0]; ay += q[1]; az += q[2];
+                            n++;
+                        }
+                        if (!n) continue;
+                        float t = 0.42f * (1.0f - (float)(ring - 1) / 4.0f);
+                        next[3 * i + 0] = o[0] * (1.0f - t) + (ax / (float)n) * t;
+                        next[3 * i + 1] = o[1] * (1.0f - t) + (ay / (float)n) * t;
+                        next[3 * i + 2] = o[2] * (1.0f - t) + (az / (float)n) * t;
+                    }
+                    for (uint32_t i = 0; i < m->n_verts; i++) {
+                        if (dist[i] < 1 || dist[i] > 4) continue;
+                        float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+                        o[0] = next[3 * i + 0];
+                        o[1] = next[3 * i + 1];
+                        o[2] = next[3 * i + 2];
+                    }
+                }
+                /* Rebuild normals on the relaxed neck so the weld shades as one surface. */
+                for (uint32_t i = 0; i < m->n_verts; i++) {
+                    if (dist[i] < 1 || dist[i] > 4) continue;
+                    float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+                    o[3] = o[4] = o[5] = 0.f;
+                }
+                for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
+                    uint32_t ia = m->indices[t], ib = m->indices[t + 1], ic = m->indices[t + 2];
+                    if (ia >= m->n_verts || ib >= m->n_verts || ic >= m->n_verts) continue;
+                    if (dist[ia] < 0 && dist[ib] < 0 && dist[ic] < 0) continue;
+                    const float *a = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)ia;
+                    const float *b = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)ib;
+                    const float *c = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)ic;
+                    float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+                    float e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+                    float nx = e1[1] * e2[2] - e1[2] * e2[1];
+                    float ny = e1[2] * e2[0] - e1[0] * e2[2];
+                    float nz = e1[0] * e2[1] - e1[1] * e2[0];
+                    uint32_t ids[3] = { ia, ib, ic };
+                    for (int k = 0; k < 3; k++) {
+                        if (dist[ids[k]] < 1 || dist[ids[k]] > 4) continue;
+                        float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)ids[k];
+                        o[3] += nx; o[4] += ny; o[5] += nz;
+                    }
+                }
+                for (uint32_t i = 0; i < m->n_verts; i++) {
+                    if (dist[i] < 1 || dist[i] > 4) continue;
+                    float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+                    float nl = sqrtf(o[3] * o[3] + o[4] * o[4] + o[5] * o[5]);
+                    if (nl > 1e-6f) { o[3] /= nl; o[4] /= nl; o[5] /= nl; }
+                    o[6] = o[3]; o[7] = o[4]; o[8] = o[5];
+                }
+                for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {
+                    uint32_t gi = (uint32_t)ROBIN_BB_SEAM_BB_IDX[s];
+                    uint32_t rv = (uint32_t)ROBIN_BB_SEAM_ROBIN_VT[s];
+                    if (gi < m->n_verts && rv < pk->n_verts) {
+                        const float *rd = robin_dyn + 13 * (size_t)rv;
+                        float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)gi;
+                        o[0] = rd[0]; o[1] = rd[1]; o[2] = rd[2];
+                        o[3] = rd[3]; o[4] = rd[4]; o[5] = rd[5];
+                        o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
+                    }
+                }
+            }
+            free(seam); free(dist); free(queue); free(next);
         }
     }
 }
