@@ -3,6 +3,7 @@
 #include "../universal/anydoll_types.h"
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
+#include "../robin_core/modular_layers.h"
 
 #include <assert.h>
 #include <math.h>
@@ -276,9 +277,16 @@ int main(void) {
     anydoll_reset_manual(e);
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
-    const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
-    const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+    const char *robin_pack = getenv("ANYDOLL_ROBIN_PACK");
+    const char *robin_look = getenv("ANYDOLL_ROBIN_LOOK");
+    if (!robin_pack) robin_pack = "/tmp/robin_assets/robin.pack";
+    if (!robin_look) robin_look = "/tmp/robin_assets/look.side";
     FILE *chk = fopen(robin_pack, "rb");
+    if (!chk) {
+        robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
+        robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+        chk = fopen(robin_pack, "rb");
+    }
     if (chk) {
         fclose(chk);
         printf("[5/5] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
@@ -306,8 +314,77 @@ int main(void) {
         anydoll_set_camera(e, 0.25f, -1.40f, 2.10f, 0.35f, -0.45f); /* Unlimited close-up zoom! */
         anydoll_get_camera(e, cam);
         assert(fabsf(cam[2] - 2.10f) < 1e-4f);
+
+        /* Modular layer manifest + component masking + stocking state */
+        {
+            BodyPack pk; char perr[128] = {0};
+            assert(body_load(&pk, robin_pack, perr, sizeof perr) == 0);
+            ModularManifest man;
+            assert(modular_manifest_build(&man, &pk) == 0);
+            assert(man.n_layers >= 9);
+            int shoes = modular_layer_index_by_id(&man, MODULAR_ID_SHOES);
+            int halo = modular_layer_index_by_id(&man, MODULAR_ID_HALO);
+            int wings = modular_layer_index_by_id(&man, MODULAR_ID_WINGS);
+            int bracelet = modular_layer_index_by_id(&man, MODULAR_ID_BRACELET);
+            assert(shoes >= 0 && halo >= 0 && wings >= 0 && bracelet >= 0);
+            assert(man.layers[shoes].n_verts > 100);
+            assert(man.layers[halo].n_verts > 20);
+            assert(man.layers[wings].n_verts > 20);
+            assert(man.layers[bracelet].n_verts > 20);
+            assert(modular_visible(&man, shoes) == 1);
+            modular_set_visible(&man, shoes, 0);
+            assert(modular_shoes_hidden(&man) == 1);
+            uint32_t nidx = pk.n_tris * 3;
+            uint32_t *ib = (uint32_t *)malloc((size_t)nidx * sizeof(uint32_t));
+            assert(ib);
+            for (uint32_t m = 0; m < pk.n_meshes; m++) {
+                const BodyMesh *me = &pk.meshes[m];
+                for (uint32_t k = 0; k < me->n_tris * 3; k++)
+                    ib[me->tri0 * 3 + k] = pk.tris[me->tri0 * 3 + k] + me->vert0;
+            }
+            modular_mask_indices(&man, ib, nidx);
+            uint32_t hidden_tris = 0;
+            for (uint32_t t = 0; t < pk.n_tris; t++)
+                if (ib[3*t] == ib[3*t+1] && ib[3*t] == ib[3*t+2]) hidden_tris++;
+            assert(hidden_tris > 50);
+            free(ib);
+            modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_SHEER_BLACK);
+            assert(man.stockings.enabled == 1);
+            assert(fabsf(man.stockings.denier - 20.0f) < 1e-4f);
+            assert(fabsf(man.stockings.height_l - man.stockings.height_r) < 1e-5f);
+            modular_stocking_set_leg_height(&man.stockings, STOCKING_LEG_LEFT, 0.28f);
+            modular_stocking_set_leg_height(&man.stockings, STOCKING_LEG_RIGHT, 0.54f);
+            assert(fabsf(man.stockings.height_l - 0.28f) < 1e-5f);
+            assert(fabsf(man.stockings.height_r - 0.54f) < 1e-5f);
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) >
+                   modular_stocking_bunch(&man.stockings, STOCKING_LEG_RIGHT));
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) > 0.40f);
+            modular_stocking_set_shared_height(&man.stockings, 0.42f);
+            assert(fabsf(man.stockings.height_l - 0.42f) < 1e-5f);
+            assert(fabsf(man.stockings.height_r - 0.42f) < 1e-5f);
+            assert(modular_stocking_bunch(&man.stockings, STOCKING_LEG_LEFT) < 1e-5f);
+            modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_OVERKNEE_WHT);
+            assert(man.stockings.height_mode == STOCKING_HEIGHT_OVERKNEE);
+            modular_stocking_apply_preset(&man.stockings, STOCKING_PRESET_BARE);
+            assert(man.stockings.enabled == 0);
+            modular_manifest_reset(&man);
+            assert(modular_visible(&man, shoes) == 1);
+            modular_manifest_free(&man);
+            body_free(&pk);
+            printf("  OK: modular manifest + shoe mask + stocking presets\n");
+        }
     } else {
         printf("[5/5] Skipping real Robin pack (not present).\n");
+        /* Host-side stocking defaults still have to stay deterministic without the pack. */
+        StockingState st;
+        modular_stocking_defaults(&st);
+        assert(st.enabled == 0 && fabsf(st.denier - 20.0f) < 1e-4f);
+        modular_stocking_apply_preset(&st, STOCKING_PRESET_OPAQUE_BLACK);
+        assert(st.enabled == 1 && fabsf(st.denier - 80.0f) < 1e-4f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_LEFT, 0.22f);
+        modular_stocking_set_leg_height(&st, STOCKING_LEG_RIGHT, 0.70f);
+        assert(fabsf(st.height_l - 0.22f) < 1e-5f && fabsf(st.height_r - 0.70f) < 1e-5f);
+        assert(modular_stocking_bunch(&st, STOCKING_LEG_LEFT) > modular_stocking_bunch(&st, STOCKING_LEG_RIGHT));
     }
 
     anydoll_destroy(e);

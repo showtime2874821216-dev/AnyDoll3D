@@ -148,6 +148,17 @@ public final class ModelLibraryManager {
         public String manualPoseJson = "";
         public int wpDoubleTapAction = 0; /* 0=切换下一动作, 1=切换镜头预设, 2=触发开心互动 */
         public boolean hideShoes = false;
+        public int modularHiddenMask = 0; /* bit i hides modular layer i; bit0 mirrors hideShoes */
+        public int stockingPreset = 0;
+        public boolean stockingOn = false;
+        public float stockingDenier = 20f;
+        public float stockingHeight = 0.82f;
+        public float stockingFresnelPower = 2.4f;
+        public float stockingFresnelEdge = 0.55f;
+        public float stockingTransmission = 0.72f;
+        public float stockingTintR = 0.04f, stockingTintG = 0.04f, stockingTintB = 0.05f;
+        public float stockingHeightL = 0.82f;
+        public float stockingHeightR = 0.82f;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -180,6 +191,20 @@ public final class ModelLibraryManager {
         o.manualPoseJson = p.getString(KEY_MANUAL_POSE_JSON, "");
         o.wpDoubleTapAction = p.getInt(KEY_WP_DOUBLE_TAP, 0);
         o.hideShoes = p.getBoolean("hide_shoes", false);
+        o.modularHiddenMask = p.getInt("modular_hidden_mask", o.hideShoes ? 1 : 0);
+        if (o.hideShoes) o.modularHiddenMask |= 1;
+        o.stockingPreset = p.getInt("stocking_preset", 0);
+        o.stockingOn = p.getBoolean("stocking_on", false);
+        o.stockingDenier = p.getFloat("stocking_denier", 20f);
+        o.stockingHeight = p.getFloat("stocking_height", 0.82f);
+        o.stockingFresnelPower = p.getFloat("stocking_fresnel_power", 2.4f);
+        o.stockingFresnelEdge = p.getFloat("stocking_fresnel_edge", 0.55f);
+        o.stockingTransmission = p.getFloat("stocking_transmission", 0.72f);
+        o.stockingTintR = p.getFloat("stocking_tint_r", 0.04f);
+        o.stockingTintG = p.getFloat("stocking_tint_g", 0.04f);
+        o.stockingTintB = p.getFloat("stocking_tint_b", 0.05f);
+        o.stockingHeightL = p.getFloat("stocking_height_l", o.stockingHeight);
+        o.stockingHeightR = p.getFloat("stocking_height_r", o.stockingHeight);
         return o;
     }
 
@@ -209,6 +234,19 @@ public final class ModelLibraryManager {
                 .putString(KEY_MANUAL_POSE_JSON, o.manualPoseJson != null ? o.manualPoseJson : "")
                 .putInt(KEY_WP_DOUBLE_TAP, o.wpDoubleTapAction)
                 .putBoolean("hide_shoes", o.hideShoes)
+                .putInt("modular_hidden_mask", o.modularHiddenMask)
+                .putInt("stocking_preset", o.stockingPreset)
+                .putBoolean("stocking_on", o.stockingOn)
+                .putFloat("stocking_denier", o.stockingDenier)
+                .putFloat("stocking_height", o.stockingHeight)
+                .putFloat("stocking_fresnel_power", o.stockingFresnelPower)
+                .putFloat("stocking_fresnel_edge", o.stockingFresnelEdge)
+                .putFloat("stocking_transmission", o.stockingTransmission)
+                .putFloat("stocking_tint_r", o.stockingTintR)
+                .putFloat("stocking_tint_g", o.stockingTintG)
+                .putFloat("stocking_tint_b", o.stockingTintB)
+                .putFloat("stocking_height_l", o.stockingHeightL)
+                .putFloat("stocking_height_r", o.stockingHeightR)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

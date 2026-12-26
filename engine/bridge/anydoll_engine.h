@@ -86,6 +86,22 @@ int         anydoll_part_visible(const AnyDollEngine *e, int idx);
 void        anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible);
 void        anydoll_reset_parts(AnyDollEngine *e);
 
+/* Modular avatar layers (Category A/B) + stockings overlay (Category C) */
+int         anydoll_modular_count(const AnyDollEngine *e);
+const char *anydoll_modular_name(const AnyDollEngine *e, int idx);
+int         anydoll_modular_visible(const AnyDollEngine *e, int idx);
+void        anydoll_set_modular_visible(AnyDollEngine *e, int idx, int visible);
+void        anydoll_reset_modular(AnyDollEngine *e);
+void        anydoll_set_stockings(AnyDollEngine *e, int enabled, int style, float denier, float height,
+                                  float fresnel_power, float fresnel_edge, float transmission,
+                                  float tint_r, float tint_g, float tint_b);
+void        anydoll_get_stockings(const AnyDollEngine *e, float out10[10]);
+void        anydoll_apply_stocking_preset(AnyDollEngine *e, int preset);
+void        anydoll_set_stocking_pull(AnyDollEngine *e, float left_h, float right_h);
+void        anydoll_get_stocking_pull(const AnyDollEngine *e, float out4[4]);
+int         anydoll_stocking_hit(AnyDollEngine *e, float norm_x, float norm_y);
+int         anydoll_stocking_drag(AnyDollEngine *e, int leg, float dy_px);
+
 /* Pose & Expression Studio Sliders */
 void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);
 void anydoll_set_manual_expr(AnyDollEngine *e, int expr_slot, float weight);

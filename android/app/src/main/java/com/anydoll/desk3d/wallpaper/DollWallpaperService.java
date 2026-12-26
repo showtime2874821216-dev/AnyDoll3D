@@ -302,7 +302,21 @@ public final class DollWallpaperService extends WallpaperService {
                         handleDoubleTapAction();
                     }
                     if (Math.abs(swipeDx) > 0.1f || Math.abs(swipeDy) > 0.1f) {
-                        engine.grabDrag(swipeNormX, swipeNormY, swipeDx, swipeDy);
+                        int hoseLeg = engine.stockingHit(swipeNormX, swipeNormY);
+                        if (hoseLeg != 0 && engine.stockingDrag(hoseLeg, swipeDy) != 0) {
+                            RenderOptions hose = ModelLibraryManager.loadOptions(DollWallpaperService.this);
+                            float[] pull = engine.getStockingPull();
+                            if (pull != null && pull.length >= 2) {
+                                hose.stockingHeightL = pull[0];
+                                hose.stockingHeightR = pull[1];
+                                hose.stockingHeight = Math.max(pull[0], pull[1]);
+                                hose.stockingOn = true;
+                                if (hose.stockingPreset == 0) hose.stockingPreset = 6;
+                                ModelLibraryManager.saveOptions(DollWallpaperService.this, hose);
+                            }
+                        } else {
+                            engine.grabDrag(swipeNormX, swipeNormY, swipeDx, swipeDy);
+                        }
                         swipeDx = 0f;
                         swipeDy = 0f;
                     }
@@ -414,9 +428,7 @@ public final class DollWallpaperService extends WallpaperService {
                     appliedActionLoop = opts.actionLoop;
                 }
             } else {
-                if (engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, !opts.hideShoes);
-                }
+                DollGlRenderer.applyModularOptions(engine, opts);
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);
                     appliedActionPreset = opts.actionPreset;

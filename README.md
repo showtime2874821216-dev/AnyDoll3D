@@ -1,4 +1,6 @@
-# AnyDoll3D
+# AnyDoll3D v4.0.0
+
+Modular avatar architecture: verified accessory toggles, Category B bare-foot replacement, and PBR-Toon stockings. See `docs/AI_MODULAR_SOP.md`.
 
 **纯 C11 + OpenGL ES 3.0 零引擎通用二次元 3D 角色桌面与动态壁纸引擎**
 

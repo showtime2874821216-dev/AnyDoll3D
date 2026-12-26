@@ -1237,7 +1237,10 @@ void anydoll_set_paused(AnyDollEngine *e, int paused) {
 
 int anydoll_part_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 1;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
+        int extra = e->robin_gl ? draw_gl_modular_count(e->robin_gl) : 1;
+        return (int)e->robin_pk.n_materials + extra;
+    }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL)  return (int)e->uni_model.n_materials;
     return 0;
 }
@@ -1247,8 +1250,11 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
         if ((uint32_t)idx < e->robin_pk.n_materials)
             return body_str(&e->robin_pk, e->robin_pk.materials[idx].name);
-        if ((uint32_t)idx == e->robin_pk.n_materials)
-            return "鞋子 (关闭可脱鞋露双足)";
+        if ((uint32_t)idx >= e->robin_pk.n_materials) {
+            int mi = idx - (int)e->robin_pk.n_materials;
+            if (e->robin_gl) return draw_gl_modular_name(e->robin_gl, mi);
+            return mi == 0 ? "鞋子 (关闭可脱鞋露双足)" : "";
+        }
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
         return e->uni_model.materials[idx].name;
@@ -1258,7 +1264,8 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
 int anydoll_part_visible(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return 1;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
-        if ((uint32_t)idx == e->robin_pk.n_materials) return draw_gl_shoes_visible(e->robin_gl);
+        if ((uint32_t)idx >= e->robin_pk.n_materials)
+            return draw_gl_modular_visible(e->robin_gl, idx - (int)e->robin_pk.n_materials);
         return draw_gl_mat_visible(e->robin_gl, idx);
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) return uni_gl_mat_visible(e->uni_gl, idx);
@@ -1268,8 +1275,8 @@ int anydoll_part_visible(const AnyDollEngine *e, int idx) {
 void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
     if (!e || idx < 0) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
-        if ((uint32_t)idx == e->robin_pk.n_materials) {
-            draw_gl_set_shoes_visible(e->robin_gl, visible);
+        if ((uint32_t)idx >= e->robin_pk.n_materials) {
+            draw_gl_set_modular_visible(e->robin_gl, idx - (int)e->robin_pk.n_materials, visible);
             e->robin_app.dirty = 1;
             return;
         }
@@ -1282,6 +1289,141 @@ void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
 void anydoll_reset_parts(AnyDollEngine *e) {
     int n = anydoll_part_count(e);
     for (int i = 0; i < n; i++) anydoll_set_part_visible(e, i, 1);
+    if (e && e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
+        draw_gl_reset_modular(e->robin_gl);
+        e->robin_app.dirty = 1;
+    }
+}
+
+int anydoll_modular_count(const AnyDollEngine *e) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return 0;
+    return draw_gl_modular_count(e->robin_gl);
+}
+const char *anydoll_modular_name(const AnyDollEngine *e, int idx) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return "";
+    return draw_gl_modular_name(e->robin_gl, idx);
+}
+int anydoll_modular_visible(const AnyDollEngine *e, int idx) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return 1;
+    return draw_gl_modular_visible(e->robin_gl, idx);
+}
+void anydoll_set_modular_visible(AnyDollEngine *e, int idx, int visible) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    draw_gl_set_modular_visible(e->robin_gl, idx, visible);
+    e->robin_app.dirty = 1;
+}
+void anydoll_reset_modular(AnyDollEngine *e) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    draw_gl_reset_modular(e->robin_gl);
+    e->robin_app.dirty = 1;
+}
+void anydoll_set_stockings(AnyDollEngine *e, int enabled, int style, float denier, float height,
+                           float fresnel_power, float fresnel_edge, float transmission,
+                           float tint_r, float tint_g, float tint_b) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    StockingState s;
+    draw_gl_get_stockings(e->robin_gl, &s);
+    s.enabled = enabled ? 1 : 0;
+    s.style = style;
+    s.denier = denier;
+    s.height = height;
+    s.fresnel_power = fresnel_power;
+    s.fresnel_edge = fresnel_edge;
+    s.transmission = transmission;
+    s.tint[0] = tint_r; s.tint[1] = tint_g; s.tint[2] = tint_b;
+    modular_stocking_set_shared_height(&s, height);
+    draw_gl_set_stockings(e->robin_gl, &s);
+    e->robin_app.dirty = 1;
+}
+void anydoll_get_stockings(const AnyDollEngine *e, float out10[10]) {
+    if (!out10) return;
+    memset(out10, 0, 10 * sizeof(float));
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    StockingState s;
+    draw_gl_get_stockings(e->robin_gl, &s);
+    out10[0] = (float)s.enabled;
+    out10[1] = (float)s.style;
+    out10[2] = s.denier;
+    out10[3] = s.height;
+    out10[4] = s.fresnel_power;
+    out10[5] = s.fresnel_edge;
+    out10[6] = s.transmission;
+    out10[7] = s.tint[0];
+    out10[8] = s.tint[1];
+    out10[9] = s.tint[2];
+}
+void anydoll_apply_stocking_preset(AnyDollEngine *e, int preset) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    draw_gl_apply_stocking_preset(e->robin_gl, preset);
+    e->robin_app.dirty = 1;
+}
+void anydoll_set_stocking_pull(AnyDollEngine *e, float left_h, float right_h) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    draw_gl_set_stocking_pull(e->robin_gl, left_h, right_h);
+    e->robin_app.dirty = 1;
+}
+void anydoll_get_stocking_pull(const AnyDollEngine *e, float out4[4]) {
+    if (!out4) return;
+    memset(out4, 0, 4 * sizeof(float));
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return;
+    StockingState s;
+    draw_gl_get_stockings(e->robin_gl, &s);
+    modular_stocking_normalize(&s);
+    out4[0] = s.height_l;
+    out4[1] = s.height_r;
+    out4[2] = modular_stocking_bunch(&s, 1);
+    out4[3] = modular_stocking_bunch(&s, 2);
+}
+int anydoll_stocking_hit(AnyDollEngine *e, float norm_x, float norm_y) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl || !e->robin_app_ready) return 0;
+    StockingState s;
+    draw_gl_get_stockings(e->robin_gl, &s);
+    if (!s.enabled) return 0;
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+    static const char *left_bones[] = { "Bip001 L Thigh", "Bip001 L Calf", "Bip001 L Foot", "Bip001 L Toe0" };
+    static const char *right_bones[] = { "Bip001 R Thigh", "Bip001 R Calf", "Bip001 R Foot", "Bip001 R Toe0" };
+    float best_l = 1e9f, best_r = 1e9f;
+    for (int i = 0; i < 4; i++) {
+        int bl = body_find_bone(&e->robin_pk, left_bones[i]);
+        int br = body_find_bone(&e->robin_pk, right_bones[i]);
+        float bw[16], sx, sy;
+        if (bl >= 0) {
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, bl, bw);
+            if (project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) {
+                float dx = (norm_x - sx) * asp, dy = (norm_y - sy);
+                float d2 = dx * dx + dy * dy;
+                if (d2 < best_l) best_l = d2;
+            }
+        }
+        if (br >= 0) {
+            body_bone_world(&e->robin_pk, &e->robin_app.fr, br, bw);
+            if (project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) {
+                float dx = (norm_x - sx) * asp, dy = (norm_y - sy);
+                float d2 = dx * dx + dy * dy;
+                if (d2 < best_r) best_r = d2;
+            }
+        }
+    }
+    const float hit_r2 = 0.018f;
+    if (best_l < hit_r2 && best_l <= best_r) return 1;
+    if (best_r < hit_r2 && best_r < best_l) return 2;
+    return 0;
+}
+int anydoll_stocking_drag(AnyDollEngine *e, int leg, float dy_px) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_gl) return 0;
+    if (leg != 1 && leg != 2) return 0;
+    StockingState s;
+    draw_gl_get_stockings(e->robin_gl, &s);
+    if (!s.enabled) return 0;
+    modular_stocking_normalize(&s);
+    float hscale = (e->height > 1) ? (float)e->height : 1600.0f;
+    float cur = (leg == 1) ? s.height_l : s.height_r;
+    /* Screen Y grows downward: dragging down pulls the cuff toward the ankle. */
+    float next = modular_stocking_clamp_y(cur - dy_px / hscale * 0.95f);
+    modular_stocking_set_leg_height(&s, leg, next);
+    draw_gl_set_stockings(e->robin_gl, &s);
+    e->robin_app.dirty = 1;
+    return 1;
 }
 
 /* -------------------------------------------------------------------------- */

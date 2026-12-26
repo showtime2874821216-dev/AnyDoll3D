@@ -24,16 +24,19 @@ static const char *const ROBIN_GL_VS_ATTRIBS =
 
 static const char *const ROBIN_GL_VS_SURFACE =
     "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+    "out float v_army, v_armx, v_armz;\n"
     "void main() {\n"
     "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
     "    mat3 arm3 = mat3(g_arm);\n"
     "    v_wpos = wp; v_wn = arm3 * a_nrm; v_wt = vec4(arm3 * a_tan.xyz, a_tan.w);\n"
     "    v_uv = vec4(a_uv0, a_uv3); v_misc = a_misc; v_misc2 = a_misc2; v_etint = a_etint;\n"
+    "    v_army = a_pos.y; v_armx = a_pos.x; v_armz = a_pos.z;\n"
     "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
     "}\n";
 
 static const char *const ROBIN_GL_VS_SHELL =
     "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+    "out float v_army, v_armx, v_armz;\n"
     "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
     "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
     "void main() {\n"
@@ -51,6 +54,7 @@ static const char *const ROBIN_GL_VS_SHELL =
     "    v_wpos = (g_camw * vec4(pv, 1.0)).xyz;\n"
     "    v_wn = arm3 * a_nrm; v_wt = vec4(arm3 * a_tan.xyz, a_tan.w);\n"
     "    v_uv = vec4(a_uv0, a_uv3); v_misc = a_misc; v_misc2 = a_misc2; v_etint = a_etint;\n"
+    "    v_army = a_pos.y; v_armx = a_pos.x; v_armz = a_pos.z;\n"
     "}\n";
 
 static const char *const ROBIN_GL_VS_SHADOW =
@@ -196,6 +200,65 @@ static const char *const ROBIN_GL_FS_COMMON_B =
     "    return vec3(Sd, Sh, max(1.0 - Sd - Sh, 0.0));\n"
     "}\n";
 
+/* Category C overlay: anime PBR-Toon stockings integrated with Zone-2 skin lighting. */
+static const char *const ROBIN_GL_FS_STOCKING =
+    "layout(std140) uniform Stocking {\n"
+    "    vec4 s_tint;\n"      /* rgb + enabled */
+    "    vec4 s_params;\n"    /* denier, fresnel_power, fresnel_edge, transmission */
+    "    vec4 s_cover;\n"     /* rest_height, cuff_width, sheen, force_feet */
+    "    vec4 s_legs;\n"      /* cutoff_l, cutoff_r, bunch_l, bunch_r */
+    "};\n"
+    "in float v_army, v_armx, v_armz;\n"
+    "vec3 apply_stocking(vec3 lit_skin, vec3 npert, vec3 V, vec3 L, float skin) {\n"
+    "    if (s_tint.w < 0.5) return lit_skin;\n"
+    "    float feet = s_cover.w;\n"
+    "    float left = v_armx >= 0.0 ? 1.0 : 0.0;\n"
+    "    float cutoff = left > 0.5 ? s_legs.x : s_legs.y;\n"
+    "    float bunch = left > 0.5 ? s_legs.z : s_legs.w;\n"
+    "    float leg = feet > 0.5 ? 1.0 : ((abs(v_armx) < 0.28 && v_army < 0.86) ? 1.0 : 0.0);\n"
+    "    if (leg < 0.5 || skin < 0.5) return lit_skin;\n"
+    "    if (cutoff <= 0.055) return lit_skin;\n"
+    "    float cuff_w = max(s_cover.y, 0.008);\n"
+    "    float cx = (left > 0.5 ? 0.09 : -0.09);\n"
+    "    float ang = atan(v_armz, v_armx - cx);\n"
+    "    /* Slightly curved elastic cuff: higher on the front, a little dip at the sides. */\n"
+    "    float curve = 0.011 * sin(ang) + 0.006 * cos(ang * 2.0);\n"
+    "    float local_cut = cutoff + curve;\n"
+    "    float cover = 1.0 - smoothstep(local_cut - cuff_w, local_cut + cuff_w * 0.35, v_army);\n"
+    "    if (cover <= 0.001) return lit_skin;\n"
+    "    float den = clamp(s_params.x, 15.0, 120.0);\n"
+    "    float pull = clamp(bunch, 0.0, 1.0);\n"
+    "    float band_w = cuff_w * (1.55 + 2.6 * pull);\n"
+    "    float bunch_band = smoothstep(local_cut - band_w, local_cut - cuff_w * 0.15, v_army)\n"
+    "                     * (1.0 - smoothstep(local_cut + cuff_w * 0.10, local_cut + cuff_w * 0.70, v_army));\n"
+    "    float den_eff = clamp(den + pull * bunch_band * 42.0, 15.0, 120.0);\n"
+    "    float alpha = mix(0.20, 0.94, (den_eff - 15.0) / 105.0);\n"
+    "    float NdV = sat(dot(safe_norm(npert), V));\n"
+    "    float fres = pow(max(1.0 - NdV, 0.0), max(s_params.y, 0.4));\n"
+    "    float edge = fres * s_params.z;\n"
+    "    vec3 nylon = s_tint.rgb * (1.0 - 0.55 * edge);\n"
+    "    float trans = sat(s_params.w);\n"
+    "    vec3 hose = mix(nylon, mix(lit_skin, nylon, alpha), trans);\n"
+    "    hose = mix(hose, nylon, alpha * (1.0 - trans * 0.35));\n"
+    "    /* Elastic welt plus stacked fabric rolls proportional to how far the hose was pulled. */\n"
+    "    float cuff = smoothstep(local_cut - cuff_w * 1.6, local_cut - cuff_w * 0.2, v_army)\n"
+    "               * (1.0 - smoothstep(local_cut + cuff_w * 0.15, local_cut + cuff_w * 0.85, v_army));\n"
+    "    hose = mix(hose, nylon * 0.82, cuff * 0.65);\n"
+    "    float wr = sin(v_army * 168.0 + ang * 3.4) * sin(ang * 5.2 + v_army * 37.0);\n"
+    "    hose *= 1.0 - (0.07 + 0.13 * pull) * bunch_band * (0.55 + 0.45 * wr);\n"
+    "    hose = mix(hose, nylon * 0.70, bunch_band * (0.28 + 0.42 * pull));\n"
+    "    /* Anisotropic nylon sheen along the leg axis. */\n"
+    "    vec3 Tleg = safe_norm(mat3(g_arm) * vec3(0.0, 1.0, 0.0));\n"
+    "    vec3 H = safe_norm(L + V);\n"
+    "    float TdotH = dot(Tleg, H);\n"
+    "    float aniso = pow(max(1.0 - TdotH * TdotH, 0.0), 18.0) * sat(dot(npert, L));\n"
+    "    hose += vec3(0.55, 0.58, 0.62) * aniso * s_cover.z * (0.35 + 0.65 * fres);\n"
+    "    /* Micro-weave: cheap screen-stable hash, not a texture fetch. */\n"
+    "    float weave = fract(sin(dot(v_wpos.xy, vec2(127.1, 311.7))) * 43758.5453);\n"
+    "    hose *= 0.985 + 0.03 * weave;\n"
+    "    return mix(lit_skin, hose, cover);\n"
+    "}\n";
+
 /* Fragment Shader Entry Points */
 static const char *const ROBIN_GL_FS_BODY =
     "void main() {\n"
@@ -261,6 +324,7 @@ static const char *const ROBIN_GL_FS_BODY =
     "    specD += max(specD - 1.0, vec3(0.0));\n"
     "    vec3 col = c2 * Dl * (0.96 * (1.0 - metal)) + specD + c2 * ENTITY_AMBIENT;\n"
     "    if (m_f1.z > 0.5) col += z_emis[zi].rgb * c2 * em;\n"
+    "    col = apply_stocking(col, npert, V, L, skin);\n"
     "    frag_color = vec4(col, 1.0);\n"
     "}\n";
 

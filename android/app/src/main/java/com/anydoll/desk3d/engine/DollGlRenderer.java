@@ -128,6 +128,43 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public boolean isPartVisible(int idx) { return engine.isPartVisible(idx); }
     public void setPartVisible(int idx, boolean vis) { engine.setPartVisible(idx, vis); }
     public void resetParts() { engine.resetParts(); }
+    public int getModularCount() { return engine.getModularCount(); }
+    public String getModularName(int idx) { return engine.getModularName(idx); }
+    public boolean isModularVisible(int idx) { return engine.isModularVisible(idx); }
+    public void setModularVisible(int idx, boolean vis) { engine.setModularVisible(idx, vis); }
+    public void resetModular() { engine.resetModular(); }
+    public void applyStockingPreset(int preset) { engine.applyStockingPreset(preset); }
+    public void setStockings(boolean enabled, int style, float denier, float height,
+                             float fresnelPower, float fresnelEdge, float transmission,
+                             float tintR, float tintG, float tintB) {
+        engine.setStockings(enabled, style, denier, height, fresnelPower, fresnelEdge, transmission, tintR, tintG, tintB);
+    }
+    public float[] getStockings() { return engine.getStockings(); }
+    public void setStockingPull(float leftH, float rightH) { engine.setStockingPull(leftH, rightH); }
+    public float[] getStockingPull() { return engine.getStockingPull(); }
+    public int stockingHit(float nx, float ny) { return engine.stockingHit(nx, ny); }
+    public int stockingDrag(int leg, float dy) { return engine.stockingDrag(leg, dy); }
+
+    public static void applyModularOptions(NativeDollEngine engine, RenderOptions o) {
+        if (engine == null || o == null) return;
+        int n = engine.getModularCount();
+        int mask = o.modularHiddenMask;
+        if (o.hideShoes) mask |= 1;
+        for (int i = 0; i < n; i++) {
+            engine.setModularVisible(i, (mask & (1 << i)) == 0);
+        }
+        if (o.stockingOn || o.stockingPreset > 0) {
+            if (o.stockingPreset > 0 && o.stockingPreset <= 5) engine.applyStockingPreset(o.stockingPreset);
+            engine.setStockings(o.stockingOn || o.stockingPreset > 0, o.stockingPreset, o.stockingDenier, o.stockingHeight,
+                    o.stockingFresnelPower, o.stockingFresnelEdge, o.stockingTransmission,
+                    o.stockingTintR, o.stockingTintG, o.stockingTintB);
+            float left = o.stockingHeightL > 0.04f ? o.stockingHeightL : o.stockingHeight;
+            float right = o.stockingHeightR > 0.04f ? o.stockingHeightR : o.stockingHeight;
+            engine.setStockingPull(left, right);
+        } else {
+            engine.applyStockingPreset(0);
+        }
+    }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }
     public String getSummary() { return engine.getSummary(); }
@@ -265,6 +302,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         if (o == null) return;
         engine.setOptions(o.bgTheme, o.showFloor, o.showOutline, o.physicsOn, o.autoBlink, o.lookAt);
         engine.setQuality(o.qualityLevel, o.sharpen);
+        applyModularOptions(engine, o);
         notifyStatus(engine.getSummary(), null);
     }
 
@@ -323,9 +361,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             } else {
-                if (activeOptions.hideShoes && engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, false);
-                }
+                applyModularOptions(engine, activeOptions);
                 if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
