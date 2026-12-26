@@ -3452,6 +3452,21 @@ def relax_crotch_crease(pos, tris, iters=2, lam=0.25):
     print(f"crotch crease relaxed verts={len(idx)} iters={iters} lam={lam}")
     return pos
 
+def drop_unused_vertices(pos, nrm, uv, bones, wgts, tris):
+    """Standard-mesh hygiene: remove the 29 leftover non-indexed vertices."""
+    used = np.zeros(len(pos), dtype=bool)
+    used[tris.reshape(-1).astype(np.int64)] = True
+    keep = np.where(used)[0]
+    if len(keep) == len(pos):
+        print("unused vertices: 0"); return pos, nrm, uv, bones, wgts, tris
+    remap = np.full(len(pos), -1, dtype=np.int32)
+    remap[keep] = np.arange(len(keep), dtype=np.int32)
+    pos2 = pos[keep]; nrm2 = nrm[keep]; uv2 = uv[keep]
+    bones2 = np.asarray(bones)[keep]; wgts2 = np.asarray(wgts)[keep]
+    tris2 = remap[tris.astype(np.int32)]
+    print(f"unused vertices removed: {len(pos)-len(keep)} -> verts={len(pos2)} tris={len(tris2)}")
+    return pos2, nrm2, uv2, bones2, wgts2, tris2
+
 def main():
     if not PMX_PATH.exists():
         raise SystemExit(f"missing {PMX_PATH}")
@@ -3547,6 +3562,7 @@ def main():
         if not is_porcelain(gl_sample(tex, cu, cv)):
             bad_tri += 1
     print(f"post-seam non-porcelain UVs={bad2} tri-centroids={bad_tri}")
+    pos, nrm, uv, rb, rw, tris = drop_unused_vertices(pos, nrm, uv, rb, rw, tris)
     write_header(OUT_HDR, pos, nrm, uv, rb, rw, tris, seams, keep_pts, body)
 
 
