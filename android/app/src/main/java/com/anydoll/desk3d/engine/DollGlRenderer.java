@@ -323,8 +323,9 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             } else {
-                if (activeOptions.hideShoes && engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, false);
+                if (engine.getPartCount() > 1) {
+                    engine.setPartVisible(engine.getPartCount() - 2, !activeOptions.hideShoes && !activeOptions.hideClothes);
+                    engine.setPartVisible(engine.getPartCount() - 1, !activeOptions.hideClothes);
                 }
                 if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
