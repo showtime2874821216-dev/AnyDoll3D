@@ -29,9 +29,7 @@ def main():
         fn = out / (nm + '.webp')
         im = Image.open(fn).convert('RGBA')
         assert im.size == (w, h), (nm, im.size, w, h)
-        arr = np.array(im)  # top-down default
-        if nm == 'Robin_Face_D':
-            arr = arr[::-1].copy()  # face UVs/atlas orientation is opposite (phone-verified)
+        arr = np.array(im)[::-1].copy()  # standard GL flipY: every atlas is uploaded bottom-origin
         hp = struct.pack('<4s5I', b'RTEX', 1, w, h, 4, fl) + b'\0' * 8
         (out / (nm + '.rtex')).write_bytes(hp + arr.tobytes())
         print(nm, w, h, fl)

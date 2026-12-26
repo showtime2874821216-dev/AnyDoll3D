@@ -26,4 +26,11 @@ foreach ($t in @('views','state','details')) {
   if ($LASTEXITCODE -ne 0) { throw "build failed: $t" }
   Write-Output "built $exe"
 }
+$vcommon = @('-std=gnu11','-O2','-D__ANDROID__','-mwindows',
+  "-I$repo\engine\robin_core", "-I$repo\engine\universal", "-I$repo\engine\bridge",
+  "-I$here\include") + $src + @("-L$AngleDir",'-lEGL','-lGLESv2','-lgdi32','-luser32','-lshell32','-lm')
+$vexp = Join-Path $bin 'viewer.exe'
+& $Gcc @vcommon (Join-Path $here 'viewer.c') -o $vexp
+if ($LASTEXITCODE -ne 0) { throw 'build failed: viewer' }
+Write-Output "built $vexp"
 Write-Output "now put $AngleDir first on PATH before running bin\*.exe"
