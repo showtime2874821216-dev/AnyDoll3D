@@ -77,7 +77,7 @@ static void draw_ui(HDC wdc) {
     RECT crc; GetClientRect(g_hwnd,&crc); int cw=crc.right, ch=crc.bottom; if(cw<32||ch<32) return;
     HBRUSH bgbr=CreateSolidBrush(RGB(18,19,28)); RECT all={0,0,cw,ch}; FillRect(g_memdc,&all,bgbr); DeleteObject(bgbr);
     SetBkMode(g_memdc,TRANSPARENT); wchar_t title[512];
-    swprintf(title,512,L"AnyDoll3D 本地实时预览 v3.9.10 | 左键拖动旋转 · 右键拖动平移 · 滚轮缩放 · 1原版 2裸体 3并排 · 空格暂停 · R重置 · T自动旋转 · G换动作 · ESC退出");
+    swprintf(title,512,L"AnyDoll3D 本地实时预览 v3.9.11 | 左键拖动旋转 · 右键拖动平移 · 滚轮缩放 · 1原版 2裸体 3并排 · 空格暂停 · R重置 · T自动旋转 · G换动作 · ESC退出");
     RECT tr={16,6,cw-16,TOP_H-4}; SetTextColor(g_memdc,RGB(232,234,246)); HGDIOBJ old=SelectObject(g_memdc,g_font); DrawTextW(g_memdc,title,-1,&tr,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
     int gap=16, avail_h=ch-TOP_H-BOT_H, avail_w=cw-32; if(avail_h<20)avail_h=20; if(avail_w<20)avail_w=20;
     int ph=avail_h, pw=(int)(ph*(double)RAW_W/RAW_H);
@@ -85,8 +85,8 @@ static void draw_ui(HDC wdc) {
     else if(pw>avail_w){ pw=avail_w; ph=(int)(pw*(double)RAW_H/RAW_W); }
     if(pw<10 || ph<10){ BitBlt(wdc,0,0,cw,ch,g_memdc,0,0,SRCCOPY); return; }
     int total=(mode==3)? pw*2+gap : pw; int x0=(cw-total)/2; int y0=TOP_H + (avail_h-ph)/2;
-    if(mode==1 || mode==3){ draw_panel(g_memdc,x0,y0,pw,ph,pix_orig,L"原版模型（穿衣）"); if(mode==3) draw_panel(g_memdc,x0+pw+gap,y0,pw,ph,pix_nude,L"裸体 v3.9.10（手指 retarget）"); }
-    if(mode==2) draw_panel(g_memdc,x0,y0,pw,ph,pix_nude,L"裸体 v3.9.10（手指 retarget）");
+    if(mode==1 || mode==3){ draw_panel(g_memdc,x0,y0,pw,ph,pix_orig,L"原版模型（穿衣）"); if(mode==3) draw_panel(g_memdc,x0+pw+gap,y0,pw,ph,pix_nude,L"裸体 v3.9.11（手指 retarget）"); }
+    if(mode==2) draw_panel(g_memdc,x0,y0,pw,ph,pix_nude,L"裸体 v3.9.11（手指 retarget）");
     RECT br={16,ch-BOT_H+2,cw-16,ch-2}; SetTextColor(g_memdc,RGB(165,172,200)); SelectObject(g_memdc,g_font);
     const char *gn=live_app_gesture_count(&app)>0 ? live_app_selected_gesture(&app) : "";
     swprintf(title,512,L"实时渲染（同 draw_gl / 同贴图 / 同状态机）  FPS≈%.0f  %ls  %ls  %hs   %ls", 1.0/g_dt, paused?L"已暂停":L"播放中", autorot?L"自动旋转开":L"自动旋转关", gn, dragging?L"拖动旋转中":(panning?L"平移中":L""));
