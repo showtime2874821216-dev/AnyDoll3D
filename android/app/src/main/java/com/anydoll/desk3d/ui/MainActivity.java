@@ -894,6 +894,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
                 if (!res.rootAvailable) {
                     launchLiveWallpaperPicker();
+                } else if (!res.lockLiveApplied && res.detailLog != null && !res.detailLog.isEmpty()) {
+                    showRootApplyLog(res.detailLog);
                 }
             });
         });
@@ -913,6 +915,30 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             });
         }));
+    }
+
+    private void showRootApplyLog(String report) {
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setTextColor(0xFFE6EEFF);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(14), dp(12), dp(14), dp(12));
+        sv.addView(tv);
+        sv.setBackgroundColor(0xFF0E1424);
+        new AlertDialog.Builder(this)
+                .setTitle("Root 锁屏绑定日志")
+                .setView(sv)
+                .setPositiveButton("一键复制日志", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("AnyDollRootApply", report));
+                        Toast.makeText(this, "✓ 绑定日志已复制到剪贴板", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private void showRootWallpaperDiagnostics() {

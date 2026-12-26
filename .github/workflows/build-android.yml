@@ -23,7 +23,7 @@ jobs:
             engine/robin_core/draw_gl.c \
             engine/universal/uni_retarget.c engine/universal/uni_spring.c \
             engine/universal/glb_vrm_loader.c engine/universal/pmx_loader.c \
-            engine/universal/vmd_loader.c \
+            engine/universal/vmd_loader.c engine/universal/uni_motion_lib.c \
             engine/universal/anydoll_demo.c engine/universal/uni_gl.c \
             engine/bridge/anydoll_engine.c engine/tests/test_engine.c \
             -lm -o test_engine
@@ -46,6 +46,15 @@ jobs:
         run: |
           chmod +x tools/build_apk_local.sh
           ./tools/build_apk_local.sh dist
+      - name: Verify 16KB page alignment
+        run: |
+          APK=$(ls dist/*.apk | head -n 1)
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$APK"
+          mkdir -p /tmp/apk_align
+          unzip -o "$APK" lib/arm64-v8a/libanydoll_core.so -d /tmp/apk_align
+          "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -lW \
+            /tmp/apk_align/lib/arm64-v8a/libanydoll_core.so | tee /tmp/apk_align/readelf.txt
+          grep -E 'LOAD' /tmp/apk_align/readelf.txt | grep -q '0x4000'
       - uses: actions/upload-artifact@v4
         with:
           name: AnyDoll3D-arm64-v8a-APK

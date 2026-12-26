@@ -15,7 +15,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Root-powered full Home + Lockscreen Live Wallpaper applier tailored for Honor MagicOS & Android 14–16.
- * Uses `su` + `app_process64` -> {@link RootWallpaperHelper} to invoke IWallpaperManager directly with uid=0,
+ * Uses `su` for root-only setup, then `app_process64` -> {@link RootWallpaperHelper} as uid=1000
+ * to invoke IWallpaperManager with callingPackage "android",
  * disables MagicOS magazine lockscreen overrides, whitelists the service from PowerGenie/Doze,
  * verifies active bindings via `dumpsys wallpaper`, and supports live 3D frame sync for MagicOS PIN/Lock fallback.
  */
@@ -49,7 +50,7 @@ public final class RootWallpaperApplier {
     }
 
     /**
-     * Applies AnyDoll3D live wallpaper directly to BOTH Home and Lock screen via root uid=0 Binder call.
+     * Applies AnyDoll3D live wallpaper directly to BOTH Home and Lock screen via uid=1000 Binder call.
      * If Honor MagicOS's OEM WallpaperManagerService still keeps a static lockscreen layer despite FLAG_LOCK,
      * optionally writes the live 3D Robin snapshot PNG to FLAG_LOCK so lockscreen/PIN never shows the old default wallpaper.
      */
@@ -90,18 +91,21 @@ public final class RootWallpaperApplier {
         script.append("  v=$(settings get secure \"$k\" 2>/dev/null)\n");
         script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put secure \"$k\" 0 2>/dev/null; echo \"MAG_OFF_SEC=$k\"; fi\n");
         script.append("done\n");
-        /* 3) Invoke RootWallpaperHelper via app_process64 as uid=0 to directly bind FLAG_SYSTEM | FLAG_LOCK */
-        script.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
-        script.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
-              .append(RootWallpaperHelper.class.getName())
-              .append(" apply_both ").append(pkg).append(" ").append(svc).append(" 2>&1\n");
+        /* 3) Root-only setup is done. IWallpaperManager calls must run as uid=1000 so
+         * callingPackage "android" passes enforcePackageBelongsToUid. */
+        appendSystemHelperLaunch(script, apkPath, "apply_both " + pkg + " " + svc, true);
         script.append("HELPER_RC=$?\n");
         script.append("echo \"HELPER_RC=$HELPER_RC\"\n");
         script.append("sleep 0.35\n");
+        /* MagicOS SystemUI keeps drawing FLAG_LOCK ImageWallpaper while this key stays static_wallpaper. */
+        script.append("settings put secure lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
+        script.append("settings put system lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
+        script.append("echo \"LOCK_TYPE_SEC=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        script.append("echo \"LOCK_TYPE_SYS=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"---DUMPSYS---\"\n");
-        script.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+        script.append("dumpsys wallpaper 2>&1 | head -n 160\n");
 
-        ShellOut out = runSu(script.toString(), 15000);
+        ShellOut out = runSu(script.toString(), 40000);
         String log = out.output;
         Log.i(TAG, "Root apply output:\n" + log);
 
@@ -115,17 +119,22 @@ public final class RootWallpaperApplier {
         boolean lockHasStaticImage = false;
         boolean lockHasOurService = false;
         String lowerDump = dumpSection.toLowerCase();
-        int lockIdx = lowerDump.indexOf("mlockwallpapermap");
+        int lockIdx = lowerDump.indexOf("lock wallpaper state");
+        if (lockIdx < 0) lockIdx = lowerDump.indexOf("mlockwallpapermap");
         if (lockIdx < 0) lockIdx = lowerDump.indexOf("lock wallpaper");
         if (lockIdx >= 0) {
-            String lockPart = dumpSection.substring(lockIdx, Math.min(dumpSection.length(), lockIdx + 900));
+            String lockPart = dumpSection.substring(lockIdx, Math.min(dumpSection.length(), lockIdx + 1400));
             if (lockPart.contains("DollWallpaperService")) {
                 lockHasOurService = true;
-            } else if (lockPart.contains("ImageWallpaper") || lockPart.contains("wallpaper_lock")) {
+            }
+            if (lockPart.contains("ImageWallpaper") || lockPart.contains("mBindSource=SET_STATIC")
+                    || lockPart.contains("wallpaper_lock")) {
                 lockHasStaticImage = true;
             }
         }
-        boolean lockLiveOk = homeBound && (lockHasOurService || !lockHasStaticImage);
+        boolean helperLockLive = log.contains("LOCK_LIVE_BOUND=true");
+        boolean lockSharedHome = log.contains("LOCK_EXISTS=false") && log.contains("STATIC_SYS=false");
+        boolean lockLiveOk = homeBound && (helperLockLive || lockHasOurService || lockSharedHome) && !lockHasStaticImage;
 
         boolean lockStaticSynced = false;
         if (homeBound && !lockLiveOk && syncLockStaticIfBlocked && live3dSnapshot != null && !live3dSnapshot.isRecycled()) {
@@ -162,10 +171,9 @@ public final class RootWallpaperApplier {
         }
         if (optionalPngPath != null && !optionalPngPath.isEmpty()) {
             String apkPath = ctx.getApplicationInfo().sourceDir;
-            String cmd = "AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n"
-                    + "CLASSPATH=\"" + apkPath + "\" \"$AP\" /system/bin "
-                    + RootWallpaperHelper.class.getName() + " set_lock_file \"" + optionalPngPath + "\" 2>&1\n";
-            ShellOut out = runSu(cmd, 10000);
+            StringBuilder cmd = new StringBuilder();
+            appendSystemHelperLaunch(cmd, apkPath, "set_lock_file \"" + optionalPngPath + "\"", false);
+            ShellOut out = runSu(cmd.toString(), 10000);
             return out.output.contains("SET_LOCK_FILE=true");
         }
         return false;
@@ -181,19 +189,50 @@ public final class RootWallpaperApplier {
         sb.append("echo '=== DEVICE ==='\n");
         sb.append("getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.display.id; getprop ro.magic.version 2>/dev/null\n");
         sb.append("echo '=== IWallpaperManager APIs ==='\n");
-        sb.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
-        sb.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
-          .append(RootWallpaperHelper.class.getName()).append(" inspect 2>&1\n");
+        appendSystemHelperLaunch(sb, apkPath, "inspect", false);
         sb.append("echo '=== DUMPSYS WALLPAPER ==='\n");
-        sb.append("dumpsys wallpaper 2>&1 | head -n 90\n");
+        sb.append("dumpsys wallpaper 2>&1 | head -n 180\n");
         sb.append("echo '=== /data/system/users/0/wallpaper* ==='\n");
         sb.append("ls -la /data/system/users/0/wallpaper* 2>&1\n");
-        sb.append("cat /data/system/users/0/wallpaper_info.xml 2>&1 | head -n 40\n");
-        sb.append("echo '=== SETTINGS (wall/lock/magaz) ==='\n");
-        sb.append("settings list system 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
-        sb.append("settings list secure 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen' | head -n 30\n");
-        ShellOut out = runSu(sb.toString(), 15000);
+        sb.append("echo '=== wallpaper_info.xml (text dump) ==='\n");
+        sb.append("(cat /data/system/users/0/wallpaper_info.xml 2>/dev/null | tr -cd '\\11\\12\\15\\40-\\176' | head -c 4000; echo)\n");
+        sb.append("echo '=== SETTINGS system (wall/lock/magaz) ==='\n");
+        sb.append("settings list system 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen|lockscreen' | head -n 40\n");
+        sb.append("echo '=== SETTINGS secure (wall/lock/magaz) ==='\n");
+        sb.append("settings list secure 2>/dev/null | grep -iE 'wall|magaz|keyguard|lock_screen|lockscreen' | head -n 40\n");
+        sb.append("echo '=== LOCK TYPE ==='\n");
+        sb.append("echo \"secure.lockscreen_wallpaper_type=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        sb.append("echo \"system.lockscreen_wallpaper_type=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        sb.append("echo '=== LAST APPLY LOG ==='\n");
+        sb.append("cat /data/local/tmp/anydoll_root_wp.log 2>/dev/null || echo 'no saved apply log'\n");
+        ShellOut out = runSu(sb.toString(), 25000);
         return out.output;
+    }
+
+    /**
+     * Launch RootWallpaperHelper as uid=1000. Root-only commands stay in the outer su shell.
+     * Order: su 1000, then su system, then root launch (helper drops to uid=1000 itself).
+     */
+    private static void appendSystemHelperLaunch(StringBuilder script, String apkPath, String helperArgs, boolean saveLog) {
+        String apk = apkPath.replace("'", "'\\''");
+        String helper = RootWallpaperHelper.class.getName();
+        script.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
+        script.append("WP_HELPER=\"CLASSPATH='").append(apk).append("' \\\"$AP\\\" /system/bin ")
+              .append(helper).append(" ").append(helperArgs).append("\"\n");
+        script.append("run_wp_helper() {\n");
+        script.append("  echo \"HELPER_LAUNCH=su_1000\"\n");
+        script.append("  if su 1000 sh -c \"$WP_HELPER\" || su 1000 -c \"$WP_HELPER\"; then echo HELPER_LAUNCH_OK=su_1000; return 0; fi\n");
+        script.append("  echo \"HELPER_LAUNCH=su_system rc=$?\"\n");
+        script.append("  if su system sh -c \"$WP_HELPER\" || su system -c \"$WP_HELPER\"; then echo HELPER_LAUNCH_OK=su_system; return 0; fi\n");
+        script.append("  echo \"HELPER_LAUNCH=root_drop_1000 rc=$?\"\n");
+        script.append("  sh -c \"$WP_HELPER\"\n");
+        script.append("}\n");
+        if (saveLog) {
+            script.append("run_wp_helper 2>&1 | tee /data/local/tmp/anydoll_root_wp.log\n");
+            script.append("chmod 644 /data/local/tmp/anydoll_root_wp.log 2>/dev/null\n");
+        } else {
+            script.append("run_wp_helper 2>&1\n");
+        }
     }
 
     private static final class ShellOut {

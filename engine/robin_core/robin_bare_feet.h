@@ -96,8 +96,9 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         int bf = is_left ? b_lf : b_rf;
         int bt = is_left ? b_lt : b_rt;
 
-        /* Smooth 3-bone skinning: upper ankle (y >= 0.155) locks 100% to Skn_L/R_Calf_Adv */
-        float w_calf = bf_smoothstep(0.098f, 0.155f, py);
+        /* Gradual calf-to-foot blend across the ankle. The seam itself is
+         * overwritten from the live calf, so the bridge stays welded. */
+        float w_calf = bf_smoothstep(0.090f, 0.158f, py);
         float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
         float w_foot = 1.0f - w_calf - w_toe;
         if (w_foot < 0.0f) w_foot = 0.0f;
@@ -137,6 +138,7 @@ static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame 
         }
         float nl = sqrtf(nx*nx + ny*ny + nz*nz);
         if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
+
         float *o = m->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i;
         o[0]  = px; o[1]  = py; o[2]  = pz;
         o[3]  = nx; o[4]  = ny; o[5]  = nz;
@@ -158,6 +160,7 @@ static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame 
                 o[0] = rd[0];  o[1] = rd[1];  o[2] = rd[2];
                 o[3] = rd[3];  o[4] = rd[4];  o[5] = rd[5];
                 o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
+                /* UV stays on the baked seam values, which already match calf UV0. */
             }
         }
     }
