@@ -406,8 +406,148 @@ def point_porcelain_mask(body, tex):
     return mask
 
 
+def _dominant_bone_name(body, p):
+    bone = int(body["bones"][p, 0])
+    best = float(body["wgts"][p, 0])
+    for k in range(1, body["max_infl"]):
+        if float(body["wgts"][p, k]) > best:
+            best = float(body["wgts"][p, k])
+            bone = int(body["bones"][p, k])
+    return body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+
+
+def neck_skin_mask(body, tex):
+    """Neck skin is warmer than the torso porcelain gate.
+
+    Side-neck samples sit at about (214, 175, 163). The porcelain test requires
+    g>175 and b>165, so it drops those triangles and leaves the neck sides open.
+    """
+    acc = [[] for _ in range(body["n_points"])]
+    for v in range(body["n_verts"]):
+        acc[int(body["vt_point"][v])].append(body["uv"][v])
+    mask = np.zeros(body["n_points"], dtype=np.uint8)
+    for p, uvs in enumerate(acc):
+        if not uvs:
+            continue
+        ok = True
+        for uv in uvs:
+            r, g, bc = [int(x) for x in gl_sample(tex, float(uv[0]), float(uv[1]))]
+            if not (r > 185 and g > 150 and bc > 140 and r > g + 8 and r > bc and (r - bc) < 70):
+                ok = False
+                break
+        mask[p] = 1 if ok else 0
+    return mask
+
+
+def native_neck_triangles(body, tex):
+    """Native neck skin from the jaw down to the collar.
+
+    The side neck is an open boundary on robin.pack, so the kept column is the
+    front, back, and collar flare. Wide low flaps are the torn clavicle shelf
+    and stay hidden. The graft welds to this open boundary.
+    """
+    skin = neck_skin_mask(body, tex)
+    bones_ok = (
+        "Bip001 Neck",
+        "Bip001 Head",
+        "Bip001 Spine2",
+        "Bip001 L Clavicle",
+        "Bip001 R Clavicle",
+        "Skn_L_Clavicle_B",
+        "Skn_R_Clavicle_B",
+    )
+    tris = []
+    for a, b, c in body["tris"]:
+        ids = [int(body["vt_point"][i]) for i in (a, b, c)]
+        P = body["pos"][ids]
+        # Stop above the collar flare. That flare sat on the trapezius as a
+        # flat shelf and drew the stair-step notches at both sides of the neck.
+        if float(P[:, 1].min()) < 1.300 or float(P[:, 1].max()) > 1.380:
+            continue
+        if float(np.abs(P[:, 0]).max()) > 0.046:
+            continue
+        rad = np.sqrt(P[:, 0] ** 2 + (P[:, 2] + 0.018) ** 2)
+        if float(rad.max()) > 0.046:
+            continue
+        if not all(skin[p] for p in ids):
+            continue
+        if not all(_dominant_bone_name(body, p) in bones_ok for p in ids):
+            continue
+        edge = max(
+            float(np.linalg.norm(P[0] - P[1])),
+            float(np.linalg.norm(P[1] - P[2])),
+            float(np.linalg.norm(P[2] - P[0])),
+        )
+        if edge > 0.028:
+            continue
+        tris.append(ids)
+    print(f"native neck column tris={len(tris)}")
+    return tris
+
+
+def native_neck_triangle_points(body, tex):
+    """Porcelain points of robin.pack's neck tube, from the jaw down to the collar rim."""
+    pts = set()
+    for ids in native_neck_triangles(body, tex):
+        pts.update(ids)
+    return pts
+
+
+def native_neck_rim_points(body, tex):
+    """Open lower boundary of the kept native neck, one point per angle bin.
+
+    The jaw opening sits higher than 1.30 m. The collar ring is the lower
+    border, and it is the cross-section the graft trapezius welds onto.
+    """
+    tris = native_neck_triangles(body, tex)
+    weld = {}
+    reps = []
+
+    def wid(p):
+        x, y, z = (float(body["pos"][p, 0]), float(body["pos"][p, 1]), float(body["pos"][p, 2]))
+        key = (round(x, 5), round(y, 5), round(z, 5))
+        if key not in weld:
+            weld[key] = len(reps)
+            reps.append(int(p))
+        return weld[key]
+
+    welded = []
+    for ids in tris:
+        w = [wid(p) for p in ids]
+        if len(set(w)) == 3:
+            welded.append(w)
+    edges = defaultdict(int)
+    for w in welded:
+        for u, v in ((w[0], w[1]), (w[1], w[2]), (w[2], w[0])):
+            edges[(u, v) if u < v else (v, u)] += 1
+    border = set()
+    for (u, v), n in edges.items():
+        if n == 1:
+            border.add(u)
+            border.add(v)
+    # The neck sides are open, so the weld target is the whole boundary below
+    # the jaw, not a single low ring. Jaw-opening points stay above 1.318 m.
+    rim = []
+    seen = set()
+    for w in border:
+        p = reps[w]
+        y = float(body["pos"][p, 1])
+        if y > 1.345 or y < 1.300:
+            continue
+        # Jaw underside stays native. Welding the graft onto it covers the
+        # neck tube and draws the front crease.
+        if y > 1.334 and float(body["pos"][p, 2]) > 0.004:
+            continue
+        if p in seen:
+            continue
+        seen.add(p)
+        rim.append(int(p))
+    print(f"native neck boundary pts={len(rim)}")
+    return rim
+
+
 def classify_keep_points(body, tex):
-    """Keep the native neck weld only. The graft supplies calves down to the ankle."""
+    """Keep the native jaw and the native neck tube down to the collar rim."""
     roots = connected_components(body["n_points"], body["tris"], body["vt_point"])
     porcelain = point_porcelain_mask(body, tex)
     comps = defaultdict(lambda: {"pts": [], "ymin": 1e9, "ymax": -1e9, "bones": defaultdict(int)})
@@ -446,7 +586,15 @@ def classify_keep_points(body, tex):
             keep_roots.append((r, n, bname, y0, y1, len(kept_here)))
         else:
             hide_roots.append((r, n, bname))
-    print(f"keep components: {len(keep_roots)} hide: {len(hide_roots)} keep_pts={int(keep.sum())}")
+    # The jaw components stop above the collar. Keep the native neck tube so the
+    # visible neck is robin.pack porcelain, not the pinched graft cylinder.
+    neck_pts = native_neck_triangle_points(body, tex)
+    for p in neck_pts:
+        keep[p] = 1
+    print(
+        f"keep components: {len(keep_roots)} hide: {len(hide_roots)} "
+        f"keep_pts={int(keep.sum())} neck_tube={len(neck_pts)} rim={len(native_neck_rim_points(body, tex))}"
+    )
     for item in keep_roots:
         print("  KEEP", item)
     return keep, roots
@@ -638,19 +786,70 @@ def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, sca
 
     out = pos.copy()
     out_n = nrm.copy()
+    # One rigid swing per arm. Blending a different bone rotation onto each
+    # vertex folds the deltoid ring into the dark cavity seen in idle.
+    name_to_pmx = {njp: i for i, (njp, _e, _p, _par, _f) in enumerate(pmx_bones)}
+    sides = (
+        (1.0, "左腕", "左ひじ", "左手首", "Bip001 L UpperArm", "Bip001 L Forearm", "Bip001 L Hand"),
+        (-1.0, "右腕", "右ひじ", "右手首", "Bip001 R UpperArm", "Bip001 R Forearm", "Bip001 R Hand"),
+    )
     moved = 0
-    for vi in range(len(pos)):
+    for sign, sh_n, el_n, wr_n, rsh, rel, rwr in sides:
+        shoulder = pmx_head[name_to_pmx[sh_n]].copy()
+        elbow = pmx_head[name_to_pmx[el_n]].copy()
+        wrist = pmx_head[name_to_pmx[wr_n]].copy()
+        r_shoulder = robin_head[find_bone(body, rsh)].copy()
+        r_elbow = robin_head[find_bone(body, rel)].copy()
+        r_wrist = robin_head[find_bone(body, rwr)].copy()
+        R1 = _rot_a_to_b(elbow - shoulder, r_elbow - r_shoulder)
+        elbow2 = shoulder + R1 @ (elbow - shoulder)
+        wrist2 = shoulder + R1 @ (wrist - shoulder)
+        R2 = _rot_a_to_b(wrist2 - elbow2, r_wrist - r_elbow)
+        wrist3 = elbow2 + R2 @ (wrist2 - elbow2)
+        for vi in range(len(out)):
+            p = out[vi]
+            if p[0] * sign < 0.062 or p[1] < 0.78 or p[1] > 1.34:
+                continue
+            if abs(float(p[0])) < 0.115 and p[1] < 1.12:
+                continue
+            arm_w = 0.0
+            for k in range(4):
+                pb = int(bones[vi][k])
+                if 0 <= pb < n_pmx and pb in arm_pmx:
+                    arm_w += float(wgts[vi][k])
+            if arm_w < 0.20:
+                continue
+            t = min(1.0, max(0.0, (abs(float(p[0])) - 0.062) / 0.040))
+            t = t * t * (3.0 - 2.0 * t)
+            swung = shoulder + R1 @ (p - shoulder)
+            along = float(np.dot(swung - elbow2, wrist2 - elbow2))
+            denom = float(np.dot(wrist2 - elbow2, wrist2 - elbow2)) or 1.0
+            u = along / denom
+            if u > 0.0:
+                fu = min(1.0, u)
+                swung = elbow2 + R2 @ (swung - elbow2)
+                swung = swung + (r_wrist - wrist3) * fu
+            out[vi] = p * (1.0 - t) + swung * t
+            n_sw = R1 @ nrm[vi]
+            if u > 0.0:
+                n_sw = R2 @ n_sw
+            ln = float(np.linalg.norm(n_sw))
+            if ln > 1e-6:
+                n_sw = n_sw / ln
+            out_n[vi] = nrm[vi] * (1.0 - t) + n_sw * t
+            moved += 1
+    # Fingers keep the per-bone placement. The deltoid is already excluded.
+    for vi in range(len(out)):
+        if abs(float(out[vi, 0])) < 0.30 or float(out[vi, 1]) < 0.70:
+            continue
         acc = np.zeros(3, np.float32)
         acc_n = np.zeros(3, np.float32)
         wsum = 0.0
-        arm_w = 0.0
         for k in range(4):
             w = float(wgts[vi][k])
             pb = int(bones[vi][k])
             if w <= 1e-5 or pb < 0 or pb >= n_pmx:
                 continue
-            if pb in arm_pmx:
-                arm_w += w
             rb = int(bone_map[pb])
             if rb < 0:
                 rb = 0
@@ -658,20 +857,13 @@ def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, sca
             acc += w * (robin_head[rb] + R[pb] @ local)
             acc_n += w * (R[pb] @ nrm[vi])
             wsum += w
-        # Legs and torso can carry stray arm weights. Only the shoulder girdle
-        # and the arm chain are allowed to move, otherwise the calf fit explodes.
-        if arm_w < 0.20 or wsum < 1e-5 or abs(float(pos[vi, 0])) < 0.075 or float(pos[vi, 1]) < 0.78:
+        if wsum < 1e-5:
             continue
-        target = acc / wsum
-        # Smooth blend from the clavicle so a welded shoulder cannot shear open.
-        u = min(1.0, max(0.0, (arm_w - 0.20) / 0.55))
-        t = u * u * (3.0 - 2.0 * u)
-        # Hands and the outer forearm follow Robin's rest pose fully.
-        if abs(float(pos[vi, 0])) > 0.30:
-            t = 1.0
-        out[vi] = pos[vi] * (1.0 - t) + target * t
+        out[vi] = acc / wsum
         nn = acc_n / wsum
-        out_n[vi] = nrm[vi] * (1.0 - t) + nn * t
+        ln = float(np.linalg.norm(nn))
+        if ln > 1e-6:
+            out_n[vi] = nn / ln
         moved += 1
     print(f"retargeted arm/hand verts={moved}")
     # Report left hand bbox after retarget.
@@ -737,14 +929,34 @@ def place_legs_to_ankles(pos, body):
     return out
 
 
-def cut_graft(pos, nrm, bones, wgts, tris, body):
+def neck_rim_height(body, rim, p):
+    if not rim:
+        return 1.312
+    ang = math.atan2(float(p[0]), float(p[2]) + 0.018)
+    best_y = float(body["pos"][int(rim[0]), 1])
+    best_d = 1e9
+    for nid in rim:
+        q = body["pos"][int(nid)]
+        a = math.atan2(float(q[0]), float(q[2]) + 0.018)
+        d = abs((ang - a + math.pi) % (2.0 * math.pi) - math.pi)
+        if d < best_d:
+            best_d = d
+            best_y = float(q[1])
+    return best_y
+
+
+def cut_graft(pos, nrm, bones, wgts, tris, body, tex):
     """Keep torso, arms, hands, and continuous legs; drop the donor head and feet."""
-    del body
+    rim = native_neck_rim_points(body, tex)
     keep_v = np.ones(len(pos), dtype=bool)
     for i, p in enumerate(pos):
         # Donor head stays off; native robin.pack head/face/hair remain.
-        # Keep a full neck stump so the weld ring is the jaw line, not a pinched hole.
-        if p[1] > 1.298 and abs(p[0]) < 0.120:
+        if p[1] > 1.338 and abs(p[0]) < 0.080:
+            keep_v[i] = False
+        # Stop the graft under the native collar. The native tube is the
+        # visible neck, and graft skin inside it draws the front crease.
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
+        if radius < 0.038 and abs(float(p[0])) < 0.038 and float(p[1]) > neck_rim_height(body, rim, p) - 0.001:
             keep_v[i] = False
         # Drop donor feet only. The calf stays so the leg is one shell down to the ankle.
         if abs(p[0]) < 0.22 and abs(p[0]) > 0.02:
@@ -925,7 +1137,7 @@ def fill_accessory_holes(pos, nrm, bones, wgts, tris):
         # Keep the two ankle weld rings and the neck weld ring open.
         if y1 < 0.230 and abs(cx) > 0.04 and xspan > 0.015:
             continue
-        if y0 > 1.26 and xspan > 0.04:
+        if y0 > 1.22 and xspan > 0.04:
             continue
         if len(loop) < 3:
             continue
@@ -991,6 +1203,104 @@ def assign_uvs(pos, tex):
     return uv, bad
 
 
+def order_boundary_cycle(ids, edges):
+    """Walk one boundary loop. ids are the loop vertices, edges are undirected pairs."""
+    want = set(int(i) for i in ids)
+    adj = defaultdict(list)
+    for u, v in edges:
+        if u in want and v in want:
+            adj[u].append(v)
+            adj[v].append(u)
+    if not want or any(len(adj[i]) != 2 for i in want):
+        return []
+    start = min(want)
+    cycle = [start]
+    prev = None
+    cur = start
+    while True:
+        nxts = [n for n in adj[cur] if n != prev]
+        if not nxts:
+            return []
+        nxt = nxts[0]
+        if nxt == start:
+            break
+        if nxt in cycle:
+            return []
+        cycle.append(nxt)
+        prev, cur = cur, nxt
+        if len(cycle) > len(want):
+            return []
+    return cycle if len(cycle) == len(want) else []
+
+
+def boundary_edge_pairs(tris):
+    edge_count = defaultdict(int)
+    for a, b, c in tris:
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            edge_count[(u, v) if u < v else (v, u)] += 1
+    return [e for e, n in edge_count.items() if n == 1]
+
+
+def snap_neck_loop(pos, uv, tris, graft_ids, rim_ids, body, pt_to_vt, seams):
+    """Weld each graft collar vertex to the nearest unused native collar point.
+
+    The collar already lies within 2 cm of the native neck. A ring-index map
+    onto the split native rim threw vertices across the neck and shredded the
+    trapezius. Unique nearest assignment keeps every move local, and refusing
+    a shared target stops the later coincident weld from pinching the neck.
+    """
+    del tris
+    if len(graft_ids) < 8 or len(rim_ids) < 8:
+        print("neck loop snap skipped")
+        return 0
+    rim_pos = body["pos"][rim_ids]
+    center = rim_pos.mean(axis=0)
+
+    def angle_of(p):
+        return math.atan2(float(p[2] - center[2]), float(p[0] - center[0]))
+
+    # Walk both rings in angle order. Nearest-point assignment jumped some
+    # collar verts onto a higher rim point while the neighbors stayed low,
+    # which spiked the trapezius and opened the dark collar gaps.
+    graft_ordered = sorted(graft_ids, key=lambda gi: angle_of(pos[gi]))
+    rim_ordered = sorted(rim_ids, key=lambda nid: angle_of(body["pos"][nid]))
+    used = set()
+    snapped = 0
+    rim_cursor = 0
+    for gi in graft_ordered:
+        gang = angle_of(pos[gi])
+        best = None
+        best_score = 1e9
+        for nid in rim_ordered:
+            if nid in used:
+                continue
+            dang = abs((gang - angle_of(body["pos"][nid]) + math.pi) % (2.0 * math.pi) - math.pi)
+            dist = float(np.linalg.norm(body["pos"][nid] - pos[gi]))
+            if dist > 0.080:
+                continue
+            # Angle keeps the ring monotonic. A small height term stops a
+            # side vertex from climbing onto the high rim while its neighbor
+            # stays on the front collar.
+            score = dang * 2.4 + dist + abs(float(body["pos"][nid, 1] - pos[gi, 1])) * 1.6
+            if score < best_score:
+                best_score = score
+                best = nid
+        if best is None:
+            print(f"neck collar vert {gi} has no local native point")
+            continue
+        vt = pt_to_vt.get(int(best))
+        if vt is None:
+            continue
+        pos[gi] = body["pos"][best]
+        uv[gi] = SKIN_TORSO
+        used.add(best)
+        seams.append((int(gi), int(vt)))
+        snapped += 1
+        rim_cursor += 1
+    print(f"local neck weld {snapped}/{len(graft_ids)} candidates={len(rim_ids)}")
+    return snapped
+
+
 def boundary_loops(pos, tris, pred):
     """Return vertex indices on the open boundary that satisfy pred(pos)."""
     edge_count = defaultdict(int)
@@ -1037,9 +1347,7 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         if int(p) not in pt_to_vt:
             pt_to_vt[int(p)] = v
 
-    neck_ids = boundary_loops(pos, tris, lambda p: p[1] > 1.25 and abs(p[0]) < 0.13)
     ankle_ids = boundary_loops(pos, tris, lambda p: p[1] < 0.230 and abs(p[0]) > 0.03)
-    print(f"seam candidates neck={len(neck_ids)} ankle={len(ankle_ids)}")
 
     seams = []  # (graft_idx, robin_vt)
 
@@ -1047,7 +1355,7 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         ids = [int(p) for p in keep_ids if pred(body["pos"][p])]
         return ids
 
-    def snap_ring(graft_ids, native_ids, uv_fallback, max_dist):
+    def snap_ring(graft_ids, native_ids, uv_fallback, max_dist, unique=False):
         """Match a graft boundary to a native ring by angle so the weld cannot collapse."""
         if not graft_ids or not native_ids:
             return 0
@@ -1055,15 +1363,23 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         gc = pos[graft_ids].mean(axis=0)
         nc = npos.mean(axis=0)
         snapped = 0
-        for gi in graft_ids:
+        used = set()
+        order = list(graft_ids)
+        if unique:
+            order.sort(key=lambda gi: math.atan2(float(pos[gi, 2] - gc[2]), float(pos[gi, 0] - gc[0])))
+        for gi in order:
             gang = math.atan2(float(pos[gi, 2] - gc[2]), float(pos[gi, 0] - gc[0]))
             best = None
             best_d = 1e9
             for k, nid in enumerate(native_ids):
+                # Neck ring must stay one graft vertex per native rim point.
+                # Sharing a target collapsed 28 neck verts onto 9 points.
+                if unique and nid in used:
+                    continue
                 nang = math.atan2(float(npos[k, 2] - nc[2]), float(npos[k, 0] - nc[0]))
                 dang = abs((gang - nang + math.pi) % (2.0 * math.pi) - math.pi)
                 dist = float(np.linalg.norm(body["pos"][nid] - pos[gi]))
-                score = dang * 0.08 + dist
+                score = dang * (0.40 if unique else 0.08) + dist
                 if score < best_d:
                     best_d = score
                     best = (nid, dist)
@@ -1076,18 +1392,26 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
             pos[gi] = body["pos"][nid]
             uv[gi] = uv_fallback
             seams.append((gi, vt))
+            used.add(nid)
             snapped += 1
         return snapped
 
-    neck_native = ring_targets(lambda p: p[1] > 1.275 and abs(p[0]) < 0.12)
+    neck_ids = boundary_loops(pos, tris, lambda p: p[1] > 1.22 and abs(p[0]) < 0.09)
+    rim = native_neck_rim_points(body, tex)
+    neck_native = [int(p) for p in rim]
+    print(f"neck collar border={len(neck_ids)} native_rim={len(neck_native)}")
+    if neck_ids:
+        P = pos[neck_ids]
+        print(f"  collar y {float(P[:,1].min()):.3f}..{float(P[:,1].max()):.3f} radius {float(np.sqrt(P[:,0]**2+(P[:,2]+0.018)**2).mean()):.3f}")
     ankle_l, ankle_r = bare_foot_ankle_targets(body)
     calf_l = [p for p, _vt in ankle_l]
     calf_r = [p for p, _vt in ankle_r]
     # Feet seam table stores Body_1 vertex ids; snap_ring looks up point -> vert.
     for p, vt in ankle_l + ankle_r:
         pt_to_vt[int(p)] = int(vt)
+    print(f"seam candidates neck={len(neck_ids)} ankle={len(ankle_ids)}")
     print(f"native ankle edge L={len(calf_l)} R={len(calf_r)}")
-    n_neck = snap_ring(neck_ids, neck_native, SKIN_TORSO, 0.090)
+    n_neck = snap_neck_loop(pos, uv, tris, neck_ids, neck_native, body, pt_to_vt, seams)
     n_calf = snap_ring([i for i in ankle_ids if pos[i, 0] > 0.0], calf_l, SKIN_TORSO, 0.080)
     n_calf += snap_ring([i for i in ankle_ids if pos[i, 0] < 0.0], calf_r, SKIN_TORSO, 0.080)
     print(f"snapped seams={len(seams)} neck={n_neck}/{len(neck_ids)} ankle={n_calf}/{len(ankle_ids)} native_neck={len(neck_native)}")
@@ -1409,6 +1733,333 @@ def smooth_shoulder_surface(pos, nrm, tris):
     return out, nrm
 
 
+def native_arm_skin_points(body, sign):
+    """Native deltoid and upper-arm skin. Clothing and breast joints are excluded."""
+    ids = []
+    for p in range(body["n_points"]):
+        if body["pos"][p, 0] * sign <= 0.04:
+            continue
+        y = float(body["pos"][p, 1])
+        if y < 1.02 or y > 1.32:
+            continue
+        bone = int(body["bones"][p, 0])
+        best_w = float(body["wgts"][p, 0])
+        for k in range(1, body["max_infl"]):
+            if float(body["wgts"][p, k]) > best_w:
+                best_w = float(body["wgts"][p, k])
+                bone = int(body["bones"][p, k])
+        name = body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+        if any(tag in name for tag in ("Sleeve", "Glove", "Hand", "Finger", "Chest_Cj")):
+            continue
+        if not any(tag in name for tag in ("Clavicle", "UpperArm", "UpArm", "Spine2", "Neck", "Forearm", "ForeArm")):
+            continue
+        ids.append(p)
+    return ids
+
+
+def transfer_upper_arm_weights(pos, bones, wgts, body):
+    """Skin the deltoid and armpit with robin.pack's own shoulder gradient.
+
+    There is no Skn_*_UpperArm_Adv. The native deltoid follows
+    Skn_*_UpArm_Twist01/02 and the clavicle, then blends into chest and Spine2
+    across the armpit. A nearest-arm copy put Twist weights on one side of a
+    7 mm edge and chest weights on the other, and the raised arm tore that edge
+    open. Inverse-distance sampling keeps that blend continuous.
+    """
+    moved = 0
+    keep_tags = ("Clavicle", "UpperArm", "UpArm", "Forearm", "ForeArm", "Spine2", "Spine1", "Chest", "Neck")
+    skip_tags = ("Sleeve", "Glove", "Hand", "Finger")
+    for sign in (1.0, -1.0):
+        ids = []
+        for p in range(body["n_points"]):
+            x = float(body["pos"][p, 0])
+            y = float(body["pos"][p, 1])
+            if x * sign < 0.035 or y < 1.04 or y > 1.33:
+                continue
+            name = _dominant_bone_name(body, p)
+            if any(tag in name for tag in skip_tags):
+                continue
+            if not any(tag in name for tag in keep_tags):
+                continue
+            ids.append(p)
+        if len(ids) < 8:
+            continue
+        npos = body["pos"][ids]
+        for i, p in enumerate(pos):
+            if p[0] * sign < 0.052 or p[1] < 1.06 or p[1] > 1.315 or abs(float(p[0])) > 0.26:
+                continue
+            d = np.linalg.norm(npos - p, axis=1)
+            order = np.argsort(d)[:8]
+            if float(d[order[0]]) > 0.048:
+                continue
+            acc = defaultdict(float)
+            wsum = 0.0
+            for k in order:
+                dist = float(d[k])
+                if dist > 0.055:
+                    continue
+                w = 1.0 / max(dist, 0.0025) ** 2
+                native = _weight_dict(body["bones"][ids[k]], body["wgts"][ids[k]])
+                if not native:
+                    continue
+                for bone, ww in native.items():
+                    acc[bone] += w * ww
+                wsum += w
+            if wsum <= 1e-8:
+                continue
+            native = {bone: ww / wsum for bone, ww in acc.items()}
+            # Full native blend on the deltoid. Ease out before the wrist, and
+            # ease in from the chest so the armpit does not jump.
+            ax = abs(float(p[0]))
+            t = 1.0 if ax < 0.20 else max(0.0, (0.26 - ax) / 0.06)
+            if ax < 0.078:
+                t *= max(0.0, (ax - 0.052) / 0.026)
+            if t <= 1e-4:
+                continue
+            cur = _weight_dict(bones[i], wgts[i])
+            bones[i], wgts[i] = _store_weight_dict(_blend_weight_dicts(cur, native, t))
+            moved += 1
+    print(f"transferred native upper-arm weights verts={moved}")
+    return bones, wgts
+
+
+def native_neck_surface(body, tex):
+    """Porcelain points of the native neck tube, used as the graft cross-section."""
+    porcelain = point_porcelain_mask(body, tex)
+    ids = []
+    for p in range(body["n_points"]):
+        if not porcelain[p]:
+            continue
+        x, y, z = (float(body["pos"][p, 0]), float(body["pos"][p, 1]), float(body["pos"][p, 2]))
+        if y < 1.236 or y > 1.340 or abs(x) > 0.062:
+            continue
+        bone = int(body["bones"][p, 0])
+        name = body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+        if name not in ("Bip001 Neck", "Bip001 Spine2", "Bip001 Head"):
+            continue
+        if (x * x + (z + 0.018) ** 2) ** 0.5 >= 0.066:
+            continue
+        ids.append(p)
+    return ids
+
+
+def _angle_sample(band, center, ang):
+    rel = band - center
+    bang = np.arctan2(rel[:, 2], rel[:, 0])
+    order = np.argsort(bang)
+    bang = bang[order]
+    pts = band[order]
+    bang_ext = np.concatenate(([bang[-1] - 2.0 * math.pi], bang, [bang[0] + 2.0 * math.pi]))
+    pts_ext = np.vstack((pts[-1], pts, pts[0]))
+    k = int(np.searchsorted(bang_ext, ang, side="right"))
+    k = max(1, min(k, len(bang_ext) - 1))
+    a0, a1 = float(bang_ext[k - 1]), float(bang_ext[k])
+    span = a1 - a0
+    u = 0.0 if span < 1e-8 else (ang - a0) / span
+    u = max(0.0, min(1.0, u))
+    return pts_ext[k - 1] * (1.0 - u) + pts_ext[k] * u
+
+
+def fit_neck_to_native(pos, body, tex, locked=None):
+    """Leave the graft neck tube unchanged.
+
+    Nearest-point seating folded the collar into a crumpled ring.
+    """
+    del body, tex, locked
+    print("neck fit skipped")
+    return pos
+    ids = native_neck_surface(body, tex)
+    if len(ids) < 16:
+        print("neck fit skipped")
+        return pos
+    npos = body["pos"][ids]
+    locked = set() if locked is None else set(int(i) for i in locked)
+    out = pos.copy()
+    moved = 0
+    neck_ids = []
+    for i, p in enumerate(pos):
+        if i in locked:
+            continue
+        if p[1] < 1.246 or p[1] > 1.290 or abs(float(p[0])) > 0.052:
+            continue
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
+        if radius > 0.056 or radius < 0.002:
+            continue
+        d = np.linalg.norm(npos - p, axis=1)
+        k = int(np.argmin(d))
+        if float(d[k]) > 0.016:
+            continue
+        # Full seat in the middle of the tube. Fade at the jaw and at the
+        # trapezius so neither join jumps into a step.
+        ty = 1.0
+        if p[1] < 1.256:
+            ty = (float(p[1]) - 1.246) / 0.010
+        elif p[1] > 1.282:
+            ty = (1.290 - float(p[1])) / 0.008
+        ty = max(0.0, min(1.0, ty))
+        tx = 1.0 - max(0.0, (abs(float(p[0])) - 0.038) / 0.014)
+        t = 0.85 * ty * max(0.0, min(1.0, tx))
+        if t <= 1e-4:
+            continue
+        delta = (npos[k] - p) * t
+        dist = float(np.linalg.norm(delta))
+        if dist > 0.012:
+            delta *= 0.012 / dist
+        out[i] = p + delta
+        neck_ids.append(i)
+        moved += 1
+    # Smooth the seated tube so a noisy nearest point cannot leave a crease.
+    if neck_ids:
+        adj = [[] for _ in range(len(out))]
+        # Caller recomputes triangles later; smooth from current positions only
+        # by averaging nearby neck verts. A 6 mm neighborhood is one ring.
+        neck_pos = out[neck_ids]
+        for _ in range(3):
+            nxt = out.copy()
+            for i in neck_ids:
+                d = np.linalg.norm(neck_pos - out[i], axis=1)
+                near = [neck_ids[j] for j in range(len(neck_ids)) if 1e-6 < float(d[j]) < 0.008]
+                if len(near) < 2:
+                    continue
+                avg = out[near].mean(axis=0)
+                nxt[i] = out[i] * 0.45 + avg * 0.55
+            out = nxt
+            neck_pos = out[neck_ids]
+    print(f"seated neck verts={moved} native={len(ids)}")
+    return out
+
+
+def strip_neck_foreign_weights(pos, bones, wgts, body, seams):
+    """Keep the neck on Neck/Spine2. Breast and arm weights crease it in idle and raised poses."""
+    locked = {int(g) for g, _ in seams if pos[int(g), 1] > 1.22}
+    neck = find_bone(body, "Bip001 Neck")
+    spine = find_bone(body, "Bip001 Spine2")
+    head = find_bone(body, "Bip001 Head")
+    bad_tags = ("Chest_Cj", "UpperArm", "UpArm", "Forearm", "ForeArm", "Clavicle", "Hand", "Finger")
+    moved = 0
+    for i, p in enumerate(pos):
+        if i in locked:
+            continue
+        if p[1] < 1.242 or p[1] > 1.338 or abs(float(p[0])) > 0.052:
+            continue
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
+        if radius > 0.058:
+            continue
+        acc = _weight_dict(bones[i], wgts[i])
+        removed = 0.0
+        for bone in list(acc):
+            name = body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+            if any(tag in name for tag in bad_tags):
+                removed += acc.pop(bone)
+        if removed <= 1e-5:
+            continue
+        # Lower neck stays with the chest. Upper neck follows the welded collar.
+        t = (float(p[1]) - 1.250) / 0.055
+        t = max(0.0, min(1.0, t))
+        if neck >= 0:
+            acc[neck] = acc.get(neck, 0.0) + removed * (0.35 + 0.55 * t)
+        if spine >= 0:
+            acc[spine] = acc.get(spine, 0.0) + removed * (0.65 - 0.55 * t)
+        if head >= 0 and t > 0.75:
+            acc[head] = acc.get(head, 0.0) + removed * 0.10 * t
+        bones[i], wgts[i] = _store_weight_dict(acc)
+        moved += 1
+    print(f"stripped neck foreign weights verts={moved}")
+    return bones, wgts
+
+
+def clear_neck_overlap(pos, seams, body, tex):
+    """Push graft verts back under the native collar so they cannot cover the neck tube."""
+    rim = native_neck_rim_points(body, tex)
+    locked = {int(g) for g, _ in seams if pos[int(g), 1] > 1.22}
+    out = pos.copy()
+    moved = 0
+    for i, p in enumerate(pos):
+        if i in locked:
+            continue
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
+        if radius >= 0.040 or abs(float(p[0])) >= 0.040:
+            continue
+        limit = neck_rim_height(body, rim, p) - 0.0015
+        if float(p[1]) <= limit:
+            continue
+        out[i, 1] = limit
+        moved += 1
+    print(f"cleared neck overlap verts={moved}")
+    return out
+
+
+def fill_neck_front_groove(pos, tris, seams):
+    """Push a recessed front-neck centerline forward so idle shading cannot draw a crease."""
+    locked = {int(g) for g, _ in seams}
+    out = pos.copy()
+    moved = 0
+    for i, p in enumerate(pos):
+        if i in locked:
+            continue
+        if not (1.255 < p[1] < 1.308 and abs(float(p[0])) < 0.012 and p[2] > -0.01):
+            continue
+        side = []
+        for j, q in enumerate(pos):
+            if abs(float(q[1] - p[1])) > 0.006:
+                continue
+            if not (0.012 <= abs(float(q[0])) <= 0.024):
+                continue
+            if q[2] < -0.005:
+                continue
+            side.append(float(q[2]))
+        if len(side) < 2:
+            continue
+        target = float(np.mean(side))
+        if target <= float(p[2]) + 0.0006:
+            continue
+        out[i, 2] = float(p[2]) * 0.25 + target * 0.75
+        moved += 1
+    print(f"filled neck front groove verts={moved}")
+    del tris
+    return out
+
+
+def transfer_neck_weights(pos, bones, wgts, body):
+    """Skin the graft neck with the same Neck/Head bones as the welded jaw."""
+    ids = []
+    for p in range(body["n_points"]):
+        y = float(body["pos"][p, 1])
+        x = float(body["pos"][p, 0])
+        if y < 1.230 or y > 1.370 or abs(x) > 0.070:
+            continue
+        bone = int(body["bones"][p, 0])
+        name = body["names"][bone] if 0 <= bone < len(body["names"]) else ""
+        if name not in ("Bip001 Neck", "Bip001 Head", "Bip001 Spine2"):
+            continue
+        ids.append(p)
+    if len(ids) < 8:
+        print("neck weight transfer skipped")
+        return bones, wgts
+    npos = body["pos"][ids]
+    moved = 0
+    for i, p in enumerate(pos):
+        if p[1] < 1.236 or p[1] > 1.320 or abs(float(p[0])) > 0.058:
+            continue
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.016)
+        if radius > 0.062:
+            continue
+        d = np.linalg.norm(npos - p, axis=1)
+        k = int(np.argmin(d))
+        if float(d[k]) > 0.040:
+            continue
+        native = _weight_dict(body["bones"][ids[k]], body["wgts"][ids[k]])
+        if not native:
+            continue
+        t = (float(p[1]) - 1.236) / 0.040
+        t = max(0.0, min(1.0, t))
+        cur = _weight_dict(bones[i], wgts[i])
+        bones[i], wgts[i] = _store_weight_dict(_blend_weight_dicts(cur, native, 0.35 + 0.65 * t))
+        moved += 1
+    print(f"transferred native neck weights verts={moved}")
+    return bones, wgts
+
+
 def blend_shoulder_weights(pos, bones, wgts, body):
     """Blend chest/clavicle into upper-arm weights across the deltoid so idle cannot open a gap."""
     specs = [
@@ -1450,7 +2101,7 @@ def blend_shoulder_weights(pos, bones, wgts, body):
 
 def match_seam_weights(pos, bones, wgts, seams, body, tris=None):
     """Give ankle-seam neighborhoods the native calf weights so idle flexion cannot open a ridge."""
-    seam = {g for g, _ in seams if pos[g, 1] < 0.28}
+    seam = {g for g, _ in seams if pos[g, 1] < 0.28 or pos[g, 1] > 1.22}
     if not seam:
         return bones, wgts
     # native point weights
@@ -1897,7 +2548,7 @@ def fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris):
         if y1 < 0.230 and abs(cx) > 0.04 and xspan > 0.015:
             kept += 1
             continue
-        if y0 > 1.26 and xspan > 0.04:
+        if y0 > 1.22 and xspan > 0.04:
             kept += 1
             continue
         if len(loop) < 3:
@@ -1946,7 +2597,7 @@ def assert_seam_manifold(pos, tris, seams):
     bad = []
     for u, v in open_edges:
         pu, pv = pos[u], pos[v]
-        neck = pu[1] > 1.25 and pv[1] > 1.25 and abs(pu[0]) < 0.14 and abs(pv[0]) < 0.14
+        neck = pu[1] > 1.22 and pv[1] > 1.22 and abs(pu[0]) < 0.14 and abs(pv[0]) < 0.14
         ankle = pu[1] < 0.24 and pv[1] < 0.24 and abs(pu[0]) > 0.03 and abs(pv[0]) > 0.03
         if not (neck or ankle) or u not in seam or v not in seam:
             bad.append((u, v, pu, pv))
@@ -2146,7 +2797,7 @@ def weld_coincident_seams(pos, nrm, uv, bones, wgts, tris, seams, eps=1e-7):
     return pos2, nrm2, uv2, bones2, wgts2, np.asarray(tris2, np.int32), seams2
 
 
-def cover_seam_loops(pos, tris, seams, body):
+def cover_seam_loops(pos, tris, seams, body, tex):
     """Every neck and ankle boundary vertex must own a native weld target."""
     pt_to_vt = {}
     for v, p in enumerate(body["vt_point"]):
@@ -2155,9 +2806,9 @@ def cover_seam_loops(pos, tris, seams, body):
     for p, vt in ankle_l + ankle_r:
         pt_to_vt[int(p)] = int(vt)
     keep_ids = np.where(np.ones(len(body["pos"]), dtype=bool))[0]
-    # Native neck ring: porcelain keep points are not required here; the jaw weld
-    # uses the same height band snap_seams already matched.
-    neck_native = [int(p) for p in range(len(body["pos"])) if body["pos"][p, 1] > 1.275 and abs(body["pos"][p, 0]) < 0.12]
+    # Leftover neck border verts weld to the native collar rim, not an arbitrary
+    # point inside the hidden neck band.
+    neck_native = native_neck_rim_points(body, tex)
     targets = {
         "neck": neck_native,
         "L": [int(p) for p, _vt in ankle_l],
@@ -2168,7 +2819,7 @@ def cover_seam_loops(pos, tris, seams, body):
     added = 0
     for gi in sorted(border):
         p = pos[gi]
-        if p[1] > 1.25 and abs(p[0]) < 0.14:
+        if p[1] > 1.22 and abs(p[0]) < 0.14:
             pool = targets["neck"]
         elif p[1] < 0.24 and p[0] > 0.03:
             pool = targets["L"]
@@ -2179,6 +2830,11 @@ def cover_seam_loops(pos, tris, seams, body):
         if not pool:
             continue
         best = min(pool, key=lambda nid: float(np.linalg.norm(body["pos"][nid] - p)))
+        # A neck border vertex that is already more than 2.5 cm from the collar
+        # is a shoulder edge, not a weld target. Pulling it onto the neck tore
+        # the trapezius.
+        if pool is targets["neck"] and float(np.linalg.norm(body["pos"][best] - p)) > 0.050:
+            continue
         vt = pt_to_vt.get(int(best))
         if vt is None:
             continue
@@ -2211,6 +2867,8 @@ def finalize_manifold(pos, nrm, uv, bones, wgts, tris, seams, body, keep_pts, te
     bones, wgts = strip_breast_arm_weights(pos, bones, wgts, body)
     bones, wgts = diffuse_joint_weights(pos, bones, wgts, tris, seams)
     bones, wgts = strip_breast_arm_weights(pos, bones, wgts, body)
+    bones, wgts = transfer_upper_arm_weights(pos, bones, wgts, body)
+    bones, wgts = transfer_neck_weights(pos, bones, wgts, body)
     bones, wgts = match_seam_weights(pos, bones, wgts, seams, body, tris)
     # Seam snap can recreate a short edge. Weld once more, then reassert.
     pos, nrm, uv, bones, wgts, tris, seams = weld_near_vertices(pos, nrm, uv, bones, wgts, tris, seams, eps=0.00012)
@@ -2218,15 +2876,152 @@ def finalize_manifold(pos, nrm, uv, bones, wgts, tris, seams, body, keep_pts, te
     tris = drop_nonmanifold_faces(pos, tris)
     pos, nrm, uv, bones, wgts, tris = fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris)
     tris = orient_outward(pos, tris)
-    pos, seams = cover_seam_loops(pos, tris, seams, body)
+    pos, seams = cover_seam_loops(pos, tris, seams, body, tex)
     # Seam snap can place two ring verts on one native point. Weld those copies
     # so the zero-area triangles disappear without opening the loop.
     pos, nrm, uv, bones, wgts, tris, seams = weld_coincident_seams(pos, nrm, uv, bones, wgts, tris, seams)
     nrm = rebuild_normals(pos, tris)
     nrm = smooth_region_normals(pos, nrm, tris)
+    locked = {g for g, _ in seams if pos[g, 1] > 1.22}
+    pos = fit_neck_to_native(pos, body, tex, locked)
+    for gi, rv in seams:
+        if gi in locked and 0 <= rv < len(body["vt_point"]):
+            pos[gi] = body["pos"][int(body["vt_point"][rv])]
+    nrm = rebuild_normals(pos, tris)
+    nrm = smooth_region_normals(pos, nrm, tris)
+    bones, wgts = transfer_upper_arm_weights(pos, bones, wgts, body)
+    bones, wgts = transfer_neck_weights(pos, bones, wgts, body)
     bones, wgts = match_seam_weights(pos, bones, wgts, seams, body, tris)
+    # The torn clavicle shelf is no longer kept, so lifting the trapezius onto
+    # that shelf would recreate the collar cavity.
+    for gi, rv in seams:
+        if pos[gi, 1] > 1.22 and 0 <= rv < len(body["vt_point"]):
+            pos[gi] = body["pos"][int(body["vt_point"][rv])]
+    pos = close_neck_collar(pos, tris, seams)
+    for gi, rv in seams:
+        if pos[gi, 1] > 1.22 and 0 <= rv < len(body["vt_point"]):
+            pos[gi] = body["pos"][int(body["vt_point"][rv])]
+    pos = fill_neck_front_groove(pos, tris, seams)
+    pos = clear_neck_overlap(pos, seams, body, tex)
+    nrm = rebuild_normals(pos, tris)
+    nrm = smooth_region_normals(pos, nrm, tris)
+    bones, wgts = strip_neck_foreign_weights(pos, bones, wgts, body, seams)
     assert_seam_manifold(pos, tris, seams)
     return pos, nrm, uv, bones, wgts, tris, seams
+
+
+def close_neck_collar(pos, tris, seams):
+    """Lift the graft rings under the welded collar so the chest meets the native rim.
+
+    The collar verts sit on the native rim, but the next rings stayed lower.
+    The camera then sees a black cavity under the native collar shelf, plus a
+    stair-step where that shelf ends on the trapezius.
+    """
+    seam = [int(g) for g, _ in seams if pos[int(g), 1] > 1.22]
+    if len(seam) < 8:
+        return pos
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    ring = [-1] * len(pos)
+    q = deque()
+    for g in seam:
+        ring[g] = 0
+        q.append(g)
+    while q:
+        i = q.popleft()
+        if ring[i] >= 6:
+            continue
+        for j in adj[i]:
+            if ring[j] < 0 and pos[j, 1] > 1.18 and abs(float(pos[j, 0])) < 0.12:
+                ring[j] = ring[i] + 1
+                q.append(j)
+    # Spread the collar lift over several rings. Moving only the welded border
+    # left a vertical wall and the trapezius stair-steps.
+    falloff = {1: 0.48, 2: 0.34, 3: 0.22, 4: 0.12, 5: 0.06, 6: 0.03}
+    out = pos.copy()
+    moved = 0
+    for _ in range(3):
+        nxt = out.copy()
+        for i in range(len(pos)):
+            w = falloff.get(ring[i])
+            if not w or not adj[i]:
+                continue
+            targets = [j for j in adj[i] if ring[j] == ring[i] - 1]
+            if not targets:
+                continue
+            goal = np.mean(out[targets], axis=0)
+            nxt[i] = out[i] * (1.0 - w) + goal * w
+            moved += 1
+        out = nxt
+    # Relax the neck and trapezius so the slope stays continuous. Seam verts
+    # stay on the native rim.
+    locked = set(seam)
+    mask = [
+        i for i in range(len(pos))
+        if i not in locked and 1.235 < float(out[i, 1]) < 1.335 and abs(float(out[i, 0])) < 0.090
+    ]
+    for _ in range(6):
+        nxt = out.copy()
+        for i in mask:
+            if not adj[i]:
+                continue
+            avg = np.mean(out[adj[i]], axis=0)
+            nxt[i] = out[i] * 0.62 + avg * 0.38
+        out = nxt
+    print(f"closed neck collar rings verts={moved}")
+    return out
+
+
+def seat_collar_shelf(pos, seams, body, keep_pts):
+    """Raise the graft trapezius until it meets the native collar shelf.
+
+    The welded ring follows the native rim, but the shoulder beside that rim
+    stayed lower. The camera then sees under the shelf: a black corner cavity
+    and a stair-step where the shelf ends.
+    """
+    locked = {int(g) for g, _ in seams}
+    shelf = []
+    for p in np.where(keep_pts)[0]:
+        x, y, z = (float(body["pos"][p, 0]), float(body["pos"][p, 1]), float(body["pos"][p, 2]))
+        if y < 1.246 or y > 1.292:
+            continue
+        radius = math.hypot(x, z + 0.018)
+        if radius < 0.048 or radius > 0.086:
+            continue
+        shelf.append(int(p))
+    if len(shelf) < 8:
+        print("collar shelf seat skipped")
+        return pos
+    shelf_pos = body["pos"][shelf]
+    out = pos.copy()
+    moved = 0
+    for i, p in enumerate(pos):
+        if i in locked:
+            continue
+        if p[1] < 1.225 or p[1] > 1.292 or abs(float(p[0])) > 0.110:
+            continue
+        radius = math.hypot(float(p[0]), float(p[2]) + 0.018)
+        if radius < 0.046 or radius > 0.108:
+            continue
+        d = np.linalg.norm(shelf_pos - p, axis=1)
+        k = int(np.argmin(d))
+        dist = float(d[k])
+        if dist > 0.022:
+            continue
+        target = shelf_pos[k]
+        # Only close a cavity. A graft point already above the shelf stays put.
+        if float(target[1]) <= float(p[1]) + 0.0015 and dist < 0.006:
+            continue
+        t = 0.82 * max(0.0, 1.0 - dist / 0.022)
+        if t <= 0.05:
+            continue
+        out[i] = p * (1.0 - t) + target * t
+        moved += 1
+    print(f"seated collar shelf verts={moved} shelf={len(shelf)}")
+    return out
 
 
 def main():
@@ -2271,18 +3066,25 @@ def main():
     pos, nrm = retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, scale, pmx_neck, robin_neck, zshift)
     pos = place_legs_to_ankles(pos, body)
     nrm = rebuild_normals(pos, tris)
-    pos, nrm, bones, wgts, tris = cut_graft(pos, nrm, bones, wgts, tris, body)
+    pos, nrm, bones, wgts, tris = cut_graft(pos, nrm, bones, wgts, tris, body, tex)
     pos, nrm, bones, wgts, tris = fill_accessory_holes(pos, nrm, bones, wgts, tris)
     nrm = rebuild_normals(pos, tris)
     uv, bad = assign_uvs(pos, tex)
     pos, uv, seams = snap_seams(pos, nrm, uv, tris, body, keep_pts, tex)
+    locked = {g for g, _ in seams if pos[g, 1] > 1.22}
+    pos = fit_neck_to_native(pos, body, tex, locked)
+    for gi, rv in seams:
+        if gi in locked and 0 <= rv < len(body["vt_point"]):
+            pos[gi] = body["pos"][int(body["vt_point"][rv])]
+    nrm = rebuild_normals(pos, tris)
     # Keep the donor deltoid. Laplacian relaxation collapsed the shoulder into
     # coincident copies that later skinned apart.
     rb, rw = remap_weights(bones, wgts, bone_map, body)
     rb, rw = smooth_joint_weights(pos, rb, rw, body)
     rb, rw = transfer_calf_weights(pos, rb, rw, body)
     rb, rw = smooth_knee_weights(pos, rb, rw, tris)
-    rb, rw = blend_shoulder_weights(pos, rb, rw, body)
+    rb, rw = transfer_upper_arm_weights(pos, rb, rw, body)
+    rb, rw = transfer_neck_weights(pos, rb, rw, body)
     rb, rw = match_seam_weights(pos, rb, rw, seams, body, tris)
     pos, nrm, uv, rb, rw, tris, seams = finalize_manifold(
         pos, nrm, uv, rb, rw, tris, seams, body, keep_pts, tex

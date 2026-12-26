@@ -87,6 +87,18 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
                 if (ankle < 0.0f) ankle = 0.0f;
             }
             float hide = shoulder > ankle ? shoulder : ankle;
+            /* The neck tube is thin. A full outline extrudes through the front
+             * and reads as a vertical crease in idle. */
+            float neck = 0.0f;
+            if (v->pos[1] > 1.245f && v->pos[1] < 1.350f && ax < 0.050f) {
+                neck = 1.0f;
+                if (v->pos[1] < 1.262f) neck = (v->pos[1] - 1.245f) / 0.017f;
+                else if (v->pos[1] > 1.332f) neck = (1.350f - v->pos[1]) / 0.018f;
+                if (ax > 0.032f) neck *= (0.050f - ax) / 0.018f;
+                if (neck < 0.0f) neck = 0.0f;
+                if (neck > 1.0f) neck = 1.0f;
+            }
+            if (neck > hide) hide = neck;
             v->ow = 0.502f * (1.0f - hide);
         }
         float wsum = 0.0f;

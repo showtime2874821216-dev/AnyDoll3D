@@ -238,11 +238,14 @@ int main(int argc, char **argv)
             {"Robin_Ani_Idle_Loop", 20, 1, 0, 230, 0, 0, "cmp_top_bare"},
             {"Robin_Ani_Idle_Loop", 20, 0, 0, -230, 0, 0, "cmp_bottom_clothed"},
             {"Robin_Ani_Idle_Loop", 20, 1, 0, -230, 0, 0, "cmp_bottom_bare"},
-            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 7, -220, "macro_shoulders_idle"},
-            {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 20, 0, 7, -220, "macro_shoulders_raised"},
-            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 8, -280, "macro_neck"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 7, 220, "macro_shoulders_idle"},
+            {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 20, 0, 7, 220, "macro_shoulders_raised"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 8, 280, "macro_neck"},
             {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 8, -160, "macro_chest_idle"},
+            {"Robin_Ani_Idle_Loop", 50, 1, 0, 0, 8, -160, "macro_chest_breathe"},
+            {"Robin_Ani_Gal_Happy_Loop", 60, 1, 10, 0, 8, -160, "macro_chest_dance"},
             {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 15, 0, 8, -160, "macro_chest_raised"},
+            {"Robin_Ani_HSRTactic_SpecialSkill", 10, 1, 15, 0, 8, -160, "macro_chest_skill"},
             {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 7, 80, "macro_groin_hips"},
             {"Robin_Ani_Idle_Loop", 20, 1, 30, 0, 8, 420, "macro_ankles"},
             {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 20, 0, 8, 420, "macro_ankles_skill"},
@@ -256,6 +259,8 @@ int main(int argc, char **argv)
             for (int k = 0; k < 48; k++) live_app_step(&app, 1.0 / 60.0, 720.0 / 1280.0);
             if (views[s].yaw_px != 0 || views[s].pitch_px != 0)
                 live_app_orbit_delta(&app, views[s].yaw_px, views[s].pitch_px);
+            if (views[s].zoom != 0) live_app_zoom_delta(&app, views[s].zoom);
+            if (views[s].pan_y != 0) live_app_pan_delta(&app, 0, views[s].pan_y, 1280);
             live_app_step(&app, 0.0, 720.0 / 1280.0);
             draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
             glFinish();
