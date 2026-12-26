@@ -101,13 +101,23 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             if (neck > hide) hide = neck;
             v->ow = 0.502f * (1.0f - hide);
             /* Feet keep a short hull. A calf-width outline crosses the toe gaps
-             * and the coincident back faces show through as brown clumps. */
-            if (v->pos[1] < 0.175f) {
+             * and the coincident back faces show through as brown clumps.
+             * Stronger attenuation on thin toe geometry. */
+            if (v->pos[1] < 0.200f) {
                 float foot = 1.0f;
-                if (v->pos[1] > 0.080f) foot = (0.175f - v->pos[1]) / 0.095f;
+                if (v->pos[1] > 0.060f) foot = (0.200f - v->pos[1]) / 0.140f;
                 if (foot < 0.0f) foot = 0.0f;
                 if (foot > 1.0f) foot = 1.0f;
-                v->ow *= 1.0f - 0.75f * foot;
+                v->ow *= 1.0f - 0.90f * foot;
+            }
+            /* Wrist / mid-forearm is thin. A full outline extrudes through the
+             * arm and reads as a dark jagged ring. */
+            if (v->pos[1] > 0.70f && v->pos[1] < 1.05f && ax > 0.28f && ax < 0.42f) {
+                float wrist = 1.0f;
+                if (v->pos[1] > 0.85f) wrist = (1.05f - v->pos[1]) / 0.20f;
+                if (wrist < 0.0f) wrist = 0.0f;
+                if (wrist > 1.0f) wrist = 1.0f;
+                v->ow *= 1.0f - 0.65f * wrist;
             }
         }
         float wsum = 0.0f;
