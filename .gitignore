@@ -16,3 +16,6 @@ __pycache__/
 .DS_Store
 android/app/src/main/assets/bundled_models/
 
+
+tools/pc_render/bin/
+*.ppm
