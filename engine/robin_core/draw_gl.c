@@ -321,7 +321,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
         "    /* Native neck renders warmer and brighter than this graft path. */\n"
-        "    col *= vec3(1.038, 1.059, 1.031);\n"
+        "    col *= vec3(1.045, 1.068, 1.038);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const FS_FEET_OUTLINE =
