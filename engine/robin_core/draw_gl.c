@@ -236,13 +236,14 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     static const char *const VS_FEET =
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
-        "layout(location=2) in float a_blush;\n"
+        "layout(location=3) in vec2 a_uv;\n"
+        "layout(location=4) in float a_blush;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
         "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm;\n"
         "    v_wt = vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "    v_uv = vec4(a_blush, 0.0, 0.0, 0.0);\n"
+        "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
@@ -255,15 +256,17 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     static const char *const VS_FEET_SHELL =
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
-        "layout(location=2) in float a_blush;\n"
-        "layout(location=3) in float a_ow;\n"
+        "layout(location=2) in vec3 a_sdir;\n"
+        "layout(location=3) in vec2 a_uv;\n"
+        "layout(location=4) in float a_blush;\n"
+        "layout(location=5) in float a_ow;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
         "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
         "void main() {\n"
         "    mat3 arm3 = mat3(g_arm);\n"
         "    vec3 P = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
-        "    vec3 n = safe_norm(arm3 * a_nrm);\n"
+        "    vec3 n = safe_norm(arm3 * a_sdir);\n"
         "    vec3 p = (g_view * vec4(P, 1.0)).xyz;\n"
         "    vec2 nn = safe_norm(vec3((mat3(g_view) * n).xy, 1e-5)).xy;\n"
         "    float d = -p.z * g_misc.y;\n"
@@ -274,14 +277,14 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    v_wpos = (g_camw * vec4(pv, 1.0)).xyz;\n"
         "    v_wn = arm3 * a_nrm;\n"
         "    v_wt = vec4(1.0, 0.0, 0.0, 1.0);\n"
-        "    v_uv = vec4(a_blush, 0.0, 0.0, 0.0);\n"
+        "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
         "    v_misc = vec4(0.0); v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
         "}\n";
     static const char *const FS_FEET =
         "void main() {\n"
-        "    /* Sample Robin's Body_1 leg skin texel so linear albedo matches her calves 1:1 */\n"
-        "    vec3 leg_alb = textureLod(t_main, vec2(0.308, 0.716), 0.0).rgb * m_color.rgb;\n"
-        "    float blush = sat(v_uv.x);\n"
+        "    /* Sample Robin's Body_1 diffuse texture using exact transferred UV0 for zero-step seam */\n"
+        "    vec3 leg_alb = textureLod(t_main, v_uv.xy, 0.0).rgb * m_color.rgb;\n"
+        "    float blush = sat(v_uv.z);\n"
         "    vec3 alb = mix(leg_alb, leg_alb * vec3(1.03, 0.87, 0.88), blush * 0.45);\n"
         "    vec3 npert = safe_norm(v_wn);\n"
         "    vec3 L = g_light.xyz;\n"
@@ -303,7 +306,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "}\n";
     static const char *const FS_FEET_OUTLINE =
         "void main() {\n"
-        "    vec3 alb = textureLod(t_main, vec2(0.308, 0.716), 0.0).rgb * m_color.rgb;\n"
+        "    vec3 alb = textureLod(t_main, v_uv.xy, 0.0).rgb * m_color.rgb;\n"
         "    const int zi = 2;\n"
         "    vec3 c = sat3((alb - 1.0) * z_outline[zi].a + 1.0);\n"
         "    float Vv = maxc(c), Ss = Vv > 0.0 ? (Vv - minc(c)) / Vv : 0.0;\n"
@@ -461,18 +464,20 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     setup_mesh_vao(d->vao_bare[0], d->vb_static, d->vb_dyn, d->ib_bare);
     setup_mesh_vao(d->vao_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_bare);
 
-    /* High-poly welded anime bare feet (skinned to Robin's L/R Calf, Foot, Toe0) */
+    /* High-poly welded watertight anime bare feet (stitched directly onto Robin's exact calf loops) */
     if (bare_feet_init(&d->feet, pk) == 0 && d->feet.n_verts > 0 && d->feet.n_indices > 0) {
-        d->vb_feet = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * 8 * sizeof(float)), d->feet.dyn_cpu, GL_STREAM_DRAW);
+        d->vb_feet = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * ROBIN_BF_STRIDE_F * sizeof(float)), d->feet.dyn_cpu, GL_STREAM_DRAW);
         d->ib_feet = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_indices * sizeof(uint32_t)), d->feet.indices, GL_STATIC_DRAW);
         glGenVertexArrays(1, &d->vao_feet);
         glBindVertexArray(d->vao_feet);
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (const void *)0);
-        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 32, (const void *)12);
-        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 32, (const void *)24);
-        glEnableVertexAttribArray(3); glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 32, (const void *)28);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
+        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 52, (const void *)24);
+        glEnableVertexAttribArray(3); glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 52, (const void *)36);
+        glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
+        glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
         glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
@@ -835,8 +840,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
 
     int draw_feet = (d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
     if (draw_feet && !d->feet_vb_valid) {
-        bare_feet_skin(&d->feet, pk, fr);
-        GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * 8 * sizeof(float));
+        bare_feet_skin(&d->feet, pk, fr, d->dyn_cpu);
+        GLsizeiptr fsz = (GLsizeiptr)((size_t)d->feet.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBufferData(GL_ARRAY_BUFFER, fsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, fsz, d->feet.dyn_cpu);

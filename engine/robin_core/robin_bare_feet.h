@@ -1,5 +1,6 @@
-/* robin_bare_feet.h: High-poly welded 3D bare-foot mesh (feet + lower ankles only)
- * aligned & skinned to Robin's real Bip001 L/R Calf, Foot, and Toe0 bones. */
+/* robin_bare_feet.h: Watertight topologically-stitched 3D bare-foot mesh welded directly onto
+ * Robin's exact Comp 1840 (R) & Comp 2183 (L) calf boundary loops with live bit-exact pos/nrm/sdir
+ * seam sync, Skn_L/R_Calf_Adv skinning, and per-vertex UV0 transfer. */
 #ifndef ROBIN_BARE_FEET_H
 #define ROBIN_BARE_FEET_H
 
@@ -10,9 +11,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define ROBIN_BF_STRIDE_F 13u /* pos(3), nrm(3), sdir(3), uv(2), blush(1), ow(1) = 52 bytes */
+
 typedef struct BareFootVert {
     float pos[3];
     float nrm[3];
+    float uv[2];
     float blush;
     float ow;
     int32_t bone[3];
@@ -24,7 +28,7 @@ typedef struct BareFeetMesh {
     uint32_t n_verts;
     uint32_t *indices;
     uint32_t n_indices;
-    float *dyn_cpu; /* n_verts * 8 floats: pos(3), nrm(3), blush(1), ow(1) */
+    float *dyn_cpu; /* n_verts * 13 floats: pos(3), nrm(3), sdir(3), uv(2), blush(1), ow(1) */
 } BareFeetMesh;
 
 static float bf_smoothstep(float e0, float e1, float x) {
@@ -36,8 +40,13 @@ static float bf_smoothstep(float e0, float e1, float x) {
 
 static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
     memset(m, 0, sizeof *m);
-    int b_lc = body_find_bone(pk, "Bip001 L Calf"), b_lf = body_find_bone(pk, "Bip001 L Foot"), b_lt = body_find_bone(pk, "Bip001 L Toe0");
-    int b_rc = body_find_bone(pk, "Bip001 R Calf"), b_rf = body_find_bone(pk, "Bip001 R Foot"), b_rt = body_find_bone(pk, "Bip001 R Toe0");
+    /* Use Robin's exact calf-twist skinning bones (Skn_L/R_Calf_Adv) so posed calves & ankles never diverge! */
+    int b_lc = body_find_bone(pk, "Skn_L_Calf_Adv");
+    if (b_lc < 0) b_lc = body_find_bone(pk, "Bip001 L Calf");
+    int b_rc = body_find_bone(pk, "Skn_R_Calf_Adv");
+    if (b_rc < 0) b_rc = body_find_bone(pk, "Bip001 R Calf");
+    int b_lf = body_find_bone(pk, "Bip001 L Foot"), b_lt = body_find_bone(pk, "Bip001 L Toe0");
+    int b_rf = body_find_bone(pk, "Bip001 R Foot"), b_rt = body_find_bone(pk, "Bip001 R Toe0");
     if (b_lf < 0 || b_rf < 0) return -1;
     if (b_lc < 0) b_lc = b_lf;
     if (b_lt < 0) b_lt = b_lf;
@@ -48,7 +57,7 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
     m->n_indices = ROBIN_BF_NINDICES;
     m->verts     = (BareFootVert *)calloc(m->n_verts, sizeof(BareFootVert));
     m->indices   = (uint32_t *)malloc((size_t)m->n_indices * sizeof(uint32_t));
-    m->dyn_cpu   = (float *)calloc((size_t)m->n_verts * 8, sizeof(float));
+    m->dyn_cpu   = (float *)calloc((size_t)m->n_verts * ROBIN_BF_STRIDE_F, sizeof(float));
     if (!m->verts || !m->indices || !m->dyn_cpu) {
         free(m->verts); free(m->indices); free(m->dyn_cpu);
         memset(m, 0, sizeof *m);
@@ -70,6 +79,8 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
 
         v->pos[0] = px; v->pos[1] = py; v->pos[2] = pz;
         v->nrm[0] = nx; v->nrm[1] = ny; v->nrm[2] = nz;
+        v->uv[0]  = (float)ROBIN_BF_UV[2*i + 0] / 65535.0f;
+        v->uv[1]  = (float)ROBIN_BF_UV[2*i + 1] / 65535.0f;
 
         /* Subtle anime rosy tint strictly on toe tips & heel (0% at ankle/instep for seamless leg match) */
         float toe_b  = bf_smoothstep(0.072f, 0.122f, pz) * (1.0f - bf_smoothstep(0.022f, 0.048f, py));
@@ -77,18 +88,16 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         v->blush = toe_b * 0.55f + heel_b * 0.30f;
         if (v->blush > 1.0f) v->blush = 1.0f;
 
-        int is_left = (px >= 0.0f);
-        /* Match Robin's exact leg outline width (0.502), delicate on toes (0.28), 0.0 inside tucked calf overlap */
-        float y_join = is_left ? 0.203f : 0.174f;
-        float top_fade = 1.0f - bf_smoothstep(y_join - 0.002f, y_join + 0.004f, py);
-        v->ow = (0.502f + (0.280f - 0.502f) * v->blush) * top_fade;
+        /* Watertight seam: match Robin's exact 0.502 outline width across calf/ankle, delicate 0.28 on toes */
+        v->ow = 0.502f + (0.280f - 0.502f) * v->blush;
 
+        int is_left = (px >= 0.0f);
         int bc = is_left ? b_lc : b_rc;
         int bf = is_left ? b_lf : b_rf;
         int bt = is_left ? b_lt : b_rt;
 
-        /* Smooth 3-bone skinning: upper ankle (y >= 0.168) locks 100% to Calf so zero gap forms during dance */
-        float w_calf = bf_smoothstep(0.105f, 0.168f, py);
+        /* Smooth 3-bone skinning: upper ankle (y >= 0.155) locks 100% to Skn_L/R_Calf_Adv */
+        float w_calf = bf_smoothstep(0.098f, 0.155f, py);
         float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
         float w_foot = 1.0f - w_calf - w_toe;
         if (w_foot < 0.0f) w_foot = 0.0f;
@@ -108,7 +117,7 @@ static void bare_feet_free(BareFeetMesh *m) {
     memset(m, 0, sizeof *m);
 }
 
-static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame *fr) {
+static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame *fr, const float *robin_dyn) {
     if (!m || !m->verts || !m->dyn_cpu || !fr || !fr->deform) return;
     const float *D = fr->deform;
     for (uint32_t i = 0; i < m->n_verts; i++) {
@@ -128,11 +137,29 @@ static void bare_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame 
         }
         float nl = sqrtf(nx*nx + ny*ny + nz*nz);
         if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
-        float *o = m->dyn_cpu + 8 * (size_t)i;
-        o[0] = px; o[1] = py; o[2] = pz;
-        o[3] = nx; o[4] = ny; o[5] = nz;
-        o[6] = v->blush;
-        o[7] = v->ow;
+        float *o = m->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i;
+        o[0]  = px; o[1]  = py; o[2]  = pz;
+        o[3]  = nx; o[4]  = ny; o[5]  = nz;
+        o[6]  = nx; o[7]  = ny; o[8]  = nz; /* smooth outline direction = surface normal on feet */
+        o[9]  = v->uv[0];
+        o[10] = v->uv[1];
+        o[11] = v->blush;
+        o[12] = v->ow;
+    }
+
+    /* Bit-exact live seam welding: copy pos, nrm, and sdir directly from Robin's live skinned calf vertices */
+    if (robin_dyn) {
+        for (uint32_t s = 0; s < ROBIN_BF_NSEAM; s++) {
+            uint32_t fi = (uint32_t)ROBIN_BF_SEAM_BF_IDX[s];
+            uint32_t rv = (uint32_t)ROBIN_BF_SEAM_ROBIN_VT[s];
+            if (fi < m->n_verts && rv < pk->n_verts) {
+                const float *rd = robin_dyn + 13 * (size_t)rv;
+                float *o = m->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)fi;
+                o[0] = rd[0];  o[1] = rd[1];  o[2] = rd[2];
+                o[3] = rd[3];  o[4] = rd[4];  o[5] = rd[5];
+                o[6] = rd[10]; o[7] = rd[11]; o[8] = rd[12];
+            }
+        }
     }
 }
 
