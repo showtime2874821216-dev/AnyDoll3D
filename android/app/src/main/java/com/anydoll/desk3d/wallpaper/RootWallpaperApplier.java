@@ -94,7 +94,8 @@ public final class RootWallpaperApplier {
         script.append("AP=/system/bin/app_process64; [ -x \"$AP\" ] || AP=/system/bin/app_process\n");
         script.append("CLASSPATH=\"").append(apkPath).append("\" \"$AP\" /system/bin ")
               .append(RootWallpaperHelper.class.getName())
-              .append(" apply_both ").append(pkg).append(" ").append(svc).append(" 2>&1\n");
+              .append(" apply_both ").append(pkg).append(" ").append(svc)
+              .append(" 2>&1 | tee /data/local/tmp/anydoll_root_wp.log\n");
         script.append("HELPER_RC=$?\n");
         script.append("echo \"HELPER_RC=$HELPER_RC\"\n");
         script.append("sleep 0.35\n");
@@ -106,7 +107,7 @@ public final class RootWallpaperApplier {
         script.append("echo \"---DUMPSYS---\"\n");
         script.append("dumpsys wallpaper 2>&1 | head -n 160\n");
 
-        ShellOut out = runSu(script.toString(), 15000);
+        ShellOut out = runSu(script.toString(), 25000);
         String log = out.output;
         Log.i(TAG, "Root apply output:\n" + log);
 
@@ -134,7 +135,8 @@ public final class RootWallpaperApplier {
             }
         }
         boolean helperLockLive = log.contains("LOCK_LIVE_BOUND=true");
-        boolean lockLiveOk = homeBound && (lockHasOurService || helperLockLive) && !lockHasStaticImage;
+        boolean lockSharedHome = log.contains("LOCK_EXISTS=false") && log.contains("STATIC_SYS=false");
+        boolean lockLiveOk = homeBound && (helperLockLive || lockHasOurService || lockSharedHome) && !lockHasStaticImage;
 
         boolean lockStaticSynced = false;
         if (homeBound && !lockLiveOk && syncLockStaticIfBlocked && live3dSnapshot != null && !live3dSnapshot.isRecycled()) {
@@ -206,6 +208,8 @@ public final class RootWallpaperApplier {
         sb.append("echo '=== LOCK TYPE ==='\n");
         sb.append("echo \"secure.lockscreen_wallpaper_type=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
         sb.append("echo \"system.lockscreen_wallpaper_type=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
+        sb.append("echo '=== LAST APPLY LOG ==='\n");
+        sb.append("cat /data/local/tmp/anydoll_root_wp.log 2>/dev/null || echo 'no saved apply log'\n");
         ShellOut out = runSu(sb.toString(), 15000);
         return out.output;
     }
