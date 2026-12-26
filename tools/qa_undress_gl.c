@@ -223,6 +223,50 @@ int main(int argc, char **argv)
     glReadPixels(0, 0, 720, 1280, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     write_ppm("/tmp/undress_gl/gl_skill_arm.ppm", 720, 1280, rgba);
 
+    /* Side-by-side views and macros. Same camera and pose for clothed vs bare. */
+    {
+        struct ViewShot {
+            const char *clip; int frame; int hide; float yaw_px; float pitch_px; float zoom; float pan_y; const char *name;
+        } views[] = {
+            {"Robin_Ani_Idle_Loop", 20, 0, 0, 0, 0, 0, "cmp_front_clothed"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 0, 0, "cmp_front_bare"},
+            {"Robin_Ani_Idle_Loop", 20, 0, 262, 0, 0, 0, "cmp_side_clothed"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 262, 0, 0, 0, "cmp_side_bare"},
+            {"Robin_Ani_Idle_Loop", 20, 0, 524, 0, 0, 0, "cmp_back_clothed"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 524, 0, 0, 0, "cmp_back_bare"},
+            {"Robin_Ani_Idle_Loop", 20, 0, 0, 230, 0, 0, "cmp_top_clothed"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 230, 0, 0, "cmp_top_bare"},
+            {"Robin_Ani_Idle_Loop", 20, 0, 0, -230, 0, 0, "cmp_bottom_clothed"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, -230, 0, 0, "cmp_bottom_bare"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 7, -220, "macro_shoulders_idle"},
+            {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 20, 0, 7, -220, "macro_shoulders_raised"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 8, -280, "macro_neck"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 8, -160, "macro_chest_idle"},
+            {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 15, 0, 8, -160, "macro_chest_raised"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 0, 0, 7, 80, "macro_groin_hips"},
+            {"Robin_Ani_Idle_Loop", 20, 1, 30, 0, 8, 420, "macro_ankles"},
+            {"Robin_Ani_HSRTactic_SpecialSkill", 36, 1, 20, 0, 8, 420, "macro_ankles_skill"},
+        };
+        for (size_t s = 0; s < sizeof views / sizeof views[0]; s++) {
+            draw_gl_set_outfit(gl, views[s].hide, views[s].hide, views[s].hide);
+            live_app_play_raw_clip(&app, body_find_clip(&pk, views[s].clip), 1);
+            app.raw_clip_t = views[s].frame / 60.0;
+            live_app_preset(&app, ROBIN_CAM_FULL);
+            /* Camera ease is 0.6 s. Settle fully before orbiting so clothed and bare share one view. */
+            for (int k = 0; k < 48; k++) live_app_step(&app, 1.0 / 60.0, 720.0 / 1280.0);
+            if (views[s].yaw_px != 0 || views[s].pitch_px != 0)
+                live_app_orbit_delta(&app, views[s].yaw_px, views[s].pitch_px);
+            live_app_step(&app, 0.0, 720.0 / 1280.0);
+            draw_gl_frame(gl, &pk, &app.fr, &app.view, 1);
+            glFinish();
+            glReadPixels(0, 0, 720, 1280, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            char path[512];
+            snprintf(path, sizeof path, "%s/%s.ppm", outdir, views[s].name);
+            write_ppm(path, 720, 1280, rgba);
+            printf("wrote %s\n", path);
+        }
+    }
+
     free(rgba); free(look);
     live_app_free(&app);
     draw_gl_destroy(gl);

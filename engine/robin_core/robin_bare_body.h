@@ -29,6 +29,8 @@ typedef struct BareBodyMesh {
     uint32_t *indices;
     uint32_t n_indices;
     float *dyn_cpu;
+    uint32_t *nbr;
+    uint32_t *nbr_off;
 } BareBodyMesh;
 
 static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
@@ -99,12 +101,39 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             v->wgt[0] = 1.0f;
         }
     }
+    /* One-ring neighbors, used to smooth the outline direction after skinning. */
+    uint32_t *deg = (uint32_t *)calloc(m->n_verts, sizeof(uint32_t));
+    if (!deg) return -1;
+    for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
+        uint32_t a = m->indices[t], b = m->indices[t + 1], c = m->indices[t + 2];
+        if (a < m->n_verts) deg[a] += 2;
+        if (b < m->n_verts) deg[b] += 2;
+        if (c < m->n_verts) deg[c] += 2;
+    }
+    m->nbr_off = (uint32_t *)malloc(((size_t)m->n_verts + 1) * sizeof(uint32_t));
+    if (!m->nbr_off) { free(deg); return -1; }
+    m->nbr_off[0] = 0;
+    for (uint32_t i = 0; i < m->n_verts; i++) m->nbr_off[i + 1] = m->nbr_off[i] + deg[i];
+    m->nbr = (uint32_t *)malloc((size_t)m->nbr_off[m->n_verts] * sizeof(uint32_t));
+    uint32_t *cursor = (uint32_t *)calloc(m->n_verts, sizeof(uint32_t));
+    if (!m->nbr || !cursor) { free(deg); free(cursor); return -1; }
+    for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
+        uint32_t v[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+        for (int k = 0; k < 3; k++) {
+            uint32_t i = v[k], j = v[(k + 1) % 3], h = v[(k + 2) % 3];
+            if (i >= m->n_verts) continue;
+            m->nbr[m->nbr_off[i] + cursor[i]++] = j;
+            m->nbr[m->nbr_off[i] + cursor[i]++] = h;
+        }
+    }
+    free(deg); free(cursor);
     return 0;
 }
 
 static void bare_body_free(BareBodyMesh *m) {
     if (!m) return;
     free(m->verts); free(m->indices); free(m->dyn_cpu);
+    free(m->nbr); free(m->nbr_off);
     memset(m, 0, sizeof *m);
 }
 
@@ -136,6 +165,25 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk, const BodyFrame 
         o[10] = v->uv[1];
         o[11] = v->blush;
         o[12] = v->ow;
+    }
+    /* Smooth outline direction from the posed one-ring so a welded join cannot
+     * extrude a spike. Seam sync below replaces this with the native sdir. */
+    if (m->nbr && m->nbr_off) {
+        for (uint32_t i = 0; i < m->n_verts; i++) {
+            float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;
+            float sx = o[3], sy = o[4], sz = o[5];
+            uint32_t n = 1;
+            for (uint32_t k = m->nbr_off[i]; k < m->nbr_off[i + 1]; k++) {
+                uint32_t j = m->nbr[k];
+                if (j >= m->n_verts) continue;
+                const float *q = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)j;
+                sx += q[3]; sy += q[4]; sz += q[5];
+                n++;
+            }
+            float sl = sqrtf(sx * sx + sy * sy + sz * sz);
+            if (sl > 1e-6f) { o[6] = sx / sl; o[7] = sy / sl; o[8] = sz / sl; }
+            (void)n;
+        }
     }
     if (robin_dyn) {
         for (uint32_t s = 0; s < ROBIN_BB_NSEAM; s++) {

@@ -1644,6 +1644,591 @@ def write_header(path, pos, nrm, uv, bones, wgts, tris, seams, keep_pts, body):
     print(f"wrote {path} verts={nverts} tris={nidx//3} seams={nseam} keep={len(keep_vt)} bytes={path.stat().st_size}")
 
 
+def _edge_table(tris):
+    edge = defaultdict(list)
+    for ti, (a, b, c) in enumerate(tris):
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            e = (u, v) if u < v else (v, u)
+            edge[e].append(ti)
+    return edge
+
+
+def weld_near_vertices(pos, nrm, uv, bones, wgts, tris, seams, eps=0.00018):
+    """Merge vertices closer than eps. Shoulder relaxation and hole caps left
+    coincident copies that skin apart and open the deltoid and groin."""
+    bones = np.asarray(bones)
+    wgts = np.asarray(wgts, np.float32)
+    parent = np.arange(len(pos), dtype=np.int32)
+    seam_of = {int(g): int(r) for g, r in seams}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = int(parent[x])
+        return x
+
+    cell = eps
+    grid = defaultdict(list)
+    for i, p in enumerate(pos):
+        grid[(int(math.floor(p[0] / cell)), int(math.floor(p[1] / cell)), int(math.floor(p[2] / cell)))].append(i)
+    merged = 0
+    for i, p in enumerate(pos):
+        cx, cy, cz = int(math.floor(p[0] / cell)), int(math.floor(p[1] / cell)), int(math.floor(p[2] / cell))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for j in grid.get((cx + dx, cy + dy, cz + dz), []):
+                        if j <= i:
+                            continue
+                        if float(np.linalg.norm(pos[j] - p)) > eps:
+                            continue
+                        # Never weld a pinned seam vertex. Collapsing the neck or ankle
+                        # ring opens the native join even when both copies share a target.
+                        if i in seam_of or j in seam_of:
+                            continue
+                        ri, rj = find(i), find(j)
+                        if ri == rj:
+                            continue
+                        # The groin cleft walls sit closer than the weld epsilon.
+                        # Gluing them makes midline edges non-manifold.
+                        if (
+                            abs(float(p[0])) < 0.025 and abs(float(pos[j, 0])) < 0.025
+                            and 0.80 < float(p[1]) < 0.92 and 0.80 < float(pos[j, 1]) < 0.92
+                        ):
+                            continue
+                        parent[rj] = ri
+                        merged += 1
+    if merged == 0:
+        print("near-vertex weld merged=0")
+        return pos, nrm, uv, bones, wgts, tris, seams
+
+    groups = defaultdict(list)
+    for i in range(len(pos)):
+        groups[find(i)].append(i)
+    remap = np.empty(len(pos), np.int32)
+    pos2, nrm2, uv2, bones2, wgts2 = [], [], [], [], []
+    for members in groups.values():
+        remap[members] = len(pos2)
+        pos2.append(np.mean(pos[members], axis=0))
+        nn = np.mean(nrm[members], axis=0)
+        nl = float(np.linalg.norm(nn))
+        nrm2.append(nn / nl if nl > 1e-8 else nn)
+        uv2.append(np.mean(uv[members], axis=0))
+        acc = defaultdict(float)
+        for i in members:
+            for k in range(4):
+                acc[int(bones[i, k])] += float(wgts[i, k])
+        items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+        s = sum(w for _, w in items) or 1.0
+        bb = np.zeros(4, np.int16)
+        ww = np.zeros(4, np.float32)
+        for k, (b, w) in enumerate(items):
+            bb[k] = b
+            ww[k] = w / s
+        bones2.append(bb)
+        wgts2.append(ww)
+    tris2 = []
+    seen = set()
+    for a, b, c in tris:
+        t = (int(remap[int(a)]), int(remap[int(b)]), int(remap[int(c)]))
+        if t[0] == t[1] or t[1] == t[2] or t[2] == t[0]:
+            continue
+        key = tuple(sorted(t))
+        if key in seen:
+            continue
+        seen.add(key)
+        tris2.append(t)
+    seams2 = []
+    seam_seen = set()
+    for g, r in seams:
+        ng = int(remap[int(g)])
+        if ng in seam_seen:
+            continue
+        seam_seen.add(ng)
+        seams2.append((ng, int(r)))
+    print(f"near-vertex weld merged={merged} verts {len(pos)} -> {len(pos2)} tris {len(tris)} -> {len(tris2)}")
+    return (
+        np.asarray(pos2, np.float32),
+        np.asarray(nrm2, np.float32),
+        np.asarray(uv2, np.float32),
+        np.asarray(bones2, np.int16),
+        np.asarray(wgts2, np.float32),
+        np.asarray(tris2, np.int32),
+        seams2,
+    )
+
+
+def orient_outward(pos, tris):
+    """Make shared edges oppose, then flip the shell if the chest faces -Z."""
+    tris = np.asarray(tris, np.int32).copy()
+    edge_tris = defaultdict(list)
+    for ti, (a, b, c) in enumerate(tris):
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            e = (u, v) if u < v else (v, u)
+            edge_tris[e].append(ti)
+    adj = [[] for _ in range(len(tris))]
+    for owners in edge_tris.values():
+        if len(owners) != 2:
+            continue
+        adj[owners[0]].append(owners[1])
+        adj[owners[1]].append(owners[0])
+
+    def directed(ti):
+        a, b, c = (int(x) for x in tris[ti])
+        return {(a, b), (b, c), (c, a)}
+
+    seen = np.zeros(len(tris), dtype=bool)
+    flipped = 0
+    for start in range(len(tris)):
+        if seen[start]:
+            continue
+        seen[start] = True
+        q = deque([start])
+        while q:
+            ti = q.popleft()
+            have = directed(ti)
+            for nb in adj[ti]:
+                if seen[nb]:
+                    continue
+                # Consistent winding uses the shared edge in opposite directions.
+                if directed(nb) & have:
+                    tris[nb] = tris[nb][[0, 2, 1]]
+                    flipped += 1
+                seen[nb] = True
+                q.append(nb)
+    chest = []
+    for a, b, c in tris:
+        p = (pos[a] + pos[b] + pos[c]) / 3.0
+        if 1.12 < p[1] < 1.22 and abs(p[0]) < 0.08 and p[2] > 0.04:
+            n = np.cross(pos[b] - pos[a], pos[c] - pos[a])
+            chest.append(float(n[2]))
+    if chest and float(np.mean(chest)) < 0.0:
+        tris = tris[:, [0, 2, 1]]
+        flipped += len(tris)
+        print("oriented shell so chest faces +Z")
+    print(f"oriented triangles flipped={flipped}")
+    return tris
+
+
+def drop_nonmanifold_slivers(pos, tris):
+    """Remove the smallest face on any edge shared by more than two triangles.
+
+    The 1.51 groin cleft has micron slivers on the midline. Welding coincident
+    UV splits makes those slivers a third face, and deleting a real wall opens a crack.
+    """
+    tris = [tuple(map(int, t)) for t in tris]
+    dropped = 0
+    for _ in range(8):
+        edge = _edge_table(tris)
+        kill = set()
+        for owners in edge.values():
+            if len(owners) <= 2:
+                continue
+            def area(ti):
+                a, b, c = tris[ti]
+                return float(np.linalg.norm(np.cross(pos[b] - pos[a], pos[c] - pos[a])))
+            kill.add(min(owners, key=area))
+        if not kill:
+            break
+        tris = [t for i, t in enumerate(tris) if i not in kill]
+        dropped += len(kill)
+    print(f"dropped nonmanifold slivers={dropped}")
+    return np.asarray(tris, np.int32)
+
+
+def drop_nonmanifold_faces(pos, tris):
+    """Keep the two best faces on an edge used more than twice."""
+    tris = [tuple(map(int, t)) for t in tris]
+    changed = True
+    dropped = 0
+    while changed:
+        changed = False
+        edge = _edge_table(tris)
+        bad = [e for e, owners in edge.items() if len(owners) > 2]
+        if not bad:
+            break
+        # Drop the face whose normal disagrees most with the others on that edge.
+        kill = set()
+        for e in bad:
+            owners = edge[e]
+            print(f"  nonmanifold edge {e} faces={len(owners)} pos={pos[e[0]]} {pos[e[1]]}")
+            normals = []
+            for ti in owners:
+                a, b, c = tris[ti]
+                n = np.cross(pos[b] - pos[a], pos[c] - pos[a])
+                ln = float(np.linalg.norm(n))
+                normals.append(n / ln if ln > 1e-12 else n)
+            best = None
+            best_score = -1e9
+            for i in range(len(owners)):
+                for j in range(i + 1, len(owners)):
+                    score = float(np.dot(normals[i], normals[j]))
+                    if score > best_score:
+                        best_score = score
+                        best = (i, j)
+            keep = {owners[best[0]], owners[best[1]]} if best else set(owners[:2])
+            for ti in owners:
+                if ti not in keep:
+                    kill.add(ti)
+        if kill:
+            tris = [t for i, t in enumerate(tris) if i not in kill]
+            dropped += len(kill)
+            changed = True
+    print(f"dropped nonmanifold faces={dropped}")
+    return np.asarray(tris, np.int32)
+
+
+def fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris):
+    """Cap every open loop that is not the neck or an ankle weld."""
+    loops = ordered_boundary_cycles(tris)
+    pos_l = [p.copy() for p in pos]
+    nrm_l = [n.copy() for n in nrm]
+    uv_l = [u.copy() for u in uv]
+    bones_l = [list(map(int, b)) for b in bones]
+    wgts_l = [list(map(float, w)) for w in wgts]
+    tris_l = [tuple(map(int, t)) for t in tris]
+    filled = 0
+    kept = 0
+    for loop in loops:
+        pts = pos[loop]
+        y0, y1 = float(pts[:, 1].min()), float(pts[:, 1].max())
+        xspan = float(pts[:, 0].max() - pts[:, 0].min())
+        cx = float(pts[:, 0].mean())
+        if y1 < 0.230 and abs(cx) > 0.04 and xspan > 0.015:
+            kept += 1
+            continue
+        if y0 > 1.26 and xspan > 0.04:
+            kept += 1
+            continue
+        if len(loop) < 3:
+            continue
+        cpos = np.mean(pos[loop], axis=0)
+        cnrm = np.mean(nrm[loop], axis=0)
+        nl = float(np.linalg.norm(cnrm))
+        cnrm = cnrm / nl if nl > 1e-6 else np.array([0.0, 1.0, 0.0], np.float32)
+        acc = defaultdict(float)
+        for i in loop:
+            for k in range(4):
+                acc[int(bones[i][k])] += float(wgts[i][k])
+        items = sorted(acc.items(), key=lambda kv: -kv[1])[:4]
+        s = sum(w for _, w in items) or 1.0
+        cb = [0, 0, 0, 0]
+        cw = [0.0, 0.0, 0.0, 0.0]
+        for k, (b, w) in enumerate(items):
+            cb[k] = b
+            cw[k] = w / s
+        ci = len(pos_l)
+        pos_l.append(cpos.astype(np.float32))
+        nrm_l.append(cnrm.astype(np.float32))
+        uv_l.append(np.mean(uv[loop], axis=0).astype(np.float32))
+        bones_l.append(cb)
+        wgts_l.append(cw)
+        for i in range(len(loop)):
+            tris_l.append((loop[i], loop[(i + 1) % len(loop)], ci))
+        filled += 1
+    print(f"filled non-seam holes={filled} kept seam loops={kept} scanned={len(loops)}")
+    return (
+        np.asarray(pos_l, np.float32),
+        np.asarray(nrm_l, np.float32),
+        np.asarray(uv_l, np.float32),
+        np.asarray(bones_l, np.int16),
+        np.asarray(wgts_l, np.float32),
+        np.asarray(tris_l, np.int32),
+    )
+
+
+def assert_seam_manifold(pos, tris, seams):
+    """Fail the bake unless every open edge belongs to the neck or ankle loops."""
+    edge = _edge_table(tris)
+    open_edges = [e for e, owners in edge.items() if len(owners) == 1]
+    nonman = [e for e, owners in edge.items() if len(owners) > 2]
+    seam = {int(g) for g, _ in seams}
+    bad = []
+    for u, v in open_edges:
+        pu, pv = pos[u], pos[v]
+        neck = pu[1] > 1.25 and pv[1] > 1.25 and abs(pu[0]) < 0.14 and abs(pv[0]) < 0.14
+        ankle = pu[1] < 0.24 and pv[1] < 0.24 and abs(pu[0]) > 0.03 and abs(pv[0]) > 0.03
+        if not (neck or ankle) or u not in seam or v not in seam:
+            bad.append((u, v, pu, pv))
+    deg = 0
+    for a, b, c in tris:
+        if a == b or b == c or c == a:
+            deg += 1
+            continue
+        area = float(np.linalg.norm(np.cross(pos[b] - pos[a], pos[c] - pos[a])))
+        if area < 1e-12:
+            deg += 1
+    border = set()
+    adjb = defaultdict(list)
+    for u, v in open_edges:
+        border.add(u)
+        border.add(v)
+        adjb[u].append(v)
+        adjb[v].append(u)
+    branched = [i for i in border if len(adjb[i]) != 2]
+    print(
+        f"manifold open={len(open_edges)} nonseam_or_unseamed={len(bad)} "
+        f"nonmanifold={len(nonman)} degenerate={deg} seams={len(seam)} "
+        f"border={len(border)} branched={len(branched)} loops={len(ordered_boundary_cycles(tris))}"
+    )
+    for i in branched[:12]:
+        print("  branched", i, pos[i], "deg", len(adjb[i]))
+    if bad or nonman or deg:
+        for row in bad[:8]:
+            print("  bad open edge", row[0], row[1], row[2], row[3])
+        np.savez("/tmp/bare_fail.npz", pos=pos, tris=tris, seams=np.array(seams, np.int32))
+        raise SystemExit("bare-body mesh is not a seam-only manifold")
+    return len(open_edges)
+
+
+def strip_breast_arm_weights(pos, bones, wgts, body):
+    """Breasts must follow chest bones. Clavicle bleed is what spikes a nipple when the arm rises."""
+    arm = set()
+    for name in (
+        "Bip001 L Clavicle", "Bip001 R Clavicle",
+        "Bip001 L UpperArm", "Bip001 R UpperArm",
+        "Skn_L_UpArm_Twist01", "Skn_L_UpArm_Twist02",
+        "Skn_R_UpArm_Twist01", "Skn_R_UpArm_Twist02",
+        "Skn_L_Clavicle_A", "Skn_R_Clavicle_A",
+        "Skn_L_Clavicle_C", "Skn_R_Clavicle_C",
+        "Bip001 L Forearm", "Bip001 R Forearm",
+    ):
+        bi = find_bone(body, name)
+        if bi >= 0:
+            arm.add(bi)
+    chest_l = find_bone(body, "Skn_L_Chest")
+    chest_r = find_bone(body, "Skn_R_Chest")
+    stripped = 0
+    for i, p in enumerate(pos):
+        if not (1.08 < p[1] < 1.24 and abs(p[0]) < 0.105 and p[2] > 0.025):
+            continue
+        acc = _weight_dict(bones[i], wgts[i])
+        moved = 0.0
+        for b in list(acc):
+            if b in arm:
+                moved += acc.pop(b)
+        if moved <= 1e-5:
+            continue
+        chest = chest_l if p[0] >= 0.0 else chest_r
+        acc[chest] = acc.get(chest, 0.0) + moved
+        bones[i], wgts[i] = _store_weight_dict(acc)
+        stripped += 1
+    print(f"stripped arm weights from breast verts={stripped}")
+    return bones, wgts
+
+
+def diffuse_joint_weights(pos, bones, wgts, tris, seams, passes=10):
+    """Laplacian weight diffusion across shoulders, armpits, neck, waist, and hips."""
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    locked = {int(g) for g, _ in seams}
+    mask = np.zeros(len(pos), dtype=bool)
+    for i, p in enumerate(pos):
+        shoulder = 1.08 < p[1] < 1.32 and abs(p[0]) > 0.035
+        neck = p[1] > 1.22 and abs(p[0]) < 0.10
+        waist = 0.78 < p[1] < 1.02 and abs(p[0]) < 0.16
+        if shoulder or neck or waist:
+            mask[i] = True
+    for _ in range(passes):
+        nxt_b = bones.copy()
+        nxt_w = wgts.copy()
+        for i in np.where(mask)[0]:
+            if i in locked or not adj[i]:
+                continue
+            acc = defaultdict(float)
+            n = 0
+            for j in adj[i]:
+                n += 1
+                for b, w in _weight_dict(bones[j], wgts[j]).items():
+                    acc[b] += w
+            if n == 0:
+                continue
+            avg = {b: w / n for b, w in acc.items()}
+            blended = _blend_weight_dicts(_weight_dict(bones[i], wgts[i]), avg, 0.45)
+            nxt_b[i], nxt_w[i] = _store_weight_dict(blended)
+        bones, wgts = nxt_b, nxt_w
+    print(f"diffused joint weights verts={int(mask.sum())} passes={passes}")
+    return bones, wgts
+
+
+def smooth_region_normals(pos, nrm, tris):
+    """Average area-weighted normals across chest, groin, armpit, shoulder, and neck."""
+    adj = [[] for _ in range(len(pos))]
+    for a, b, c in tris:
+        adj[int(a)].extend((int(b), int(c)))
+        adj[int(b)].extend((int(a), int(c)))
+        adj[int(c)].extend((int(a), int(b)))
+    out = nrm.copy()
+    for _ in range(4):
+        nxt = out.copy()
+        for i, p in enumerate(pos):
+            region = (
+                (1.08 < p[1] < 1.24 and abs(p[0]) < 0.11)
+                or (0.80 < p[1] < 0.92 and abs(p[0]) < 0.08)
+                or (1.10 < p[1] < 1.32 and abs(p[0]) > 0.04)
+                or (p[1] > 1.24 and abs(p[0]) < 0.12)
+            )
+            if not region or not adj[i]:
+                continue
+            avg = out[i] + np.mean(out[adj[i]], axis=0)
+            ln = float(np.linalg.norm(avg))
+            if ln > 1e-8:
+                nxt[i] = avg / ln
+        out = nxt
+    return out
+
+
+def weld_coincident_seams(pos, nrm, uv, bones, wgts, tris, seams, eps=1e-7):
+    """Merge seam vertices that the native snap placed on the same point."""
+    seam_ids = sorted({int(g) for g, _ in seams})
+    parent = {i: i for i in seam_ids}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    merged = 0
+    for a in range(len(seam_ids)):
+        for b in range(a + 1, len(seam_ids)):
+            i, j = seam_ids[a], seam_ids[b]
+            if float(np.linalg.norm(pos[i] - pos[j])) > eps:
+                continue
+            ri, rj = find(i), find(j)
+            if ri != rj:
+                parent[rj] = ri
+                merged += 1
+    if merged == 0:
+        print("coincident seam weld merged=0")
+        return pos, nrm, uv, bones, wgts, tris, seams
+    remap = np.arange(len(pos), dtype=np.int32)
+    drop = set()
+    groups = defaultdict(list)
+    for i in seam_ids:
+        groups[find(i)].append(i)
+    for members in groups.values():
+        root = members[0]
+        for i in members[1:]:
+            remap[i] = root
+            drop.add(i)
+    keep = [i for i in range(len(pos)) if i not in drop]
+    compact = {old: new for new, old in enumerate(keep)}
+    pos2 = pos[keep]
+    nrm2 = nrm[keep]
+    uv2 = uv[keep]
+    bones2 = np.asarray(bones)[keep]
+    wgts2 = np.asarray(wgts)[keep]
+    tris2 = []
+    seen = set()
+    for a, b, c in tris:
+        t = (compact[int(remap[int(a)])], compact[int(remap[int(b)])], compact[int(remap[int(c)])])
+        if t[0] == t[1] or t[1] == t[2] or t[2] == t[0]:
+            continue
+        key = tuple(sorted(t))
+        if key in seen:
+            continue
+        seen.add(key)
+        tris2.append(t)
+    robin_of = {int(g): int(r) for g, r in seams}
+    seams2 = []
+    seam_seen = set()
+    for g, r in seams:
+        ng = compact[int(remap[int(g)])]
+        if ng in seam_seen:
+            continue
+        seam_seen.add(ng)
+        seams2.append((ng, int(robin_of.get(int(g), r))))
+    print(f"coincident seam weld merged={merged} verts {len(pos)} -> {len(pos2)} tris {len(tris)} -> {len(tris2)}")
+    return pos2, nrm2, uv2, bones2, wgts2, np.asarray(tris2, np.int32), seams2
+
+
+def cover_seam_loops(pos, tris, seams, body):
+    """Every neck and ankle boundary vertex must own a native weld target."""
+    pt_to_vt = {}
+    for v, p in enumerate(body["vt_point"]):
+        pt_to_vt.setdefault(int(p), v)
+    ankle_l, ankle_r = bare_foot_ankle_targets(body)
+    for p, vt in ankle_l + ankle_r:
+        pt_to_vt[int(p)] = int(vt)
+    keep_ids = np.where(np.ones(len(body["pos"]), dtype=bool))[0]
+    # Native neck ring: porcelain keep points are not required here; the jaw weld
+    # uses the same height band snap_seams already matched.
+    neck_native = [int(p) for p in range(len(body["pos"])) if body["pos"][p, 1] > 1.275 and abs(body["pos"][p, 0]) < 0.12]
+    targets = {
+        "neck": neck_native,
+        "L": [int(p) for p, _vt in ankle_l],
+        "R": [int(p) for p, _vt in ankle_r],
+    }
+    border = boundary_vertex_set(tris)
+    have = {int(g) for g, _ in seams}
+    added = 0
+    for gi in sorted(border):
+        p = pos[gi]
+        if p[1] > 1.25 and abs(p[0]) < 0.14:
+            pool = targets["neck"]
+        elif p[1] < 0.24 and p[0] > 0.03:
+            pool = targets["L"]
+        elif p[1] < 0.24 and p[0] < -0.03:
+            pool = targets["R"]
+        else:
+            continue
+        if not pool:
+            continue
+        best = min(pool, key=lambda nid: float(np.linalg.norm(body["pos"][nid] - p)))
+        vt = pt_to_vt.get(int(best))
+        if vt is None:
+            continue
+        pos[gi] = body["pos"][best]
+        if gi not in have:
+            seams.append((gi, int(vt)))
+            have.add(gi)
+            added += 1
+    print(f"covered seam boundary verts added={added} total={len(have)} border={len(border)}")
+    del keep_ids
+    return pos, seams
+
+
+def finalize_manifold(pos, nrm, uv, bones, wgts, tris, seams, body, keep_pts, tex):
+    pos, nrm, uv, bones, wgts, tris, seams = weld_near_vertices(pos, nrm, uv, bones, wgts, tris, seams)
+    tris = drop_nonmanifold_slivers(pos, tris)
+    tris = drop_nonmanifold_faces(pos, tris)
+    pos, nrm, uv, bones, wgts, tris = fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris)
+    tris = orient_outward(pos, tris)
+    # Welding can pull a seam vertex off the native ring. Snap the recorded pairs back.
+    pt_to_vt = {}
+    for v, p in enumerate(body["vt_point"]):
+        pt_to_vt.setdefault(int(p), v)
+    for gi, rv in seams:
+        # rv is a Body_1 vertex id. Rest position lives on the welded point.
+        if 0 <= rv < len(body["vt_point"]):
+            pos[gi] = body["pos"][int(body["vt_point"][rv])]
+    nrm = rebuild_normals(pos, tris)
+    nrm = smooth_region_normals(pos, nrm, tris)
+    bones, wgts = strip_breast_arm_weights(pos, bones, wgts, body)
+    bones, wgts = diffuse_joint_weights(pos, bones, wgts, tris, seams)
+    bones, wgts = strip_breast_arm_weights(pos, bones, wgts, body)
+    bones, wgts = match_seam_weights(pos, bones, wgts, seams, body, tris)
+    # Seam snap can recreate a short edge. Weld once more, then reassert.
+    pos, nrm, uv, bones, wgts, tris, seams = weld_near_vertices(pos, nrm, uv, bones, wgts, tris, seams, eps=0.00012)
+    tris = drop_nonmanifold_slivers(pos, tris)
+    tris = drop_nonmanifold_faces(pos, tris)
+    pos, nrm, uv, bones, wgts, tris = fill_nonseam_holes(pos, nrm, uv, bones, wgts, tris)
+    tris = orient_outward(pos, tris)
+    pos, seams = cover_seam_loops(pos, tris, seams, body)
+    # Seam snap can place two ring verts on one native point. Weld those copies
+    # so the zero-area triangles disappear without opening the loop.
+    pos, nrm, uv, bones, wgts, tris, seams = weld_coincident_seams(pos, nrm, uv, bones, wgts, tris, seams)
+    nrm = rebuild_normals(pos, tris)
+    nrm = smooth_region_normals(pos, nrm, tris)
+    bones, wgts = match_seam_weights(pos, bones, wgts, seams, body, tris)
+    assert_seam_manifold(pos, tris, seams)
+    return pos, nrm, uv, bones, wgts, tris, seams
+
+
 def main():
     if not PMX_PATH.exists():
         raise SystemExit(f"missing {PMX_PATH}")
@@ -1656,12 +2241,13 @@ def main():
     keep_pts, roots = classify_keep_points(body, tex)
     bone_map = pmx_to_robin_bone_map(pmx_bones, body)
     pos, nrm, bones, wgts, tris = extract_donor(verts, indices, mats)
-    # Weld UV-split PMX verts that share a rest position so the graft is watertight.
+    # Weld only identical rest positions. Rounding to 5 decimals glued the groin
+    # cleft shut and made midline edges non-manifold.
     key_to_i = {}
     remap = np.zeros(len(pos), dtype=np.int32)
     wpos, wnrm, wbones, wwgts = [], [], [], []
     for i in range(len(pos)):
-        key = (round(float(pos[i, 0]), 5), round(float(pos[i, 1]), 5), round(float(pos[i, 2]), 5))
+        key = (float(pos[i, 0]), float(pos[i, 1]), float(pos[i, 2]))
         if key not in key_to_i:
             key_to_i[key] = len(wpos)
             wpos.append(pos[i])
@@ -1675,7 +2261,9 @@ def main():
     tris = np.array([(int(remap[a]), int(remap[b]), int(remap[c])) for a, b, c in tris], np.int32)
     tris = np.array([t for t in tris if t[0] != t[1] and t[1] != t[2] and t[2] != t[0]], np.int32)
     print(f"welded donor verts -> {len(pos)} tris -> {len(tris)}")
+    tris = drop_nonmanifold_slivers(pos, tris)
     pos, nrm, bones, wgts, tris = weld_open_seams(pos, nrm, bones, wgts, tris)
+    tris = drop_nonmanifold_slivers(pos, tris)
 
     pos, nrm, scale, zshift = align_donor_to_robin(pos, nrm, pmx_bones, body)
     pmx_neck = pmx_bone_head(pmx_bones, "首")
@@ -1688,15 +2276,17 @@ def main():
     nrm = rebuild_normals(pos, tris)
     uv, bad = assign_uvs(pos, tex)
     pos, uv, seams = snap_seams(pos, nrm, uv, tris, body, keep_pts, tex)
-    pos, nrm = smooth_shoulder_surface(pos, nrm, tris)
+    # Keep the donor deltoid. Laplacian relaxation collapsed the shoulder into
+    # coincident copies that later skinned apart.
     rb, rw = remap_weights(bones, wgts, bone_map, body)
     rb, rw = smooth_joint_weights(pos, rb, rw, body)
     rb, rw = transfer_calf_weights(pos, rb, rw, body)
     rb, rw = smooth_knee_weights(pos, rb, rw, tris)
     rb, rw = blend_shoulder_weights(pos, rb, rw, body)
     rb, rw = match_seam_weights(pos, rb, rw, seams, body, tris)
-    pos, nrm, uv, rb, rw, tris, seams = collapse_slivers(pos, nrm, uv, rb, rw, tris, seams)
-    nrm = rebuild_normals(pos, tris)
+    pos, nrm, uv, rb, rw, tris, seams = finalize_manifold(
+        pos, nrm, uv, rb, rw, tris, seams, body, keep_pts, tex
+    )
     # re-check UVs after seam snap, including triangle centroids so interior
     # interpolation cannot leave the porcelain island.
     bad2 = 0
