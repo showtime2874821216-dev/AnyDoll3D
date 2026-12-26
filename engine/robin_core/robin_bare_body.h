@@ -58,14 +58,8 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
         v->nrm[0] = nx; v->nrm[1] = ny; v->nrm[2] = nz;
         v->uv[0] = (float)ROBIN_BB_UV[2 * i + 0] / 65535.0f;
         v->uv[1] = (float)ROBIN_BB_UV[2 * i + 1] / 65535.0f;
-        /* Gentle anatomical blush on chest / hip, never a texture sample. */
-        float chest = 0.0f, hip = 0.0f;
-        if (v->pos[1] > 1.08f && v->pos[1] < 1.24f && v->pos[2] > 0.02f)
-            chest = 0.22f;
-        if (v->pos[1] > 0.78f && v->pos[1] < 0.96f && fabsf(v->pos[0]) > 0.04f)
-            hip = 0.10f;
-        v->blush = chest + hip;
-        if (v->blush > 1.0f) v->blush = 1.0f;
+        /* Same outline width as native calf skin. No blush tint: legs and feet use 0. */
+        v->blush = 0.0f;
         v->ow = 0.502f;
         float wsum = 0.0f;
         for (int k = 0; k < 4; k++) {

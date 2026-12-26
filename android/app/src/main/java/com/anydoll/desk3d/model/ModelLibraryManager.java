@@ -149,6 +149,8 @@ public final class ModelLibraryManager {
         public int wpDoubleTapAction = 0; /* 0=切换下一动作, 1=切换镜头预设, 2=触发开心互动 */
         public boolean hideShoes = false;
         public boolean hideClothes = false;
+        public boolean hideOuter = false;
+        public boolean hideSkirt = false;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -182,6 +184,8 @@ public final class ModelLibraryManager {
         o.wpDoubleTapAction = p.getInt(KEY_WP_DOUBLE_TAP, 0);
         o.hideShoes = p.getBoolean("hide_shoes", false);
         o.hideClothes = p.getBoolean("hide_clothes", false);
+        o.hideOuter = p.getBoolean("hide_outer", false);
+        o.hideSkirt = p.getBoolean("hide_skirt", false);
         return o;
     }
 
@@ -212,6 +216,8 @@ public final class ModelLibraryManager {
                 .putInt(KEY_WP_DOUBLE_TAP, o.wpDoubleTapAction)
                 .putBoolean("hide_shoes", o.hideShoes)
                 .putBoolean("hide_clothes", o.hideClothes)
+                .putBoolean("hide_outer", o.hideOuter)
+                .putBoolean("hide_skirt", o.hideSkirt)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

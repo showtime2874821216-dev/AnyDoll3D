@@ -565,6 +565,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.resetParts();
                 options.hideShoes = false;
                 options.hideClothes = false;
+                options.hideOuter = false;
+                options.hideSkirt = false;
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
@@ -597,7 +599,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     }
                     if (pname != null && (pname.contains("服装") || pname.contains("素体"))) {
                         options.hideClothes = !nextVis;
+                        options.hideOuter = options.hideClothes;
+                        options.hideSkirt = options.hideClothes;
                         if (options.hideClothes) options.hideShoes = true;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && pname.contains("外套")) {
+                        options.hideOuter = !nextVis;
+                        options.hideClothes = options.hideOuter && options.hideSkirt;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && pname.contains("裙子")) {
+                        options.hideSkirt = !nextVis;
+                        options.hideClothes = options.hideOuter && options.hideSkirt;
                         ModelLibraryManager.saveOptions(this, options);
                     }
                     refreshSheetContent();
@@ -1243,7 +1257,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if ("full".equals(preset)) {
             options.hideShoes = true;
             options.hideClothes = true;
-            if (renderer.getPartCount() > 1) {
+            options.hideOuter = true;
+            options.hideSkirt = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 4, false);
+                renderer.setPartVisible(renderer.getPartCount() - 3, false);
                 renderer.setPartVisible(renderer.getPartCount() - 2, false);
                 renderer.setPartVisible(renderer.getPartCount() - 1, false);
             }
@@ -1251,8 +1269,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
             showFeedback("已隐藏服装并显示全身素体（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
+            if (renderer.getPartCount() > 3) renderer.setPartVisible(renderer.getPartCount() - 4, false);
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
+        } else if ("outer".equals(preset)) {
+            options.hideOuter = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 2, false);
+            }
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("已脱下外套，露出上身与手臂素体");
+        } else if ("skirt".equals(preset)) {
+            options.hideSkirt = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+            }
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("已脱下裙子与腰饰，露出腰腹和大腿");
         } else {
             showFeedback("已隐藏 " + hidden + " 层相关服装");
         }
@@ -1263,6 +1296,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         renderer.resetParts();
         options.hideShoes = false;
         options.hideClothes = false;
+        options.hideOuter = false;
+        options.hideSkirt = false;
         ModelLibraryManager.saveOptions(this, options);
         showFeedback("已还原全部服装与鞋子");
         if (activeSheet == SHEET_PARTS) refreshSheetContent();

@@ -28,12 +28,11 @@ BODY1_BIN = Path("/tmp/robin_body1.bin")
 TEX_PATH = Path("/tmp/robin_assets/textures/Robin_Body_Map1_D.png")
 OUT_HDR = ROOT / "engine/robin_core/robin_bare_body_data.h"
 
-# Porcelain islands measured on Robin_Body_Map1_D with GL V (v=0 at bottom).
-SKIN_TORSO = (0.512, 0.548)
-SKIN_ARM = (0.080, 0.150)
-SKIN_LEG = (0.311, 0.890)
-SKIN_HAND = (0.505, 0.555)
-SKIN_NECK = (0.536, 0.504)
+# Warm peach island shared by native calves and v3.8.9 bare feet.
+# The cooler torso swatch (0.512, 0.548) is porcelain but reads purple-white on device.
+SKIN_MATCH = (0.318, 0.728)
+SKIN_TORSO = SKIN_MATCH
+WELD_Y = 0.548
 
 
 def r_u8(f):
@@ -431,7 +430,7 @@ def classify_keep_points(body, tex):
         porc_pts = [p for p in c["pts"] if porcelain[p]]
         keep_it = False
         # Native calves stay so the v3.8.9 bare-foot ankle weld remains intact.
-        if "Calf" in bname and y0 > 0.16 and y1 < 0.82 and len(porc_pts) >= max(8, n // 3):
+        if (("Calf" in bname) or ("Knee" in bname)) and y0 > 0.16 and y1 < 0.82 and len(porc_pts) >= max(8, n // 3):
             keep_it = True
         # Native neck / jaw underside, already porcelain on the clothed mesh.
         if bname in ("Bip001 Neck", "Bip001 Head") and y0 > 1.255 and len(porc_pts) >= 8:
@@ -441,8 +440,13 @@ def classify_keep_points(body, tex):
         if y1 < 0.220:
             keep_it = False
         if keep_it:
-            keep[porc_pts] = 1
-            keep_roots.append((r, n, bname, y0, y1, len(porc_pts)))
+            kept_here = porc_pts
+            # Native calf shells reach the upper thigh. Keep only the lower leg so the
+            # graft can weld at the knee without a second, wider thigh sticking out.
+            if "Calf" in bname or "Knee" in bname:
+                kept_here = [p for p in porc_pts if float(body["pos"][p, 1]) <= WELD_Y + 0.012]
+            keep[kept_here] = 1
+            keep_roots.append((r, n, bname, y0, y1, len(kept_here)))
         else:
             hide_roots.append((r, n, bname))
     print(f"keep components: {len(keep_roots)} hide: {len(hide_roots)} keep_pts={int(keep.sum())}")
@@ -502,15 +506,17 @@ def align_donor_to_robin(pos, nrm, pmx_bones, body):
     out = (pos - pmx_neck) * scale + robin_neck
     # Seat the graft neck on Robin's native neck ring so the jaw weld is coplanar.
     neck = out[(out[:, 1] > robin_neck[1] - 0.03) & (out[:, 1] < robin_neck[1] + 0.02) & (np.abs(out[:, 0]) < 0.12)]
+    zshift = 0.0
     if len(neck):
         delta = np.array([0.0, 0.0, -0.019 - float(np.median(neck[:, 2]))], dtype=np.float32)
         out += delta
-        print(f"align scale={scale:.5f} neck_z_shift={float(delta[2]):.4f} neck_z={float(np.median(neck[:, 2])):.4f}")
+        zshift = float(delta[2])
+        print(f"align scale={scale:.5f} neck_z_shift={zshift:.4f} neck_z={float(np.median(neck[:, 2])):.4f}")
     else:
         print(f"align scale={scale:.5f}")
     print("aligned bounds", out.min(0), out.max(0))
     print("aligned neck/ankle y", float(out[:, 1].max()), float(out[:, 1].min()))
-    return out, nrm, scale
+    return out, nrm, scale, zshift
 
 
 def rebuild_normals(pos, tris):
@@ -536,6 +542,181 @@ def rebuild_normals(pos, tris):
     return nrm
 
 
+def _norm(v):
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-8 else np.array([0.0, 1.0, 0.0], np.float32)
+
+
+def _rot_a_to_b(a, b):
+    a = _norm(np.asarray(a, np.float32))
+    b = _norm(np.asarray(b, np.float32))
+    v = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if c > 0.9999:
+        return np.eye(3, dtype=np.float32)
+    if c < -0.9999:
+        axis = np.cross(a, np.array([1.0, 0.0, 0.0], np.float32))
+        if float(np.linalg.norm(axis)) < 1e-4:
+            axis = np.cross(a, np.array([0.0, 1.0, 0.0], np.float32))
+        axis = _norm(axis)
+        x, y, z = [float(v) for v in axis]
+        return np.array([
+            [-1 + 2 * x * x, 2 * x * y, 2 * x * z],
+            [2 * x * y, -1 + 2 * y * y, 2 * y * z],
+            [2 * x * z, 2 * y * z, -1 + 2 * z * z],
+        ], np.float32)
+    s = float(np.linalg.norm(v))
+    vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]], np.float32)
+    return np.eye(3, dtype=np.float32) + vx + vx @ vx * ((1.0 - c) / max(s * s, 1e-8))
+
+
+def retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, scale, pmx_neck, robin_neck, zshift):
+    """Place 1.51 arm and finger chains onto robin.pack rest bones.
+
+    Similarity alignment keeps the torso, but the 1.51 hand rest pose sits about
+    8 cm off Robin's wrist and the fingers point along a different axis. Skinning
+    that mismatch through Robin's idle pose is what stretches the hands into claws.
+    """
+    n_pmx = len(pmx_bones)
+    pmx_head = np.zeros((n_pmx, 3), np.float32)
+    for i, (_n, _e, p, _par, _f) in enumerate(pmx_bones):
+        raw = np.array([p[0], p[1], -p[2]], np.float32)
+        pmx_head[i] = (raw - pmx_neck) * scale + robin_neck
+        pmx_head[i, 2] += zshift
+
+    children = [[] for _ in range(n_pmx)]
+    for i, (_n, _e, _p, parent, _f) in enumerate(pmx_bones):
+        if parent >= 0:
+            children[parent].append(i)
+
+    def pmx_dir(i):
+        if children[i]:
+            # Prefer the child that continues the limb.
+            best = children[i][0]
+            best_d = -1.0
+            for c in children[i]:
+                d = float(np.linalg.norm(pmx_head[c] - pmx_head[i]))
+                if d > best_d:
+                    best_d = d
+                    best = c
+            return pmx_head[best] - pmx_head[i]
+        parent = pmx_bones[i][3]
+        if parent >= 0:
+            return pmx_head[i] - pmx_head[parent]
+        return np.array([1.0, 0.0, 0.0], np.float32)
+
+    robin_head = body["heads"]
+    robin_child = {}
+    for i, parent in enumerate(body["parents"]):
+        robin_child.setdefault(parent, []).append(i)
+
+    def robin_dir(rb):
+        kids = robin_child.get(rb, [])
+        if kids:
+            best = kids[0]
+            best_d = -1.0
+            for c in kids:
+                d = float(np.linalg.norm(robin_head[c] - robin_head[rb]))
+                if d > best_d:
+                    best_d = d
+                    best = c
+            return robin_head[best] - robin_head[rb]
+        parent = body["parents"][rb]
+        if parent >= 0:
+            return robin_head[rb] - robin_head[parent]
+        return np.array([1.0, 0.0, 0.0], np.float32)
+
+    arm_keys = ("肩", "腕", "ひじ", "手", "指")
+    arm_pmx = set()
+    for i, (njp, _e, _p, _par, _f) in enumerate(pmx_bones):
+        if any(k in njp for k in arm_keys):
+            arm_pmx.add(i)
+
+    R = [np.eye(3, dtype=np.float32) for _ in range(n_pmx)]
+    for i in arm_pmx:
+        rb = int(bone_map[i])
+        if rb < 0:
+            continue
+        R[i] = _rot_a_to_b(pmx_dir(i), robin_dir(rb))
+
+    out = pos.copy()
+    out_n = nrm.copy()
+    moved = 0
+    for vi in range(len(pos)):
+        acc = np.zeros(3, np.float32)
+        acc_n = np.zeros(3, np.float32)
+        wsum = 0.0
+        arm_w = 0.0
+        for k in range(4):
+            w = float(wgts[vi][k])
+            pb = int(bones[vi][k])
+            if w <= 1e-5 or pb < 0 or pb >= n_pmx:
+                continue
+            if pb in arm_pmx:
+                arm_w += w
+            rb = int(bone_map[pb])
+            if rb < 0:
+                rb = 0
+            local = pos[vi] - pmx_head[pb]
+            acc += w * (robin_head[rb] + R[pb] @ local)
+            acc_n += w * (R[pb] @ nrm[vi])
+            wsum += w
+        if arm_w < 0.35 or wsum < 1e-5:
+            continue
+        target = acc / wsum
+        # Blend from the shoulder so the torso weld stays put.
+        t = min(1.0, max(0.0, (arm_w - 0.35) / 0.45))
+        # Stronger snap once the vertex is out on the forearm / hand.
+        if abs(float(pos[vi, 0])) > 0.28:
+            t = 1.0
+        out[vi] = pos[vi] * (1.0 - t) + target * t
+        nn = acc_n / wsum
+        out_n[vi] = nrm[vi] * (1.0 - t) + nn * t
+        moved += 1
+    print(f"retargeted arm/hand verts={moved}")
+    # Report left hand bbox after retarget.
+    hand = out[(out[:, 0] > 0.30) & (out[:, 1] < 1.05) & (out[:, 1] > 0.75)]
+    if len(hand):
+        print("left hand bbox", hand.min(0), hand.max(0))
+    return out, out_n
+
+
+def fit_legs_to_native(pos, body, keep_pts):
+    """Slide each graft thigh onto the native leg axis and match the knee radius."""
+    out = pos.copy()
+    for sign in (1.0, -1.0):
+        native = [p for p in range(body["n_points"]) if keep_pts[p] and body["pos"][p, 0] * sign > 0.02]
+        if len(native) < 8:
+            continue
+        # Native knee ring just under the weld.
+        ring = [p for p in native if abs(float(body["pos"][p, 1]) - WELD_Y) < 0.03]
+        if len(ring) < 6:
+            ring = native
+        nc = body["pos"][ring].mean(0)
+        nr = float(np.mean(np.linalg.norm(body["pos"][ring][:, [0, 2]] - nc[[0, 2]], axis=1)))
+        src = pos.copy()
+        for i, p in enumerate(src):
+            if p[0] * sign <= 0.025 or p[1] > 0.90 or p[1] < WELD_Y - 0.03:
+                continue
+            t = (0.90 - float(p[1])) / max(1e-4, 0.90 - WELD_Y)
+            t = max(0.0, min(1.0, t))
+            t = t * t * (3.0 - 2.0 * t)
+            band = src[(np.abs(src[:, 1] - p[1]) < 0.02) & (src[:, 0] * sign > 0.025) & (np.abs(src[:, 0]) < 0.20)]
+            if len(band) < 4:
+                continue
+            gc = band.mean(0)
+            gr = float(np.mean(np.linalg.norm(band[:, [0, 2]] - gc[[0, 2]], axis=1)))
+            radial = 1.0
+            if gr > 1e-4:
+                radial = 1.0 + t * ((nr / gr) - 1.0)
+            local = p.copy()
+            local[0] = nc[0] + (gc[0] - nc[0]) * (1.0 - t) + (p[0] - gc[0]) * radial
+            local[2] = nc[2] + (gc[2] - nc[2]) * (1.0 - t) + (p[2] - gc[2]) * radial
+            out[i] = local
+        print(f"fit leg sign={sign:.0f} native_knee_r={nr:.3f} center=({nc[0]:.3f},{nc[2]:.3f})")
+    return out
+
+
 def cut_graft(pos, nrm, bones, wgts, tris, body):
     """Keep torso/arms/hands/thighs/upper calves; drop the donor head and lower legs."""
     neck_y = float(body["heads"][find_bone(body, "Bip001 Neck")][1])
@@ -546,7 +727,8 @@ def cut_graft(pos, nrm, bones, wgts, tris, body):
         if p[1] > 1.298 and abs(p[0]) < 0.120:
             keep_v[i] = False
         # Lower calves/feet stay native so the v3.8.9 ankle bridge is untouched.
-        if p[1] < 0.505 and abs(p[0]) < 0.22:
+        # Keep the graft down through the knee weld ring.
+        if p[1] < (WELD_Y - 0.018) and abs(p[0]) < 0.22:
             keep_v[i] = False
     new_tris = []
     for a, b, c in tris:
@@ -604,7 +786,7 @@ def fill_accessory_holes(pos, nrm, bones, wgts, tris):
         y0, y1 = float(pts[:, 1].min()), float(pts[:, 1].max())
         xspan = float(pts[:, 0].max() - pts[:, 0].min())
         # Keep the two calf weld rings and the neck weld ring open.
-        if y1 < 0.56 and xspan > 0.025:
+        if y1 < (WELD_Y + 0.02) and xspan > 0.025:
             continue
         if y0 > 1.26 and xspan > 0.04:
             continue
@@ -663,8 +845,8 @@ def assign_uvs(pos, tex):
         x, y, z = [float(v) for v in p]
         # One shared porcelain island for the whole graft. Region-split islands
         # made seam triangles interpolate across clothing texels and paint blue bands.
-        base = SKIN_TORSO
-        uv[i] = (base[0] + 0.018 * math.sin(5.0 * y + 2.0 * x), base[1] + 0.018 * math.cos(4.0 * z + y))
+        base = SKIN_MATCH
+        uv[i] = (base[0] + 0.008 * math.sin(5.0 * y + 2.0 * x), base[1] + 0.008 * math.cos(4.0 * z + y))
         rgb = gl_sample(tex, float(uv[i, 0]), float(uv[i, 1]))
         if not is_porcelain(rgb):
             uv[i] = base
@@ -708,7 +890,7 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
             pt_to_vt[int(p)] = v
 
     neck_ids = boundary_loops(pos, tris, lambda p: p[1] > 1.25 and abs(p[0]) < 0.13)
-    calf_ids = boundary_loops(pos, tris, lambda p: 0.46 <= p[1] <= 0.58 and abs(p[0]) > 0.03)
+    calf_ids = boundary_loops(pos, tris, lambda p: (WELD_Y - 0.03) <= p[1] <= (WELD_Y + 0.03) and abs(p[0]) > 0.03)
     print(f"seam candidates neck={len(neck_ids)} calf={len(calf_ids)}")
 
     seams = []  # (graft_idx, robin_vt)
@@ -716,6 +898,15 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
     def ring_targets(pred):
         ids = [int(p) for p in keep_ids if pred(body["pos"][p])]
         return ids
+
+    # Prefer the actual kept/unkept edge so the weld follows the native cut.
+    edge_count = defaultdict(int)
+    for a, b, c in body["tris"]:
+        pa, pb, pc = int(body["vt_point"][a]), int(body["vt_point"][b]), int(body["vt_point"][c])
+        for u, v in ((pa, pb), (pb, pc), (pc, pa)):
+            if keep_pts[u] != keep_pts[v]:
+                edge_count[u if keep_pts[u] else v] += 1
+    knee_edge = [p for p in edge_count if keep_pts[p] and body["pos"][p, 1] < 0.70]
 
     def snap_ring(graft_ids, native_ids, uv_fallback, max_dist):
         """Match a graft boundary to a native ring by angle so the weld cannot collapse."""
@@ -750,8 +941,9 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         return snapped
 
     neck_native = ring_targets(lambda p: p[1] > 1.275 and abs(p[0]) < 0.12)
-    calf_l = ring_targets(lambda p: 0.49 <= p[1] <= 0.54 and p[0] > 0.03)
-    calf_r = ring_targets(lambda p: 0.49 <= p[1] <= 0.54 and p[0] < -0.03)
+    calf_l = [p for p in knee_edge if body["pos"][p, 0] > 0.03] or ring_targets(lambda p: (WELD_Y - 0.025) <= p[1] <= (WELD_Y + 0.020) and p[0] > 0.03)
+    calf_r = [p for p in knee_edge if body["pos"][p, 0] < -0.03] or ring_targets(lambda p: (WELD_Y - 0.025) <= p[1] <= (WELD_Y + 0.020) and p[0] < -0.03)
+    print(f"native knee edge L={len(calf_l)} R={len(calf_r)}")
     n_neck = snap_ring(neck_ids, neck_native, SKIN_TORSO, 0.090)
     n_calf = snap_ring([i for i in calf_ids if pos[i, 0] > 0.0], calf_l, SKIN_TORSO, 0.090)
     n_calf += snap_ring([i for i in calf_ids if pos[i, 0] < 0.0], calf_r, SKIN_TORSO, 0.090)
@@ -771,23 +963,40 @@ def snap_seams(pos, nrm, uv, tris, body, keep_pts, tex):
         q.append(g)
     while q:
         i = q.popleft()
-        if dist[i] >= 4:
+        if dist[i] >= 8:
             continue
         for j in adj[i]:
             if dist[j] < 0:
                 dist[j] = dist[i] + 1
                 q.append(j)
-    # Laplacian smooth rings 1..3
-    for ring in range(1, 4):
+    # Laplacian smooth rings 1..7 so the knee join cannot shelf or zigzag.
+    for ring in range(1, 8):
         nxt = pos.copy()
         for i in range(len(pos)):
             if dist[i] != ring or not adj[i]:
                 continue
             avg = np.mean(pos[adj[i]], axis=0)
-            t = 0.35 * (1.0 - (ring - 1) / 3.0)
+            t = 0.42 * (1.0 - (ring - 1) / 7.0)
             nxt[i] = pos[i] * (1.0 - t) + avg * t
         pos = nxt
     return pos, uv, seams
+
+
+def match_seam_weights(pos, bones, wgts, seams, body):
+    """Give knee-seam neighborhoods the native calf weights so idle flexion cannot open a ridge."""
+    seam = {g for g, _ in seams if pos[g, 1] < 0.80}
+    if not seam:
+        return bones, wgts
+    # native point weights
+    for gi, rv in seams:
+        if gi not in seam:
+            continue
+        p = int(body["vt_point"][rv])
+        bones[gi] = body["bones"][p, :4]
+        ww = body["wgts"][p, :4].astype(np.float32)
+        s = float(ww.sum()) or 1.0
+        wgts[gi] = ww / s
+    return bones, wgts
 
 
 def remap_weights(bones, wgts, bone_map, body):
@@ -962,7 +1171,11 @@ def main():
     tris = np.array([t for t in tris if t[0] != t[1] and t[1] != t[2] and t[2] != t[0]], np.int32)
     print(f"welded donor verts -> {len(pos)} tris -> {len(tris)}")
 
-    pos, nrm, scale = align_donor_to_robin(pos, nrm, pmx_bones, body)
+    pos, nrm, scale, zshift = align_donor_to_robin(pos, nrm, pmx_bones, body)
+    pmx_neck = pmx_bone_head(pmx_bones, "首")
+    robin_neck = body["heads"][find_bone(body, "Bip001 Neck")]
+    pos, nrm = retarget_arms_to_robin(pos, nrm, bones, wgts, pmx_bones, bone_map, body, scale, pmx_neck, robin_neck, zshift)
+    pos = fit_legs_to_native(pos, body, keep_pts)
     nrm = rebuild_normals(pos, tris)
     pos, nrm, bones, wgts, tris = cut_graft(pos, nrm, bones, wgts, tris, body)
     pos, nrm, bones, wgts, tris = fill_accessory_holes(pos, nrm, bones, wgts, tris)
@@ -972,6 +1185,7 @@ def main():
     nrm = rebuild_normals(pos, tris)
     rb, rw = remap_weights(bones, wgts, bone_map, body)
     rb, rw = smooth_joint_weights(pos, rb, rw, body)
+    rb, rw = match_seam_weights(pos, rb, rw, seams, body)
     # re-check UVs after seam snap, including triangle centroids so interior
     # interpolation cannot leave the porcelain island.
     bad2 = 0

@@ -136,7 +136,7 @@ struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid, feet_vb_valid, body_vb_valid;
     float bg_rgba[4], render_scale, sharpen;
-    int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden;
+    int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vao_bare[2], vao_nude[2], vb_static, vb_dyn, ib, ib_shell, ib_bare, ib_shell_bare, ib_nude, ib_shell_nude, ubo_frame, ubo_mats[ROBIN_MAX_MAT];
@@ -144,9 +144,13 @@ struct DrawGL {
     BareBodyMesh body;
     GLuint vao_feet, vb_feet, ib_feet;
     GLuint vao_body, vb_body, ib_body;
+    uint32_t n_body_draw;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
+    uint8_t *hide_class;
+    uint32_t *ib_src, *sh_src;
+    const BodyPack *pk_ref;
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_taps_feet, loc_taps_feet_outline;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
 };
@@ -387,6 +391,193 @@ static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint i
     glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
+enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4 };
+
+static int bone_name_has(const BodyPack *pk, uint16_t bone, const char *key)
+{
+    if (!pk || bone == BODY_NO_BONE || bone >= pk->n_bones) return 0;
+    const char *nm = body_str(pk, pk->bones[bone].name);
+    return nm && strstr(nm, key);
+}
+
+static uint32_t uf_find(uint32_t *par, uint32_t x)
+{
+    while (par[x] != x) { par[x] = par[par[x]]; x = par[x]; }
+    return x;
+}
+
+static void classify_outfit(DrawGL *d, const BodyPack *pk)
+{
+    free(d->hide_class);
+    d->hide_class = (uint8_t *)calloc(pk->n_verts, 1);
+    if (!d->hide_class) return;
+
+    /* Face, eyes, brows, hair, earrings, and wings stay in every outfit state. */
+    for (uint32_t m = 2; m < pk->n_meshes; m++) {
+        const BodyMesh *me = &pk->meshes[m];
+        for (uint32_t v = 0; v < me->n_verts; v++) d->hide_class[me->vert0 + v] = HC_KEEP;
+    }
+
+    /* Body_2 is only the halo and the waist note brooch. Keep the halo. */
+    if (pk->n_meshes > 1) {
+        const BodyMesh *me = &pk->meshes[1];
+        uint32_t inf = pk->info->max_influences ? pk->info->max_influences : 4;
+        for (uint32_t v = 0; v < me->n_verts; v++) {
+            uint32_t gv = me->vert0 + v;
+            uint32_t gp = me->point0 + pk->vt_point[gv];
+            int note = 0;
+            for (uint32_t k = 0; k < inf; k++) {
+                if (pk->pt_wgt[gp * inf + k] > 0.15f && bone_name_has(pk, pk->pt_bone[gp * inf + k], "Note"))
+                    note = 1;
+            }
+            d->hide_class[gv] = note ? HC_NOTE : HC_KEEP;
+        }
+    }
+
+    if (pk->n_meshes == 0) return;
+    const BodyMesh *m0 = &pk->meshes[0];
+    uint32_t np = m0->n_points;
+    uint32_t *par = (uint32_t *)malloc((size_t)np * sizeof(uint32_t));
+    float *cmaxy = (float *)malloc((size_t)np * sizeof(float));
+    float *cmaxx = (float *)malloc((size_t)np * sizeof(float));
+    uint16_t *dom = (uint16_t *)malloc((size_t)np * sizeof(uint16_t));
+    int *votes = (int *)calloc(pk->n_bones ? pk->n_bones : 1, sizeof(int));
+    if (!par || !cmaxy || !cmaxx || !dom || !votes) { free(par); free(cmaxy); free(cmaxx); free(dom); free(votes); return; }
+    for (uint32_t i = 0; i < np; i++) { par[i] = i; cmaxy[i] = -1e9f; cmaxx[i] = 0.f; dom[i] = BODY_NO_BONE; }
+    for (uint32_t t = 0; t < m0->n_tris; t++) {
+        uint32_t p0 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 0]];
+        uint32_t p1 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 1]];
+        uint32_t p2 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 2]];
+        if (p0 >= np || p1 >= np || p2 >= np) continue;
+        uint32_t r0 = uf_find(par, p0), r1 = uf_find(par, p1), r2 = uf_find(par, p2);
+        if (r0 != r1) par[r1] = r0;
+        r0 = uf_find(par, p0); r2 = uf_find(par, p2);
+        if (r0 != r2) par[r2] = r0;
+    }
+    uint32_t inf = pk->info->max_influences ? pk->info->max_influences : 4;
+    for (uint32_t p = 0; p < np; p++) {
+        uint32_t r = uf_find(par, p);
+        float x = pk->pt_pos[(m0->point0 + p) * 3 + 0];
+        float y = pk->pt_pos[(m0->point0 + p) * 3 + 1];
+        if (y > cmaxy[r]) cmaxy[r] = y;
+        if (fabsf(x) > cmaxx[r]) cmaxx[r] = fabsf(x);
+    }
+    /* Dominant bone is voted per component after roots settle. */
+    uint8_t *cls = (uint8_t *)calloc(np, 1);
+    if (!cls) { free(par); free(cmaxy); free(cmaxx); free(dom); free(votes); return; }
+    for (uint32_t root = 0; root < np; root++) {
+        if (uf_find(par, root) != root) continue;
+        memset(votes, 0, (size_t)pk->n_bones * sizeof(int));
+        for (uint32_t p = 0; p < np; p++) {
+            if (uf_find(par, p) != root) continue;
+            uint32_t gp = m0->point0 + p;
+            uint16_t best = BODY_NO_BONE; float bw = -1.f;
+            for (uint32_t k = 0; k < inf; k++) {
+                float w = pk->pt_wgt[gp * inf + k];
+                if (w > bw) { bw = w; best = pk->pt_bone[gp * inf + k]; }
+            }
+            if (best < pk->n_bones) votes[best]++;
+        }
+        int bestc = 0; uint16_t bone = BODY_NO_BONE;
+        for (uint32_t b = 0; b < pk->n_bones; b++) if (votes[b] > bestc) { bestc = votes[b]; bone = (uint16_t)b; }
+        const char *nm = bone < pk->n_bones ? body_str(pk, pk->bones[bone].name) : "";
+        uint8_t kind = HC_OUTER;
+        if (cmaxy[root] < 0.220f) kind = HC_SHOE;
+        else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
+        else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
+        else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
+        cls[root] = kind;
+    }
+    uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
+    if (keep) {
+        for (uint32_t i = 0; i < ROBIN_BB_NKEEP; i++) {
+            uint32_t vt = (uint32_t)ROBIN_BB_KEEP_VT[i] + m0->vert0;
+            if (vt < pk->n_verts) keep[vt] = 1;
+        }
+    }
+    for (uint32_t v = 0; v < m0->n_verts; v++) {
+        uint32_t gv = m0->vert0 + v;
+        uint32_t p = pk->vt_point[gv];
+        if (p >= np) continue;
+        /* Only the baked porcelain neck and lower-calf verts stay. A Neck-weighted
+         * choker or collar is clothing and must hide with the outer layer. */
+        if (keep && keep[gv]) d->hide_class[gv] = HC_KEEP;
+        else d->hide_class[gv] = cls[uf_find(par, p)];
+    }
+    free(keep);
+    free(cls); free(par); free(cmaxy); free(cmaxx); free(dom); free(votes);
+}
+
+static int class_hidden(const DrawGL *d, uint8_t cls)
+{
+    if (!d || cls == HC_KEEP) return 0;
+    int full = d->outer_hidden && d->skirt_hidden;
+    if (cls == HC_SHOE) return d->shoes_hidden || full;
+    if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
+    if (cls == HC_OUTER) return d->outer_hidden || full;
+    if (cls == HC_SKIRT) return d->skirt_hidden || full;
+    return 0;
+}
+
+static void rebuild_outfit_ib(DrawGL *d)
+{
+    if (!d || !d->ib_src || !d->hide_class || !d->pk_ref) return;
+    const BodyPack *pk = d->pk_ref;
+    uint32_t *ib = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    uint32_t sh_alloc = d->n_shell_idx > 0 ? d->n_shell_idx : 3;
+    uint32_t *sh = (uint32_t *)calloc(sh_alloc, sizeof(uint32_t));
+    if (!ib || !sh) { free(ib); free(sh); return; }
+    memcpy(ib, d->ib_src, (size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    if (d->sh_src && d->n_shell_idx) memcpy(sh, d->sh_src, (size_t)d->n_shell_idx * sizeof(uint32_t));
+    for (uint32_t t = 0; t < pk->n_tris; t++) {
+        uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
+        if (i0 >= pk->n_verts || i1 >= pk->n_verts || i2 >= pk->n_verts) continue;
+        if (class_hidden(d, d->hide_class[i0]) || class_hidden(d, d->hide_class[i1]) || class_hidden(d, d->hide_class[i2])) {
+            ib[3*t+1] = i0; ib[3*t+2] = i0;
+        }
+    }
+    for (uint32_t t = 0; t + 2 < d->n_shell_idx; t += 3) {
+        uint32_t i0 = sh[t], i1 = sh[t+1], i2 = sh[t+2];
+        if (i0 >= pk->n_verts) continue;
+        if (class_hidden(d, d->hide_class[i0]) || (i1 < pk->n_verts && class_hidden(d, d->hide_class[i1]))
+            || (i2 < pk->n_verts && class_hidden(d, d->hide_class[i2]))) {
+            sh[t+1] = i0; sh[t+2] = i0;
+        }
+    }
+    if (d->ib_nude) glDeleteBuffers(1, &d->ib_nude);
+    if (d->ib_shell_nude) glDeleteBuffers(1, &d->ib_shell_nude);
+    d->ib_nude = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib, GL_STATIC_DRAW);
+    d->ib_shell_nude = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh, GL_STATIC_DRAW);
+    if (d->vao_nude[0]) {
+        setup_mesh_vao(d->vao_nude[0], d->vb_static, d->vb_dyn, d->ib_nude);
+        setup_mesh_vao(d->vao_nude[1], d->vb_static, d->vb_dyn, d->ib_shell_nude);
+    }
+    free(ib); free(sh);
+    d->shadow_valid = 0;
+    if (d->body.n_indices && d->ib_body) {
+        uint32_t *idx = (uint32_t *)malloc((size_t)d->body.n_indices * sizeof(uint32_t));
+        uint32_t n = 0;
+        if (idx) {
+            int full = d->outer_hidden && d->skirt_hidden;
+            for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
+                uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t+1], i2 = d->body.indices[t+2];
+                float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
+                float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
+                int arm = fabsf(x) > 0.17f;
+                int upper = arm || y > 0.96f;
+                int lower = !arm && y < 1.04f;
+                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower);
+                if (!keep) continue;
+                idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
+            }
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * sizeof(uint32_t)), idx, GL_STATIC_DRAW);
+            d->n_body_draw = n;
+            free(idx);
+        }
+    }
+}
+
 static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
 {
     size_t nv = pk->n_verts; d->n_verts = pk->n_verts; d->n_shell_idx = geom_count_shell_indices(pk);
@@ -412,6 +603,13 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     d->vb_dyn    = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 13 * sizeof(float)), d->dyn_cpu, GL_STREAM_DRAW);
     d->ib        = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell  = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
+
+    /* Snapshot the clothed index buffers before the shoe mask mutates them. */
+    d->pk_ref = pk;
+    d->ib_src = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    d->sh_src = (uint32_t *)calloc(sh_alloc, sizeof(uint32_t));
+    if (d->ib_src) memcpy(d->ib_src, ib_cpu, (size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    if (d->sh_src && d->n_shell_idx) memcpy(d->sh_src, sh_cpu, (size_t)d->n_shell_idx * sizeof(uint32_t));
 
     /* Build connected-component shoe-masked index buffers on Robin_Body_1 (zero jagged ankle cuts, straps intact) */
     uint8_t *is_shoe = (uint8_t *)calloc(nv, 1);
@@ -469,50 +667,13 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     d->ib_bare       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell_bare = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
 
-    /* Clothes-hidden index buffers: keep native neck/chest/calf skin, hide garments/gloves/shoes. */
-    {
-        uint8_t *keep = (uint8_t *)calloc(nv, 1);
-        uint32_t *ib_n = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
-        uint32_t *sh_n = (uint32_t *)calloc(sh_alloc, sizeof(uint32_t));
-        if (keep && ib_n && sh_n) {
-            for (uint32_t m = 0; m < pk->n_meshes; m++) {
-                const BodyMesh *me = &pk->meshes[m];
-                for (uint32_t k = 0; k < me->n_tris * 3; k++) ib_n[me->tri0 * 3 + k] = pk->tris[me->tri0 * 3 + k] + me->vert0;
-            }
-            if (d->n_shell_idx > 0) {
-                geom_pack_shell_ib(pk, sh_n);
-                for (int s = 0; s < d->sc.n_slots; s++) {
-                    const SlotDraw *sd = &d->sc.slots[s];
-                    if (sd->pass) for (uint32_t k = 0; k < sd->index_count; k++) sh_n[sd->index_start + k] += (uint32_t)sd->base_vertex;
-                }
-            }
-            if (pk->n_meshes > 0) {
-                const BodyMesh *m0 = &pk->meshes[0];
-                for (uint32_t i = 0; i < ROBIN_BB_NKEEP; i++) {
-                    uint32_t vt = (uint32_t)ROBIN_BB_KEEP_VT[i] + m0->vert0;
-                    if (vt < nv) keep[vt] = 1;
-                }
-                for (uint32_t t = 0; t < pk->n_tris; t++) {
-                    uint32_t i0 = ib_n[3*t], i1 = ib_n[3*t+1], i2 = ib_n[3*t+2];
-                    int body1 = (i0 >= m0->vert0 && i0 < m0->vert0 + m0->n_verts);
-                    int body2 = (pk->n_meshes > 1 && i0 >= pk->meshes[1].vert0 && i0 < pk->meshes[1].vert0 + pk->meshes[1].n_verts);
-                    if ((body1 && (!keep[i0] || !keep[i1] || !keep[i2])) || body2) {
-                        ib_n[3*t+1] = i0; ib_n[3*t+2] = i0;
-                    }
-                }
-                for (uint32_t t = 0; t + 2 < d->n_shell_idx; t += 3) {
-                    uint32_t i0 = sh_n[t], i1 = sh_n[t+1], i2 = sh_n[t+2];
-                    int body1 = (i0 >= m0->vert0 && i0 < m0->vert0 + m0->n_verts);
-                    if (body1 && (!keep[i0] || (i1 < nv && !keep[i1]) || (i2 < nv && !keep[i2]))) {
-                        sh_n[t+1] = i0; sh_n[t+2] = i0;
-                    }
-                }
-            }
-            d->ib_nude       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_n, GL_STATIC_DRAW);
-            d->ib_shell_nude = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_n, GL_STATIC_DRAW);
-        }
-        free(keep); free(ib_n); free(sh_n);
-    }
+    /* Outfit index buffers are rebuilt from per-vertex classes: shoes, outer, skirt, note brooch. */
+    classify_outfit(d, pk);
+    d->outer_hidden = 1;
+    d->skirt_hidden = 1;
+    rebuild_outfit_ib(d);
+    d->outer_hidden = 0;
+    d->skirt_hidden = 0;
 
     free(sv); free(ib_cpu); free(sh_cpu);
     glGenVertexArrays(3, d->vao);
@@ -559,6 +720,8 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
         glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
         glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+        d->n_body_draw = d->body.n_indices;
+        rebuild_outfit_ib(d);
     }
 
     d->ubo_frame = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(FrameCB), NULL, GL_DYNAMIC_DRAW);
@@ -763,6 +926,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_body) glDeleteVertexArrays(1, &d->vao_body);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
+    free(d->hide_class); free(d->ib_src); free(d->sh_src);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -878,25 +1042,42 @@ int draw_gl_mat_visible(const DrawGL *d, int mat_idx)
 void draw_gl_set_shoes_visible(DrawGL *d, int visible)
 {
     if (!d) return;
+    if (visible && d->clothes_hidden) return;
     d->shoes_hidden = visible ? 0 : 1;
-    if (!visible) { /* keep */ }
-    if (visible && d->clothes_hidden) d->shoes_hidden = 1;
     d->shadow_valid = 0;
+    rebuild_outfit_ib(d);
 }
 int draw_gl_shoes_visible(const DrawGL *d)
 {
     return (!d || !d->shoes_hidden) ? 1 : 0;
 }
+void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skirt)
+{
+    if (!d) return;
+    d->shoes_hidden = hide_shoes ? 1 : 0;
+    d->outer_hidden = hide_outer ? 1 : 0;
+    d->skirt_hidden = hide_skirt ? 1 : 0;
+    d->clothes_hidden = (d->outer_hidden && d->skirt_hidden) ? 1 : 0;
+    if (d->clothes_hidden) d->shoes_hidden = 1;
+    rebuild_outfit_ib(d);
+}
 void draw_gl_set_clothes_visible(DrawGL *d, int visible)
 {
     if (!d) return;
-    d->clothes_hidden = visible ? 0 : 1;
-    if (d->clothes_hidden) d->shoes_hidden = 1;
-    d->shadow_valid = 0;
+    if (visible) draw_gl_set_outfit(d, d->shoes_hidden && !d->clothes_hidden ? 1 : 0, 0, 0);
+    else draw_gl_set_outfit(d, 1, 1, 1);
 }
 int draw_gl_clothes_visible(const DrawGL *d)
 {
     return (!d || !d->clothes_hidden) ? 1 : 0;
+}
+int draw_gl_outer_visible(const DrawGL *d)
+{
+    return (!d || !d->outer_hidden) ? 1 : 0;
+}
+int draw_gl_skirt_visible(const DrawGL *d)
+{
+    return (!d || !d->skirt_hidden) ? 1 : 0;
 }
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
@@ -933,8 +1114,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->has_vb = 1; d->shadow_valid = 0; d->feet_vb_valid = 0; d->body_vb_valid = 0;
     }
 
-    int hide_clothes = d->clothes_hidden;
-    int hide_shoes = d->shoes_hidden || hide_clothes;
+    int hide_clothes = d->outer_hidden || d->skirt_hidden;
+    int hide_shoes = d->shoes_hidden || (d->outer_hidden && d->skirt_hidden);
     int draw_feet = (hide_shoes && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
     int draw_body = (hide_clothes && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     if (draw_feet && !d->feet_vb_valid) {
@@ -995,7 +1176,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (draw_body) {
             glUseProgram(d->prog[P_FEET_SHADOW]);
             glBindVertexArray(d->vao_body);
-            glDrawElements(GL_TRIANGLES, (GLsizei)d->body.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
         }
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         memcpy(d->last_light, fcb.light, sizeof d->last_light); d->shadow_valid = 1;
@@ -1034,7 +1215,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glUseProgram(d->prog[P_FEET]);
         if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
         glBindVertexArray(d->vao_body);
-        glDrawElements(GL_TRIANGLES, (GLsizei)d->body.n_indices, GL_UNSIGNED_INT, (const void *)0);
+        glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
     }
 
     if (d->n_shell_idx > 0) {
@@ -1059,7 +1240,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
             glUseProgram(d->prog[P_FEET_OUTLINE]);
             if (d->loc_taps_feet_outline >= 0) glUniform1i(d->loc_taps_feet_outline, d->profile.shadow_taps);
             glBindVertexArray(d->vao_body);
-            glDrawElements(GL_TRIANGLES, (GLsizei)d->body.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
         }
     }
 
