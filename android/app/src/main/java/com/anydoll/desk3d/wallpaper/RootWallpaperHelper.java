@@ -15,17 +15,21 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 
 /**
- * uid=0 helper launched by app_process64. Binds DollWallpaperService to home and lock.
+ * Helper launched by app_process64. Binder calls run as uid=1000 (system) so
+ * callingPackage "android" passes AOSP enforcePackageBelongsToUid.
  *
  * Honor WIN RT / Android 17 IWallpaperManager:
  *   setWallpaperComponentChecked(WallpaperDescription, String, int which, int userId)
  *   setWallpaperComponent(ComponentName)  // AOSP: system/home only
  *
- * AOSP WallpaperManagerService.getWallpaperSafeLocked():
- *   which == FLAG_LOCK -> mLockWallpaperMap
- *   otherwise          -> mWallpaperMap (system/home)
- * FLAG_BOTH updates the system map and only drops the lock map if that bind succeeds.
- * A successful home bind with mWhich=1 means lock was never written.
+ * AOSP isWallpaperSupported(callingPackage) throws IllegalArgumentException when
+ * callingPackage does not belong to Binder.getCallingUid(). uid=0 with "android"
+ * (uid=1000) always fails that check, which is why v3.8.7 fell back to home-only
+ * setWallpaperComponent and left the lock screen on ImageWallpaper.
+ *
+ * AOSP FLAG_BOTH updates mWallpaperMap to mWhich=3 and, on a successful bind,
+ * clears the lock bitmap and removes mLockWallpaperMap so one live engine serves
+ * both home and the native lock screen.
  */
 public final class RootWallpaperHelper {
     private static final int FLAG_SYSTEM = 1;
@@ -44,7 +48,16 @@ public final class RootWallpaperHelper {
         }
         String mode = args[0];
         try {
+            /* Hidden-API exemption needs uid=0. Drop to system only after that, and
+             * before any IWallpaperManager call. */
             exemptHiddenApis();
+            dropToSystemUid();
+            System.out.println("HELPER_UID=" + android.os.Process.myUid());
+            if (android.os.Process.myUid() != 1000) {
+                System.out.println("ERR=helper_uid_not_system:" + android.os.Process.myUid());
+                System.exit(7);
+                return;
+            }
             Object wm = getIWallpaperManager();
             if (wm == null) {
                 System.out.println("ERR=no_wallpaper_service");
@@ -70,44 +83,48 @@ public final class RootWallpaperHelper {
                 System.out.println("APPLY_TARGET=" + cn.flattenToString());
                 dumpLiveState(wm);
 
-                /* Bind home and lock as separate which values. FLAG_BOTH is not a lock-map write
-                 * unless the system bind succeeds and WMS then drops mLockWallpaperMap. On this
-                 * MagicOS build the observed result was mWhich=1, so lock must be addressed alone. */
-                String sysSig = trySetLiveWallpaper(wm, cn, FLAG_SYSTEM);
-                System.out.println("BIND_SYSTEM=" + sysSig);
-                sleepMs(200);
-                dumpLiveState(wm);
-
-                String lockSig = trySetLiveWallpaper(wm, cn, FLAG_LOCK);
-                System.out.println("BIND_LOCK=" + lockSig);
+                /* uid=1000 + callingPackage "android". FLAG_BOTH updates the system map to
+                 * mWhich=3 and, on success, detaches the static lock ImageWallpaper so one
+                 * live engine serves home and the native lock screen. */
+                String bothSig = trySetLiveWallpaper(wm, cn, FLAG_BOTH);
+                System.out.println("BIND_BOTH=" + bothSig);
                 sleepMs(250);
                 dumpLiveState(wm);
 
+                String lockSig = null;
                 if (!lockIsLive(wm, cn)) {
-                    System.out.println("LOCK_STILL_STATIC_AFTER_FLAG_LOCK=1");
-                    /* AOSP clearWallpaper(FLAG_LOCK) rebinds the current system wallpaper to both
-                     * screens. After a successful home live bind, that makes lock show the same
-                     * live engine instead of the leftover ImageWallpaper bitmap. */
-                    boolean cleared = tryClearLock(wm);
-                    System.out.println("CLEAR_LOCK_TO_SHARE_HOME=" + cleared);
+                    System.out.println("LOCK_STILL_STATIC_AFTER_FLAG_BOTH=1");
+                    lockSig = trySetLiveWallpaper(wm, cn, FLAG_LOCK);
+                    System.out.println("BIND_LOCK=" + lockSig);
                     sleepMs(250);
                     dumpLiveState(wm);
                 }
 
                 if (!lockIsLive(wm, cn)) {
-                    String lockAgain = trySetLiveWallpaper(wm, cn, FLAG_LOCK);
-                    System.out.println("REBIND_LOCK=" + lockAgain);
-                    sleepMs(200);
-                    String bothSig = trySetLiveWallpaper(wm, cn, FLAG_BOTH);
-                    System.out.println("REBIND_BOTH=" + bothSig);
+                    boolean cleared = tryClearLock(wm);
+                    System.out.println("CLEAR_LOCK_TO_SHARE_HOME=" + cleared);
                     sleepMs(250);
+                    dumpLiveState(wm);
+                    String bothAgain = trySetLiveWallpaper(wm, cn, FLAG_BOTH);
+                    System.out.println("REBIND_BOTH=" + bothAgain);
+                    sleepMs(250);
+                    dumpLiveState(wm);
+                    if (bothSig == null) bothSig = bothAgain;
+                }
+
+                String sysSig = null;
+                String sysInfo = tryGetInfo(wm, FLAG_SYSTEM);
+                if (sysInfo == null || !sysInfo.contains(cn.getClassName())) {
+                    sysSig = trySetLiveWallpaper(wm, cn, FLAG_SYSTEM);
+                    System.out.println("BIND_SYSTEM_FALLBACK=" + sysSig);
+                    sleepMs(200);
                     dumpLiveState(wm);
                 }
 
                 boolean lockLive = lockIsLive(wm, cn);
                 System.out.println("LOCK_LIVE_BOUND=" + lockLive);
-                if (sysSig != null || lockSig != null) {
-                    System.out.println("OK_METHOD=sys=" + sysSig + ",lock=" + lockSig);
+                if (bothSig != null || lockSig != null || sysSig != null) {
+                    System.out.println("OK_METHOD=both=" + bothSig + ",lock=" + lockSig + ",sys=" + sysSig);
                     System.exit(0);
                 }
                 System.out.println("ERR=no_matching_setWallpaperComponent");
@@ -127,6 +144,23 @@ public final class RootWallpaperHelper {
             System.out.println("ERR=" + t.getClass().getSimpleName() + ":" + t.getMessage());
             t.printStackTrace(System.out);
             System.exit(1);
+        }
+    }
+
+    private static void dropToSystemUid() {
+        int uid = android.os.Process.myUid();
+        System.out.println("HELPER_UID_BEFORE=" + uid);
+        if (uid == 1000) return;
+        if (uid != 0) {
+            System.out.println("DROP_UID_SKIPPED=not_root");
+            return;
+        }
+        try {
+            android.system.Os.setgid(1000);
+            android.system.Os.setuid(1000);
+            System.out.println("DROP_UID_AFTER=" + android.os.Process.myUid());
+        } catch (Throwable t) {
+            logFail("Os.setuid(1000)", t);
         }
     }
 
@@ -156,7 +190,7 @@ public final class RootWallpaperHelper {
     }
 
     private static void logAllowed(Object wm) {
-        for (String pkg : new String[]{"android", "root"}) {
+        for (String pkg : new String[]{"android"}) {
             try {
                 Method supported = wm.getClass().getMethod("isWallpaperSupported", String.class);
                 Method allowed = wm.getClass().getMethod("isSetWallpaperAllowed", String.class);
@@ -169,7 +203,7 @@ public final class RootWallpaperHelper {
     }
 
     private static boolean tryClearLock(Object wm) {
-        String[] pkgs = {"android", "root"};
+        String[] pkgs = {"android"};
         for (String pkg : pkgs) {
             try {
                 Method m = wm.getClass().getMethod("clearWallpaper", String.class, int.class, int.class);
@@ -285,7 +319,7 @@ public final class RootWallpaperHelper {
 
     private static String trySetLiveWallpaper(Object wm, ComponentName cn, int which) {
         Class<?> cls = wm.getClass();
-        String[] callers = {"android", "root"};
+        String[] callers = {"android"};
 
         try {
             Object desc = buildDescription(cn);
@@ -311,7 +345,7 @@ public final class RootWallpaperHelper {
                                 + " [void method; success means no exception]");
                         sleepMs(120);
                         dumpLiveState(wm);
-                        if (which == FLAG_LOCK && lockIsLive(wm, cn)) {
+                        if ((which == FLAG_LOCK || which == FLAG_BOTH) && lockIsLive(wm, cn)) {
                             return "setWallpaperComponentChecked(WallpaperDescription," + pkg + "," + which + ",0)";
                         }
                         if (which == FLAG_SYSTEM) {
@@ -322,6 +356,8 @@ public final class RootWallpaperHelper {
                             System.out.println("VERIFY_FAIL system bind which=" + which + " INFO_SYS=" + sysInfo);
                         } else if (which == FLAG_LOCK || which == FLAG_BOTH) {
                             System.out.println("VERIFY_FAIL lock bind which=" + which
+                                    + " LOCK_EXISTS=" + callBool(wm, "lockScreenWallpaperExists", new Class<?>[0])
+                                    + " INFO_SYS=" + tryGetInfo(wm, FLAG_SYSTEM)
                                     + " INFO_LOCK=" + tryGetInfo(wm, FLAG_LOCK)
                                     + " STATIC_LOCK=" + callBool(wm, "isStaticWallpaper", new Class<?>[]{int.class}, FLAG_LOCK));
                         }
