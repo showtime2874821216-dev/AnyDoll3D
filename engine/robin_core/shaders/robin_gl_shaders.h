@@ -392,7 +392,7 @@ static const char *const ROBIN_GL_FS_RESOLVE =
     "    /* v3.9.23: screen-space silhouette outline. No vertex extrusion => no black hull wedges. */\n"
     "    if (u_so.w > 0.001) {\n"
     "        float dbg = distance(c, u_so.rgb);\n"
-    "        vec2 e1 = vec2(inv_sz.x, 0.0), e2 = vec2(0.0, inv_sz.y);\n"
+    "        vec2 e1 = vec2(inv_sz.x * 2.2, 0.0), e2 = vec2(0.0, inv_sz.y * 2.2);\n" // v3.9.26: 2.2px halo, visible at phone screenshot scale
     "        float nbg = min(min(distance(texture(t_color, uv + e1).rgb, u_so.rgb),\n"
     "                           distance(texture(t_color, uv - e1).rgb, u_so.rgb)),\n"
     "                        min(distance(texture(t_color, uv + e2).rgb, u_so.rgb),\n"
