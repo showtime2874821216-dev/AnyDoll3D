@@ -12,6 +12,7 @@
 #include <string.h>
 
 #define ROBIN_BB_STRIDE_F 13u /* pos(3), nrm(3), sdir(3), uv(2), blush(1), ow(1) */
+#define ROBIN_BB_NECK_PATCH_VERTS 312u
 
 typedef struct BareBodyVert {
     float pos[3];
@@ -129,6 +130,93 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             v->wgt[0] = 1.0f;
         }
     }
+    /* v3.9.30: the 1.51 Body/脖子 islands were authored for a model whose high
+     * collar covers the front of the throat.  Once the collar is removed, the
+     * rear half-tube remains but low side views see straight through the open
+     * front.  Complete that real anatomical volume with a smooth, outward
+     * facing elliptical tube tucked into the trapezius below and the jaw
+     * above.  It uses the native porcelain swatch and blends Neck -> Head with
+     * the same Spine2 base weights as the surrounding graft. */
+    {
+        enum { NECKP_SEG = 24, NECKP_RINGS = 14 };
+        static const float ring[NECKP_RINGS][4] = {
+            /* y, z-center, x-radius, z-radius */
+            {1.175f,  0.028f, 0.070f, 0.070f},
+            {1.195f,  0.035f, 0.066f, 0.062f},
+            {1.220f,  0.042f, 0.062f, 0.057f},
+            {1.245f,  0.047f, 0.060f, 0.053f},
+            {1.265f,  0.049f, 0.056f, 0.050f},
+            {1.282f,  0.048f, 0.052f, 0.048f},
+            {1.298f,  0.043f, 0.049f, 0.047f},
+            {1.314f,  0.032f, 0.047f, 0.046f},
+            {1.330f,  0.016f, 0.046f, 0.045f},
+            {1.346f,  0.000f, 0.046f, 0.044f},
+            {1.360f, -0.010f, 0.048f, 0.043f},
+            {1.375f, -0.012f, 0.050f, 0.042f},
+            {1.390f, -0.010f, 0.051f, 0.041f},
+            {1.405f, -0.008f, 0.048f, 0.039f}
+        };
+        const uint32_t basev = m->n_verts;
+        const uint32_t addv = (uint32_t)(NECKP_SEG * NECKP_RINGS);
+        const uint32_t addi = (uint32_t)((NECKP_RINGS - 1) * NECKP_SEG * 6);
+        BareBodyVert *nv = (BareBodyVert *)realloc(m->verts, (size_t)(basev + addv) * sizeof(BareBodyVert));
+        uint32_t *ni = (uint32_t *)realloc(m->indices, (size_t)(m->n_indices + addi) * sizeof(uint32_t));
+        if (nv && ni) {
+            m->verts = nv;
+            m->indices = ni;
+            for (uint32_t r = 0; r < NECKP_RINGS; r++) {
+                float t = (ring[r][0] - ring[0][0]) / (ring[NECKP_RINGS - 1][0] - ring[0][0]);
+                float ts = t * t * (3.0f - 2.0f * t);
+                float hs = t <= 0.30f ? 0.0f : (t >= 0.84f ? 1.0f : (t - 0.30f) / 0.54f);
+                hs = hs * hs * (3.0f - 2.0f * hs);
+                float sp = t >= 0.42f ? 0.0f : (0.42f - t) / 0.42f;
+                sp = sp * sp * (3.0f - 2.0f * sp) * 0.45f;
+                float wneck = 1.0f - sp - hs;
+                if (wneck < 0.0f) wneck = 0.0f;
+                for (int s = 0; s < NECKP_SEG; s++) {
+                    float a = 6.28318530718f * (float)s / (float)NECKP_SEG;
+                    float sa = sinf(a), ca = cosf(a);
+                    BareBodyVert *v = &m->verts[basev + (uint32_t)r * NECKP_SEG + (uint32_t)s];
+                    memset(v, 0, sizeof *v);
+                    v->pos[0] = ring[r][2] * sa;
+                    v->pos[1] = ring[r][0];
+                    v->pos[2] = ring[r][1] + ring[r][3] * ca;
+                    /* Ellipse gradient; the slight upward flare follows the neck. */
+                    float ax = sa / ring[r][2];
+                    float az = ca / ring[r][3];
+                    float al = sqrtf(ax * ax + az * az);
+                    v->nrm[0] = ax / al;
+                    v->nrm[1] = 0.10f + 0.08f * ts;
+                    v->nrm[2] = az / al;
+                    float nl = sqrtf(v->nrm[0] * v->nrm[0] + v->nrm[1] * v->nrm[1] + v->nrm[2] * v->nrm[2]);
+                    v->nrm[0] /= nl; v->nrm[1] /= nl; v->nrm[2] /= nl;
+                    /* Plain-body UV island (< 1.0): v3.9.30 routes it through the
+                     * natural FS_BODY skin path together with the 1.51 chest. */
+                    v->uv[0] = 0.3110246f;
+                    v->uv[1] = 0.7298695f;
+                    v->blush = 0.0f;
+                    v->ow = 0.0f;
+                    v->bone[0] = 78; v->bone[1] = 79; v->bone[2] = 33; v->bone[3] = -1;
+                    v->wgt[0] = wneck; v->wgt[1] = hs; v->wgt[2] = sp; v->wgt[3] = 0.0f;
+                }
+            }
+            uint32_t in = m->n_indices;
+            for (uint32_t r = 0; r + 1 < NECKP_RINGS; r++) {
+                for (int s = 0; s < NECKP_SEG; s++) {
+                    uint32_t a = basev + r * NECKP_SEG + (uint32_t)s;
+                    uint32_t b = basev + r * NECKP_SEG + (uint32_t)((s + 1) % NECKP_SEG);
+                    uint32_t c = a + NECKP_SEG, d = b + NECKP_SEG;
+                    m->indices[in++] = a; m->indices[in++] = b; m->indices[in++] = c;
+                    m->indices[in++] = b; m->indices[in++] = d; m->indices[in++] = c;
+                }
+            }
+            m->n_verts += addv;
+            m->n_indices = in;
+            float *nd = (float *)realloc(m->dyn_cpu, (size_t)m->n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
+            if (nd) m->dyn_cpu = nd;
+        }
+    }
+
     /* v3.9.28: neck mirror fill. The 1.51 neck shell only occupies z <= 0.023; the other side
      * of the throat is an open hole in 3/4 side views. Add a z-mirrored copy of the neck
      * triangles so both sides of the throat are covered. */

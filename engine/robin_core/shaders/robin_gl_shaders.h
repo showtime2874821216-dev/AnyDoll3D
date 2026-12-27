@@ -357,6 +357,7 @@ static const char *const ROBIN_GL_FS_NORM =
 static const char *const ROBIN_GL_FS_RESOLVE =
     "uniform sampler2D t_color; uniform vec4 u_resolve; /* x: sharpen_amt, y: do_srgb, z: render_scale, w: keep_alpha */\n"
     "uniform sampler2D t_norm; /* v3.9.28: view-space normal G-buffer */\n"
+    "uniform float u_inner_line; /* v3.9.30: full-donor skin uses softer internal contours */\n"
     "uniform vec4 u_so; /* rgb: background linear color, w: silhouette outline strength (0=off) */\n"
     "layout(location=0) out vec4 frag_color;\n"
     "vec3 srgb_oetf(vec3 c) {\n"
@@ -423,7 +424,7 @@ static const char *const ROBIN_GL_FS_RESOLVE =
     "        vec3 ny0 = texture(t_norm, uv - vec2(0.0, pxs.y)).xyz * 2.0 - 1.0;\n"
     "        float dn = max(max(length(nx1 - n0), length(nx0 - n0)), max(length(ny1 - n0), length(ny0 - n0)));\n"
     "        float nline = smoothstep(0.045, 0.16, dn) * (1.0 - edge) * step(0.045, dbg);\n"
-    "        c = mix(c, vec3(0.075, 0.045, 0.070), nline * 0.72);\n"
+    "        c = mix(c, vec3(0.075, 0.045, 0.070), nline * u_inner_line);\n"
     "    }\n"
 
     "    float a = keep_a ? clamp(center.a, 0.0, 1.0) : 1.0;\n"

@@ -1,0 +1,64 @@
+AnyDoll3D — 内置描边渲染与开源许可说明
+版本 3.9.30 / Open-source notices
+============================================================
+
+一、APK 内实际使用的描边实现
+
+AnyDoll3D 的二次元描边完全在当前 APK 内实时计算，不依赖联网下载插件：
+
+1. 外轮廓：屏幕空间背景色差分环（4 个输出像素半径），对角色与背景交界的
+   外轮廓着色；它不靠挤出黑色壳层，因此不会产生壳层尖刺或黑楔。
+2. 内描线：正常 G-buffer 边缘检测。渲染器把身体表面的法线写入离屏纹理，
+   在解析/锐化阶段比较中心像素与四邻域法线差，对胸下缘、裆部、肢体交叠等
+   内部轮廓着色；最终与 CAS 锐化和超采样下采样一起输出。
+3. 两部分都在 Robin 原生 OpenGL ES 3 管线中执行，随 APK 离线可用；设置页
+   “开源描边与许可”可随时在应用内查看本说明。
+
+上述着色器、GL 管线接入和参数为 AnyDoll3D 自研实现。下列开源项目仅作为
+算法与美术方向参考，APK 没有打包或复制其源码、着色器文件或运行库。
+
+二、算法研究参考
+
+• lilToon
+  https://github.com/lilxyzw/lilToon
+  参考方向：卡通材质的多层轮廓、法线与描边分离。
+  许可证：MIT License，Copyright (c) 2020-2024 lilxyzw。
+
+• three.js
+  https://github.com/mrdoob/three.js
+  参考方向：屏幕空间轮廓/边缘检测的通行做法。
+  许可证：MIT License，Copyright © 2010-2026 three.js authors。
+
+MIT License（适用于上述参考项目的许可条款）：
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+三、Robin in C 原生渲染核心
+
+本 APK 的离线原生渲染核心基于 Robin in C 项目及其贡献者的工作。
+Copyright 2026 maracchi-konoenmuda and contributors。
+项目原有源代码采用 Apache License 2.0；原仓库的 NOTICE 同时说明，角色
+模型、绑定、动作、贴图和参考着色器等第三方游戏素材不属于 Apache-2.0，
+仅用于非商业同人、教育与实时渲染研究，相关权利归原权利人所有。
+许可证：https://www.apache.org/licenses/LICENSE-2.0
+
+四、开发期工具（不在 APK 内运行）
+
+开发验证阶段使用过以下开源工具检查/试验拓扑；它们没有作为 APK 的运行
+依赖或随附插件：
+• mmdTransplant 0.3.3（MIT），https://github.com/RuomuAnshi/mmdTransplant
+• PyMeshLab / trimesh（各自的开源许可证），仅用于离线网格诊断。
+

@@ -43,6 +43,9 @@ import com.anydoll.desk3d.model.ModelLibraryManager.VmdEntry;
 import com.anydoll.desk3d.wallpaper.DollWallpaperService;
 import com.anydoll.desk3d.wallpaper.RootWallpaperApplier;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -535,7 +538,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int np = renderer.getPartCount();
             sheetTitle.setText("NSFW 脱衣 / 图层显隐 (" + np + " 层)");
             TextView tip = new TextView(this);
-            tip.setText("一键脱衣：Robin 原版头/发 + 1.51 素体。1.51上臂 + 原版完整手套；只脱鞋=原版小腿 + 焊接裸足；外轮廓 4px + normal G-buffer 内部描线（胸/裆/四肢）；颈部保留原版领饰 + 镜像颈补片；头保持原高度。");
+            tip.setText("一键脱衣：切换为完整的 1.51 连续素体（身体、头、发统一来源），停用与它不相容的原版领饰/领口/手套叠层；平滑连续颈柱补片；外轮廓 4px + normal G-buffer 内部描线（胸/裆/四肢）。只脱鞋仍为原版小腿 + 焊接裸足。");
             tip.setTextColor(0xFF9AB0D4);
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tip.setPadding(0, 0, 0, dp(6));
@@ -730,7 +733,37 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     },
                     "桌面双击: " + doubleTapName(options.wpDoubleTapAction), () -> options.wpDoubleTapAction = (options.wpDoubleTapAction + 1) % 3
             );
+            TextView noticesBtn = makeActionRowBtn("📜 开源描边与许可说明（随 APK 离线内置）", 0xFF28375E);
+            noticesBtn.setOnClickListener(v -> showOpenSourceNotices());
+            sheetBody.addView(noticesBtn);
         }
+    }
+
+    /** Shows the notices bundled in assets without requiring network access. */
+    private void showOpenSourceNotices() {
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                getAssets().open("OPEN_SOURCE_NOTICES.txt"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = in.readLine()) != null) text.append(line).append('\n');
+        } catch (Throwable t) {
+            text.append("许可文本读取失败：").append(t.getMessage());
+        }
+        TextView body = new TextView(this);
+        body.setText(text.toString());
+        body.setTextColor(0xFFEAF2FF);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        body.setLineSpacing(0f, 1.12f);
+        body.setPadding(dp(16), dp(12), dp(16), dp(12));
+        body.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        sv.setBackgroundColor(0xFF0B1222);
+        new AlertDialog.Builder(this)
+                .setTitle("开源描边与许可")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 
     private void addSettingToggleRow(String l1, Runnable a1, String l2, Runnable a2) {
@@ -1266,7 +1299,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.setPartVisible(renderer.getPartCount() - 1, false);
             }
             ModelLibraryManager.saveOptions(this, options);
-            showFeedback("已隐藏服装：原版头/颈饰/手套保留 + 1.51 素体（同步至动态壁纸）");
+            showFeedback("已切换完整 1.51 连续素体 + 连续颈柱补片（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
             if (renderer.getPartCount() > 3) renderer.setPartVisible(renderer.getPartCount() - 4, false);

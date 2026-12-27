@@ -93,7 +93,7 @@ static int qa_hide_all_native(void);
       X(GLuint,CreateProgram,(void)) X(void,DeleteProgram,(GLuint)) X(void,AttachShader,(GLuint,GLuint)) X(void,LinkProgram,(GLuint)) \
       X(void,GetProgramiv,(GLuint,GLenum,GLint*)) X(void,GetProgramInfoLog,(GLuint,GLsizei,GLsizei*,GLchar*)) X(void,UseProgram,(GLuint)) \
       X(GLint,GetUniformLocation,(GLuint,const GLchar*)) X(GLuint,GetUniformBlockIndex,(GLuint,const GLchar*)) \
-      X(void,UniformBlockBinding,(GLuint,GLuint,GLuint)) X(void,Uniform1i,(GLint,GLint)) X(void,Uniform4f,(GLint,GLfloat,GLfloat,GLfloat,GLfloat)) \
+      X(void,UniformBlockBinding,(GLuint,GLuint,GLuint)) X(void,Uniform1i,(GLint,GLint)) X(void,Uniform1f,(GLint,GLfloat)) X(void,Uniform4f,(GLint,GLfloat,GLfloat,GLfloat,GLfloat)) \
       X(void,DrawElements,(GLenum,GLsizei,GLenum,const void*)) X(void,DrawArrays,(GLenum,GLint,GLsizei))
   #define X_DECL(r, n, a) static r (ROBIN_GL_API *gl##n) a;
   ROBIN_GL_PROCS(X_DECL)
@@ -134,7 +134,7 @@ static int qa_hide_all_native(void);
 #include "robin_bare_feet.h"
 #include "robin_bare_body.h"
 
-enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_COUNT };
+enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BODY_DONOR, P_COUNT };
 
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
@@ -148,9 +148,13 @@ struct DrawGL {
     BareBodyMesh body;
     GLuint vao_feet, vb_feet, ib_feet;
     GLuint vao_body, vb_body, ib_body, vao_body_outline, ib_body_outline;
+    /* v3.9.30: full-undress donor draw split by UV island.  The 1.51 skin shell
+     * (uv.x < 1) is shaded by the natural FS_BODY skin path; the appended donor
+     * head/hair atlas islands (uv.x >= 1) are shaded by FS_FEET (t_head). */
+    GLuint vao_body_atlas, ib_body_atlas;
     GLuint ib_neck; uint32_t n_neck_idx;
     GLuint ib_shadow_non_nc; /* nude shadow index without HC_NECK to avoid blocky ribbon shadow */
-    uint32_t n_body_draw, n_body_outline;
+    uint32_t n_body_draw, n_body_outline, n_body_atlas_draw;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
@@ -159,8 +163,8 @@ struct DrawGL {
     int outfit_dirty, neck_flat;
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
-    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline;
-    GLint loc_resolve_norm;
+    GLint loc_taps_body, loc_taps_body_donor, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline;
+    GLint loc_resolve_norm, loc_inner_line;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb; int norm_w, norm_h; /* v3.9.28 normal G-buffer */
 };
@@ -353,7 +357,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 oc = (Vv > 0.0 ? c * (v2 / Vv) : vec3(0.0)) * z_outline[zi].rgb;\n"
         "    frag_color = vec4(oc * POST_OUTLINE_TINT * LIGHT_NORM + oc * ENTITY_AMBIENT, 1.0);\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[18] = {
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[19] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -367,18 +371,19 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_FRAGMENT_SHADER, 3, "fs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_FLOOR, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_feet",  {h, ROBIN_GL_UBO_FRAME, VS_FEET, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_BODY}}, /* v3.9.27: welded bare feet use the exact FS_BODY skin path => no tone band at ankle */
+        {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET}}, /* donor body/head authored atlas */
         {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}},
-        {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}}
+        {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 5, "fs_fskin", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_BODY}} /* welded bare feet keep the exact FS_BODY skin path */
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
-        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}
+        {12,18,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}, {12,13,"body_donor"}
     };
-    GLuint sh[18] = {0}; int rc = -1;
-    for (int i = 0; i < 18; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[19] = {0}; int rc = -1;
+    for (int i = 0; i < 19; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body         = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
@@ -386,11 +391,13 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_resolve           = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
     d->loc_resolve_so        = glGetUniformLocation(d->prog[P_RESOLVE], "u_so");
     d->loc_resolve_norm      = glGetUniformLocation(d->prog[P_RESOLVE], "t_norm");
+    d->loc_inner_line        = glGetUniformLocation(d->prog[P_RESOLVE], "u_inner_line");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
+    d->loc_taps_body_donor   = glGetUniformLocation(d->prog[P_BODY_DONOR], "u_shadow_taps");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
     rc = 0;
 end:
-    for (int i = 0; i < 18; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 19; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -565,9 +572,14 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
 static int class_hidden(const DrawGL *d, uint8_t cls)
 {
     if (!d) return 0;
+    /* Full undress owns one continuous 1.51 body, including its own head and
+     * neck.  Keeping any native head/neck/glove islands over that mesh causes
+     * the collar lining, throat pillar and arm/torso overlaps seen in the
+     * mixed-head builds. */
+    if (d->outer_hidden && d->skirt_hidden) return 1;
     if (cls == HC_GLOVE) return 0; /* original gloves always overlay the 1.51 body */
     if (cls == HC_KEEP || cls == HC_NECK) return 0; /* original head and neck/decor stay in every state */
-    int full = d->outer_hidden && d->skirt_hidden;
+    int full = 0;
     /* Head/hair + original gloved hands are returned above before this point, so a
      * full-undressed frame now shows the original Robin head over the 1.51 body. */
     if (full) return 1;
@@ -900,13 +912,45 @@ static void rebuild_outfit_ib(DrawGL *d)
     free(shadow_non_nc);
     free(ib); free(sh);
     d->shadow_valid = 0;
+    d->n_body_atlas_draw = 0;
     if (d->body.n_indices && d->ib_body) {
         uint32_t *idx = (uint32_t *)malloc((size_t)d->body.n_indices * sizeof(uint32_t));
-        uint32_t n = 0;
-        if (idx) {
+        uint32_t *idx_atlas = (uint32_t *)malloc((size_t)d->body.n_indices * sizeof(uint32_t));
+        uint32_t n = 0, na = 0;
+        if (idx && idx_atlas) {
             int full = d->outer_hidden && d->skirt_hidden;
             for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
                 uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t+1], i2 = d->body.indices[t+2];
+                /* Full undress uses the complete continuous donor body/head
+                 * from the original 1.51 package.  Exclude only appended
+                 * experimental mirror/cap vertices above the donor range. */
+                if (full) {
+                    /* The first appended vertex block is the v3.9.30
+                     * continuous-neck patch. Older mirror/cap vertices follow
+                     * it and remain excluded in full undress. */
+                    if (i0 >= ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS || i1 >= ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS || i2 >= ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS) continue;
+                    /* The appended donor Body overlaps the original shell by
+                     * design for a different head graft.  Full-undress uses the
+                     * original continuous shell plus only the atlas-authored
+                     * donor head/neck islands, avoiding a duplicate chest sheet. */
+                    int neck_patch = i0 >= ROBIN_BB_NVERTS && i0 < ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS &&
+                                     i1 >= ROBIN_BB_NVERTS && i1 < ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS &&
+                                     i2 >= ROBIN_BB_NVERTS && i2 < ROBIN_BB_NVERTS + ROBIN_BB_NECK_PATCH_VERTS;
+                    if (!neck_patch && (i0 >= ROBIN_BASE_BODY_VERTS || i1 >= ROBIN_BASE_BODY_VERTS || i2 >= ROBIN_BASE_BODY_VERTS)) {
+                        if (d->body.verts[i0].uv[0] < 1.0f && d->body.verts[i1].uv[0] < 1.0f && d->body.verts[i2].uv[0] < 1.0f) continue;
+                    }
+                    /* v3.9.30: the donor head/hair islands live at uv.x >= 1 and
+                     * are authored against the t_head atlas (FS_FEET).  The 1.51
+                     * skin shell and its continuous-neck patch use the natural
+                     * FS_BODY skin path, so the low-poly chest no longer carries
+                     * the hard zone-2 toon bands that read as a skin-coloured bib. */
+                    if (!neck_patch && (d->body.verts[i0].uv[0] >= 1.0f || d->body.verts[i1].uv[0] >= 1.0f || d->body.verts[i2].uv[0] >= 1.0f)) {
+                        idx_atlas[na++] = i0; idx_atlas[na++] = i1; idx_atlas[na++] = i2;
+                    } else {
+                        idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
+                    }
+                    continue;
+                }
                 /* Use only the original 14896-vert 1.51 Body shell. The previously appended
                  * 1.51 Body duplicate (y>1.15) and donor head are no longer drawn, which
                  * removes the extra skin layer on the upper chest. The original Robin
@@ -955,6 +999,11 @@ static void rebuild_outfit_ib(DrawGL *d)
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body);
             glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n * sizeof(uint32_t)), idx, GL_STATIC_DRAW);
             d->n_body_draw = n;
+            if (d->ib_body_atlas) {
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body_atlas);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)na * sizeof(uint32_t)), idx_atlas, GL_STATIC_DRAW);
+                d->n_body_atlas_draw = na;
+            }
             /* Foot and toe triangles stay out of the inverted hull. Their gaps
              * are narrower than the outline, so the hull shows through as brown clumps. */
             if (d->ib_body_outline) {
@@ -969,7 +1018,9 @@ static void rebuild_outfit_ib(DrawGL *d)
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)no * sizeof(uint32_t)), idx, GL_STATIC_DRAW);
                 d->n_body_outline = no;
             }
-            free(idx);
+            free(idx); free(idx_atlas);
+        } else {
+            free(idx); free(idx_atlas);
         }
     }
     sync_neck_outline(d, d->outer_hidden || d->skirt_hidden);
@@ -1126,6 +1177,19 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         glBindVertexArray(d->vao_body_outline);
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body_outline);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
+        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 52, (const void *)24);
+        glEnableVertexAttribArray(3); glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 52, (const void *)36);
+        glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
+        glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
+        glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
+        /* v3.9.30: second index set of the same donor VBO for the t_head atlas islands. */
+        glGenBuffers(1, &d->ib_body_atlas);
+        glGenVertexArrays(1, &d->vao_body_atlas);
+        glBindVertexArray(d->vao_body_atlas);
+        glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body_atlas);
         glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
         glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
         glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 52, (const void *)24);
@@ -1354,6 +1418,8 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_feet) glDeleteVertexArrays(1, &d->vao_feet);
     if (d->vao_body) glDeleteVertexArrays(1, &d->vao_body);
     if (d->vao_body_outline) glDeleteVertexArrays(1, &d->vao_body_outline);
+    if (d->vao_body_atlas) glDeleteVertexArrays(1, &d->vao_body_atlas);
+    if (d->ib_body_atlas) glDeleteBuffers(1, &d->ib_body_atlas);
     if (d->ib_body_outline) glDeleteBuffers(1, &d->ib_body_outline);
     if (d->ib_neck) glDeleteBuffers(1, &d->ib_neck);
     if (d->ib_shadow_non_nc) glDeleteBuffers(1, &d->ib_shadow_non_nc);
@@ -1668,6 +1734,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
             glUseProgram(d->prog[P_FEET_SHADOW]);
             glBindVertexArray(d->vao_body);
             glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+            if (d->n_body_atlas_draw && d->vao_body_atlas) {
+                glBindVertexArray(d->vao_body_atlas);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_atlas_draw, GL_UNSIGNED_INT, (const void *)0);
+            }
         }
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         memcpy(d->last_light, fcb.light, sizeof d->last_light); d->shadow_valid = 1;
@@ -1709,6 +1779,12 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
         glBindVertexArray(d->vao_body);
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+        if (d->n_body_atlas_draw && d->vao_body_atlas) {
+            glUseProgram(d->prog[P_BODY_DONOR]);
+            if (d->loc_taps_body_donor >= 0) glUniform1i(d->loc_taps_body_donor, d->profile.shadow_taps);
+            glBindVertexArray(d->vao_body_atlas);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_atlas_draw, GL_UNSIGNED_INT, (const void *)0);
+        }
     }
 
     if (d->outer_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0 && v->cam[9] > 0.0f) {
@@ -1795,6 +1871,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glUseProgram(d->prog[P_NORM]);
         glBindVertexArray(d->vao_body);
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+        if (d->n_body_atlas_draw && d->vao_body_atlas) {
+            glBindVertexArray(d->vao_body_atlas);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_atlas_draw, GL_UNSIGNED_INT, (const void *)0);
+        }
         glBindVertexArray(0);
     }
 
@@ -1810,6 +1890,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
     if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], draw_body ? 1.0f : 0.0f);
+    /* The continuous donor mesh has much denser anatomical curvature than the
+     * mixed graft.  At the old 0.72 weight its breast/hip creases read as harsh
+     * drawn-on lines, so retain them as soft form contours only in full undress. */
+    if (d->loc_inner_line >= 0) glUniform1f(d->loc_inner_line, (d->outer_hidden && d->skirt_hidden) ? 0.28f : 0.72f);
     glActiveTexture((GLenum)(GL_TEXTURE0 + 1)); glBindTexture(GL_TEXTURE_2D, d->norm_tex); glBindSampler(1, 0);
     if (d->loc_resolve_norm >= 0) glUniform1i(d->loc_resolve_norm, 1);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
