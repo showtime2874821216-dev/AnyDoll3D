@@ -404,7 +404,7 @@ static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint i
     glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5, HC_WAIST = 6 };
+enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5 };
 
 static int bone_name_has(const BodyPack *pk, uint16_t bone, const char *key)
 {
@@ -501,10 +501,6 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
-        if (kind == HC_SKIRT && cmaxy[root] > 0.96f) {
-            float miny = 1e9f; for (uint32_t q = 0; q < np; q++) if (uf_find(par, q) == root) { float qy = pk->pt_pos[(m0->point0 + q) * 3 + 1]; if (qy < miny) miny = qy; }
-            if (miny > 0.85f) kind = HC_WAIST; /* short high waist/corset lining, not long skirt panels */
-        }
         cls[root] = kind;
     }
     uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
@@ -534,11 +530,13 @@ static int class_hidden(const DrawGL *d, uint8_t cls)
     /* Full undress draws the complete 1.51 body, including its own head and
      * hair. Native HC_KEEP head/hair must stay hidden here or they overlap it. */
     if (full) return 1;
-    if (cls == HC_KEEP) return 0;
+    /* Outer-only now uses the complete 1.51 head+upper: hide the native
+     * head/hair so it can neither overlap nor leave a ragged native neck seam. */
+    if (cls == HC_KEEP) return d->outer_hidden;
     if (cls == HC_SHOE) return d->shoes_hidden || d->skirt_hidden;
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
     if (cls == HC_OUTER) return d->outer_hidden;
-    if (cls == HC_SKIRT) return d->skirt_hidden;
+    if (cls == HC_SKIRT) return d->skirt_hidden; /* top waist peplum is trimmed per-triangle in rebuild_outfit_ib */
     if (cls == HC_CALF) return d->skirt_hidden || d->shoes_hidden;
     return 0;
 }
@@ -786,20 +784,32 @@ static void rebuild_outfit_ib(DrawGL *d)
     if (!ib || !sh) { free(ib); free(sh); return; }
     memcpy(ib, d->ib_src, (size_t)pk->n_tris * 3 * sizeof(uint32_t));
     if (d->sh_src && d->n_shell_idx) memcpy(sh, d->sh_src, (size_t)d->n_shell_idx * sizeof(uint32_t));
+    /* Skirt-only tradeoff: keep the original high-waist skirt top as a short peplum.
+     * It covers the corset's lower opening instead of showing a dark gap, and looks
+     * like the original white waist frill (no purple placeholder liner). */
+    const float keepy = 1.00f;
+    int skirt_only = d->skirt_hidden && !d->outer_hidden;
     for (uint32_t t = 0; t < pk->n_tris; t++) {
         uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
         if (i0 >= pk->n_verts || i1 >= pk->n_verts || i2 >= pk->n_verts) continue;
-        if (class_hidden(d, d->hide_class[i0]) || class_hidden(d, d->hide_class[i1]) || class_hidden(d, d->hide_class[i2])) {
-            ib[3*t+1] = i0; ib[3*t+2] = i0;
+        int hid = class_hidden(d, d->hide_class[i0]) || class_hidden(d, d->hide_class[i1]) || class_hidden(d, d->hide_class[i2]);
+        if (skirt_only && d->hide_class[i0] == HC_SKIRT) {
+            float yy = (pk->pt_pos[3 * pk->vt_point[i0] + 1] + pk->pt_pos[3 * pk->vt_point[i1] + 1] + pk->pt_pos[3 * pk->vt_point[i2] + 1]) / 3.0f;
+            hid = yy < keepy;
         }
+        if (hid) { ib[3*t+1] = i0; ib[3*t+2] = i0; }
     }
     for (uint32_t t = 0; t + 2 < d->n_shell_idx; t += 3) {
         uint32_t i0 = sh[t], i1 = sh[t+1], i2 = sh[t+2];
         if (i0 >= pk->n_verts) continue;
-        if (class_hidden(d, d->hide_class[i0]) || (i1 < pk->n_verts && class_hidden(d, d->hide_class[i1]))
-            || (i2 < pk->n_verts && class_hidden(d, d->hide_class[i2]))) {
-            sh[t+1] = i0; sh[t+2] = i0;
+        int hid = class_hidden(d, d->hide_class[i0]) || (i1 < pk->n_verts && class_hidden(d, d->hide_class[i1]))
+            || (i2 < pk->n_verts && class_hidden(d, d->hide_class[i2]));
+        if (skirt_only && d->hide_class[i0] == HC_SKIRT) {
+            uint32_t j1 = i1 < pk->n_verts ? i1 : i0, j2 = i2 < pk->n_verts ? i2 : i0;
+            float yy = (pk->pt_pos[3 * pk->vt_point[i0] + 1] + pk->pt_pos[3 * pk->vt_point[j1] + 1] + pk->pt_pos[3 * pk->vt_point[j2] + 1]) / 3.0f;
+            hid = yy < keepy;
         }
+        if (hid) { sh[t+1] = i0; sh[t+2] = i0; }
     }
     if (d->ib_nude) glDeleteBuffers(1, &d->ib_nude);
     if (d->ib_shell_nude) glDeleteBuffers(1, &d->ib_shell_nude);
@@ -823,11 +833,12 @@ static void rebuild_outfit_ib(DrawGL *d)
                 int arm = fabsf(x) > 0.17f;
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
-                /* Partial upper undress keeps the native Robin head/hair. The appended
-                 * 1.51 head/hair/脖子 have uv.x>=1 (atlas head marker); exclude them so
-                 * only good body skin is grafted under the surviving outfit. */
                 int donor_head = d->body.verts[i0].uv[0] >= 1.0f || d->body.verts[i1].uv[0] >= 1.0f || d->body.verts[i2].uv[0] >= 1.0f;
-                int keep = full || (d->outer_hidden && upper && !donor_head) || ((d->skirt_hidden || d->shoes_hidden) && lower);
+                /* Outer-only draws the full 1.51 head+upper graft (donor head included)
+                 * and hides native HC_KEEP head/hair: the head no longer floats above a
+                 * different body with a ragged neck gap. Skirt-only keeps native head and
+                 * uses the top peplum (native HC_SKIRT triangles above y=1.00) as cover. */
+                int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower && !donor_head);
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
