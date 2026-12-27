@@ -404,7 +404,7 @@ static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint i
     glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5 };
+enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5, HC_WAIST = 6 };
 
 static int bone_name_has(const BodyPack *pk, uint16_t bone, const char *key)
 {
@@ -501,6 +501,10 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
+        if (kind == HC_SKIRT && cmaxy[root] > 0.96f) {
+            float miny = 1e9f; for (uint32_t q = 0; q < np; q++) if (uf_find(par, q) == root) { float qy = pk->pt_pos[(m0->point0 + q) * 3 + 1]; if (qy < miny) miny = qy; }
+            if (miny > 0.85f) kind = HC_WAIST; /* short high waist/corset lining, not long skirt panels */
+        }
         cls[root] = kind;
     }
     uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
@@ -525,16 +529,17 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
 
 static int class_hidden(const DrawGL *d, uint8_t cls)
 {
-    if (!d || cls == HC_KEEP) return 0;
+    if (!d) return 0;
     int full = d->outer_hidden && d->skirt_hidden;
-    /* Full undress keeps only the native head and neck stub. Every other
-     * body, clothing, glove, leg, shoe, and brooch triangle stays hidden. */
+    /* Full undress draws the complete 1.51 body, including its own head and
+     * hair. Native HC_KEEP head/hair must stay hidden here or they overlap it. */
     if (full) return 1;
+    if (cls == HC_KEEP) return 0;
     if (cls == HC_SHOE) return d->shoes_hidden || d->skirt_hidden;
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
     if (cls == HC_OUTER) return d->outer_hidden;
     if (cls == HC_SKIRT) return d->skirt_hidden;
-    if (cls == HC_CALF) return d->skirt_hidden;
+    if (cls == HC_CALF) return d->skirt_hidden || d->shoes_hidden;
     return 0;
 }
 
@@ -816,10 +821,13 @@ static void rebuild_outfit_ib(DrawGL *d)
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f;
-                int foot = y < 0.22f;
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
-                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower) || (d->shoes_hidden && foot);
+                /* Partial upper undress keeps the native Robin head/hair. The appended
+                 * 1.51 head/hair/脖子 have uv.x>=1 (atlas head marker); exclude them so
+                 * only good body skin is grafted under the surviving outfit. */
+                int donor_head = d->body.verts[i0].uv[0] >= 1.0f || d->body.verts[i1].uv[0] >= 1.0f || d->body.verts[i2].uv[0] >= 1.0f;
+                int keep = full || (d->outer_hidden && upper && !donor_head) || ((d->skirt_hidden || d->shoes_hidden) && lower);
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
@@ -1435,8 +1443,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
 
     int hide_clothes = d->outer_hidden || d->skirt_hidden;
     int hide_shoes = d->shoes_hidden || d->skirt_hidden || (d->outer_hidden && d->skirt_hidden);
-    /* The 1.51 body already includes seamless feet. The separate bare-feet
-     * mesh would sit on top of those toes and draw a second ankle seam. */
+    /* The 1.51 body already includes seamless feet; shoes-only now also uses its
+     * continuous legs (native HC_CALF hidden), so the old separate feet mesh stays off. */
     int draw_feet = 0;
     int draw_body = ((hide_clothes || hide_shoes) && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     if (0 && draw_body && !d->neck_flat) {
@@ -1492,7 +1500,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
 
     GLuint main_vao  = d->vao[0];
     GLuint shell_vao = d->vao[1];
-    if (hide_clothes && d->vao_nude[0]) { main_vao = d->vao_nude[0]; shell_vao = d->vao_nude[1]; }
+    if ((hide_clothes || hide_shoes) && d->vao_nude[0]) { main_vao = d->vao_nude[0]; shell_vao = d->vao_nude[1]; }
     else if (hide_shoes && d->vao_bare[0]) { main_vao = d->vao_bare[0]; shell_vao = d->vao_bare[1]; }
 
     /* Pass 1: Shadow map (skipped when pose and light are unchanged) */
