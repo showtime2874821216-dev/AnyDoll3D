@@ -927,8 +927,8 @@ static void rebuild_outfit_ib(DrawGL *d)
                 /* v3.9.23: shoes-only should expose the bare feet/lower calf only.
                  * The old (shoes_hidden && lower) branch drew the whole 1.51 torso/thighs
                  * under the original skirt and caused crotch holes / underwear clipping. */
-                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower) ||
-                           (shoe_only && y < 0.36f) || (d->shoes_hidden && d->skirt_hidden && lower);
+                int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
+                if (shoe_only) keep = (y < 0.36f);
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
