@@ -1621,9 +1621,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
     }
 
-    if (d->outer_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0) {
-        /* v3.9.18: the 1.51 upper-back skin can cover the original back/side collar.
-         * Redraw only HC_NECK triangles where the 1.51 skin won the depth (GL_GREATER);
+    if (d->outer_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0 && v->cam[9] > 0.0f) {
+        /* v3.9.19: in rear/side views (cam[9]>0) the 1.51 upper-back skin can cover the
+         * original back/side collar. Redraw only HC_NECK triangles where the 1.51 skin won the depth (GL_GREATER);
          * then re-run the normal main pass with GL_LEQUAL so hair/head still cover the
          * collar. No body triangle is removed, so no new skin gaps are created. */
         glBindVertexArray(main_vao);
