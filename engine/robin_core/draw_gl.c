@@ -923,7 +923,12 @@ static void rebuild_outfit_ib(DrawGL *d)
                 /* Outer-only uses the original native head/hair + original neck skin/decor
                  * (HC_NECK) at natural height over this torso. Skirt-only keeps the original
                  * head at home position and uses the top peplum as its waist cover. */
-                int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
+                int shoe_only = d->shoes_hidden && !d->outer_hidden && !d->skirt_hidden;
+                /* v3.9.23: shoes-only should expose the bare feet/lower calf only.
+                 * The old (shoes_hidden && lower) branch drew the whole 1.51 torso/thighs
+                 * under the original skirt and caused crotch holes / underwear clipping. */
+                int keep = full || (d->outer_hidden && upper) || (d->skirt_hidden && lower) ||
+                           (shoe_only && y < 0.36f) || (d->shoes_hidden && d->skirt_hidden && lower);
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
