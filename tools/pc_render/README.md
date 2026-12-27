@@ -59,3 +59,8 @@ python tools\pc_render\ppm2png.py <out_dir>
 (DPI-aware, 2800×1900 initial on this 3993×2496 display).
 
 Note: the local assets folder and generated images are private (copyrighted model), never commit them.
+
+## Shoes-only harness (v3.9.22)
+`shoes.exe <assets_dir> <out_dir> [max_shot] [start_shot]` runs the same shot list as `details.c` but uses
+`draw_gl_set_outfit(gl,1,0,0)` (only shoes hidden). New shots after index 19 include
+`idle_crotch_under_back` and `idle_hips_back`. Rebuild with `build.ps1` after engine changes.

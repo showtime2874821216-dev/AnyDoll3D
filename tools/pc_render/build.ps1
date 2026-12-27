@@ -19,7 +19,7 @@ $src = @(
 $common = @('-std=gnu11','-O2','-D__ANDROID__',
   "-I$repo\engine\robin_core", "-I$repo\engine\universal", "-I$repo\engine\bridge",
   "-I$here\include") + $src + @("-L$AngleDir",'-lEGL','-lGLESv2','-lm')
-foreach ($t in @('views','state','details')) {
+foreach ($t in @('views','state','details','shoes')) {
   $exe = Join-Path $bin ($t + '.exe')
   $cs = Join-Path $here ($t + '.c')
   & $Gcc @common $cs -o $exe
