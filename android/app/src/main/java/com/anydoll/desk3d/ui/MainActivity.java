@@ -535,7 +535,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int np = renderer.getPartCount();
             sheetTitle.setText("NSFW 脱衣 / 图层显隐 (" + np + " 层)");
             TextView tip = new TextView(this);
-            tip.setText("一键脱衣：Robin 用原版头/发 + 1.51 素体（原版手套始终保留）。只脱外套时原版头略下移接住颈部；只脱裙子保留原版高腰裙腰遮腰口；全脱显示原版头 + 1.51 裸体（手套保留）。");
+            tip.setText("一键脱衣：Robin 用原版头/发 + 1.51 素体。只脱外套/全脱保留原版颈部皮肤、领结胸针项链，头保持原高度；原版整条手臂/手套覆盖 1.51 手臂；只脱裙子保留原版高腰裙腰遮腰口。");
             tip.setTextColor(0xFF9AB0D4);
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tip.setPadding(0, 0, 0, dp(6));
@@ -1266,7 +1266,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.setPartVisible(renderer.getPartCount() - 1, false);
             }
             ModelLibraryManager.saveOptions(this, options);
-            showFeedback("已隐藏服装：原版头 + 1.51 素体，原版手套保留（同步至动态壁纸）");
+            showFeedback("已隐藏服装：原版头/颈饰/手套保留 + 1.51 素体（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
             if (renderer.getPartCount() > 3) renderer.setPartVisible(renderer.getPartCount() - 4, false);
@@ -1278,7 +1278,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.setPartVisible(renderer.getPartCount() - 2, false);
             }
             ModelLibraryManager.saveOptions(this, options);
-            showFeedback("已脱下外套，使用原版头+1.51上身（原版手套保留）");
+            showFeedback("已脱下外套：原版头/颈饰/手套保留，1.51 躯干露出");
         } else if ("skirt".equals(preset)) {
             options.hideSkirt = true;
             if (renderer.getPartCount() > 3) {
