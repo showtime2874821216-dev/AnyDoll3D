@@ -155,6 +155,7 @@ struct DrawGL {
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     uint8_t *hide_class;
+    uint8_t *neck_rear; /* whole HC_NECK components whose centroid is in the rear half */
     int outfit_dirty, neck_flat;
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
@@ -427,6 +428,8 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
     free(d->hide_class);
     d->hide_class = (uint8_t *)calloc(pk->n_verts, 1);
     if (!d->hide_class) return;
+    free(d->neck_rear);
+    d->neck_rear = (uint8_t *)calloc(pk->n_verts, 1);
 
     /* Face, eyes, brows, hair, earrings, and wings stay in every outfit state. */
     for (uint32_t m = 2; m < pk->n_meshes; m++) {
@@ -456,10 +459,11 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
     uint32_t *par = (uint32_t *)malloc((size_t)np * sizeof(uint32_t));
     float *cmaxy = (float *)malloc((size_t)np * sizeof(float));
     float *cmaxx = (float *)malloc((size_t)np * sizeof(float));
+    float *cmeanz = (float *)calloc((size_t)np, sizeof(float));
     uint16_t *dom = (uint16_t *)malloc((size_t)np * sizeof(uint16_t));
     uint32_t *cpts = (uint32_t *)calloc((size_t)np, sizeof(uint32_t));
     int *votes = (int *)calloc(pk->n_bones ? pk->n_bones : 1, sizeof(int));
-    if (!par || !cmaxy || !cmaxx || !dom || !votes) { free(par); free(cmaxy); free(cmaxx); free(dom); free(votes); return; }
+    if (!par || !cmaxy || !cmaxx || !cmeanz || !dom || !votes) { free(par); free(cmaxy); free(cmaxx); free(cmeanz); free(dom); free(votes); return; }
     for (uint32_t i = 0; i < np; i++) { par[i] = i; cmaxy[i] = -1e9f; cmaxx[i] = 0.f; dom[i] = BODY_NO_BONE; }
     for (uint32_t t = 0; t < m0->n_tris; t++) {
         uint32_t p0 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 0]];
@@ -478,6 +482,7 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         float y = pk->pt_pos[(m0->point0 + p) * 3 + 1];
         if (y > cmaxy[r]) cmaxy[r] = y;
         if (fabsf(x) > cmaxx[r]) cmaxx[r] = fabsf(x);
+        if (cmeanz) cmeanz[r] += pk->pt_pos[(m0->point0 + p) * 3 + 2];
         if (cpts) cpts[r]++;
     }
     /* Dominant bone is voted per component after roots settle. */
@@ -506,16 +511,17 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
-        /* Keep the original main upper-arm skin, forearms/hands and forearm bracelets
-         * visible in every state. v3.9.17 excludes UpArm_Twist02 armlet fragments and
-         * Sleeve* cloth so no half-sleeve ornaments remain on the bare (top-off) arm. */
-        if (nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan") || strstr(nm, "UpArm_Twist01"))) kind = HC_GLOVE;
+        /* v3.9.21: the 1.51 body now keeps its own upper arm; only the original
+         * forearm + hand + bracelets (HC_GLOVE) are shown. All original UpArm pieces
+         * are hidden so two upper-arm skins cannot overlap at the shoulder/back. */
+        if (nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan"))) kind = HC_GLOVE;
         /* v3.9.17: keep the original neck skin / collar / choker / necklace pieces on
          * the 1.51 bare torso, so the original head (not lowered) has its own neck +
          * decor. EXCLUDE the 3 large Spine2 chest sheets (206+ points, the skin that
          * hid the 1.51 chest from neck down) and the Sleeve* pieces. Their smaller
          * ornaments remain HC_NECK. */
         if (kind == HC_OUTER && cmaxy[root] > 1.25f && !(nm && strstr(nm, "Sleeve")) &&
+            !(nm && strstr(nm, "UpArm")) &&
             !(nm && strstr(nm, "Spine2") && cpts && cpts[root] > 150))
             kind = HC_NECK;
         cls[root] = kind;
@@ -533,11 +539,13 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         if (p >= np) continue;
         /* Only the baked porcelain neck verts stay in every bare-leg state.
          * Native calves hide with the skirt so the continuous graft can meet the ankle. */
+        uint32_t vr = uf_find(par, p);
         if (keep && keep[gv]) d->hide_class[gv] = HC_KEEP;
-        else d->hide_class[gv] = cls[uf_find(par, p)];
+        else d->hide_class[gv] = cls[vr];
+        if (d->neck_rear && d->hide_class[gv] == HC_NECK && cmeanz[vr] < 0.0f) d->neck_rear[gv] = 1;
     }
     free(keep);
-    free(cls); free(par); free(cmaxy); free(cmaxx); free(dom); free(cpts); free(votes);
+    free(cls); free(par); free(cmaxy); free(cmaxx); free(cmeanz); free(dom); free(cpts); free(votes);
 }
 
 static int class_hidden(const DrawGL *d, uint8_t cls)
@@ -790,11 +798,10 @@ static void sync_neck_outline(DrawGL *d, int bare)
     free(sv);
 }
 
-static int bb_arm_bone_name(const char *nm)
+static int bb_lower_arm_bone_name(const char *nm)
 {
-    return nm && (strstr(nm, "UpperArm") || strstr(nm, "Forearm") || strstr(nm, "Hand") ||
-                  strstr(nm, "Finger") || strstr(nm, "Elbow") || strstr(nm, "UpArm") ||
-                  strstr(nm, "ForeArm") || strstr(nm, "Arm_Twist"));
+    return nm && (strstr(nm, "ForeArm") || strstr(nm, "Forearm") || strstr(nm, "Hand") ||
+                  strstr(nm, "Finger") || strstr(nm, "Elbow"));
 }
 
 static void rebuild_outfit_ib(DrawGL *d)
@@ -850,9 +857,9 @@ static void rebuild_outfit_ib(DrawGL *d)
             uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
             if (i0 < pk->n_verts && i1 < pk->n_verts && i2 < pk->n_verts &&
                 d->hide_class[i0] == HC_NECK && d->hide_class[i1] == HC_NECK && d->hide_class[i2] == HC_NECK) {
-                /* rear-half only (rest z<0): do not expose front ornaments through the back */
-                float avz = (float)pk->pt_pos[3 * (size_t)pk->vt_point[i0] + 2] + pk->pt_pos[3 * (size_t)pk->vt_point[i1] + 2] + pk->pt_pos[3 * (size_t)pk->vt_point[i2] + 2];
-                if (avz < 0.0f) { neck_idx[nn++] = i0; neck_idx[nn++] = i1; neck_idx[nn++] = i2; }
+                /* v3.9.21: select whole connected neck pieces whose centroid is in the rear half.
+                 * No triangle is cut by z, so the collar boundary cannot get sawtooth edges. */
+                if (d->neck_rear && d->neck_rear[i0]) { neck_idx[nn++] = i0; neck_idx[nn++] = i1; neck_idx[nn++] = i2; }
             }
         }
     }
@@ -899,7 +906,7 @@ static void rebuild_outfit_ib(DrawGL *d)
                     for (int k = 0; k < 4; k++) {
                         int bb = bv->bone[k];
                         if (bv->wgt[k] > 0.02f && bb >= 0 && (uint32_t)bb < pk->n_bones &&
-                            bb_arm_bone_name(body_str(pk, pk->bones[bb].name))) { arm_bone = 1; break; }
+                            bb_lower_arm_bone_name(body_str(pk, pk->bones[bb].name))) { arm_bone = 1; break; }
                     }
                 }
                 int upper = arm || y > 0.96f;
@@ -912,9 +919,10 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
                  * only main upper-arm skin, glove and bracelets (no sleeve fragments). */
-                /* v3.9.20: x>0.17 also removed 1688 non-arm torso triangles (back hole).
-                 * Only remove triangles whose bone weights say they are really arm. */
-                if (d->outer_hidden && arm && arm_bone) keep = 0;
+                /* v3.9.21: remove only 1.51 triangles weighted to lower-arm bones, leaving
+                 * the 1.51 upper arm intact. Original UpArm skin is hidden, so there is
+                 * exactly one ownership per shoulder/upper-arm pixel (no overlap/z-fight). */
+                if (d->outer_hidden && arm_bone) keep = 0;
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
@@ -1310,7 +1318,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->ib_shadow_non_nc) glDeleteBuffers(1, &d->ib_shadow_non_nc);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
-    free(d->hide_class); free(d->ib_src); free(d->sh_src);
+    free(d->hide_class); free(d->neck_rear); free(d->ib_src); free(d->sh_src);
     free(d->dyn_cpu); free(d->sv_cpu); geom_scene_free(&d->sc); free(d);
 }
 
