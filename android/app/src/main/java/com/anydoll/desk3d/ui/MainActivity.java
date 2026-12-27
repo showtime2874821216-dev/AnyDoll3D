@@ -411,7 +411,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 });
                 row.addView(nm, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-                if (!ModelLibraryManager.BUILTIN_DEMO_ID.equals(m.id)) {
+                if (!ModelLibraryManager.BUILTIN_DEMO_ID.equals(m.id) && !ModelLibraryManager.BUILTIN_ROBIN_ID.equals(m.id)) {
                     TextView del = makeChip("删除", 0xFF5C2334, 0xFFFFD6E0);
                     del.setOnClickListener(v -> {
                         ModelLibraryManager.deleteModel(this, m.id);

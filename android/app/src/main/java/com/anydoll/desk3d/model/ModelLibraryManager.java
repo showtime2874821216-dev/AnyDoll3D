@@ -421,7 +421,7 @@ public final class ModelLibraryManager {
     private static void saveImportedModels(Context ctx, List<ModelEntry> all) {
         JSONArray arr = new JSONArray();
         for (ModelEntry e : all) {
-            if (BUILTIN_DEMO_ID.equals(e.id)) continue;
+            if (BUILTIN_DEMO_ID.equals(e.id) || BUILTIN_ROBIN_ID.equals(e.id)) continue;
             try { arr.put(e.toJson()); } catch (Throwable ignored) {}
         }
         SharedPreferences p = prefs(ctx);
@@ -452,7 +452,7 @@ public final class ModelLibraryManager {
     }
 
     public static void deleteModel(Context ctx, String id) {
-        if (BUILTIN_DEMO_ID.equals(id)) return;
+        if (BUILTIN_DEMO_ID.equals(id) || BUILTIN_ROBIN_ID.equals(id)) return;
         List<ModelEntry> list = listModels(ctx);
         List<ModelEntry> keep = new ArrayList<>();
         for (ModelEntry e : list) {
