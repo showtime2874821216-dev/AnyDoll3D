@@ -521,8 +521,10 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
          * decor. EXCLUDE the 3 large Spine2 chest sheets (206+ points, the skin that
          * hid the 1.51 chest from neck down) and the Sleeve* pieces. Their smaller
          * ornaments remain HC_NECK. */
-        if (kind == HC_OUTER && cmaxy[root] > 1.25f && !(nm && strstr(nm, "Sleeve")) &&
-            !(nm && strstr(nm, "UpArm")) &&
+        /* v3.9.23 cover-first: bring back the complete original upper-arm/sleeve ornament
+         * pieces (including Sleeve* and UpArm*) to cover the elbow/shoulder seams.
+         * Still exclude only the three big Spine2 chest-skin sheets. */
+        if (kind == HC_OUTER && cmaxy[root] > 1.25f &&
             !(nm && strstr(nm, "Spine2") && cpts && cpts[root] > 150))
             kind = HC_NECK;
         /* (trial hiding 11455 revealed black neck gaps; it is needed as connecting neck skin) */
@@ -929,7 +931,7 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * The old (shoes_hidden && lower) branch drew the whole 1.51 torso/thighs
                  * under the original skirt and caused crotch holes / underwear clipping. */
                 int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
-                if (shoe_only) keep = (y < 0.36f);
+                if (shoe_only) keep = (y < 0.70f);
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
