@@ -159,7 +159,7 @@ struct DrawGL {
     int outfit_dirty, neck_flat;
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
-    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_taps_feet, loc_taps_feet_outline;
+    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
 };
 
@@ -381,6 +381,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
     d->loc_outline_is_face   = glGetUniformLocation(d->prog[P_OUTLINE], "u_is_face");
     d->loc_resolve           = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
+    d->loc_resolve_so        = glGetUniformLocation(d->prog[P_RESOLVE], "u_so");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
     rc = 0;
@@ -1769,6 +1770,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glUseProgram(d->prog[P_RESOLVE]);
     float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
+    if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], draw_body ? 1.0f : 0.0f);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
     return 0;
