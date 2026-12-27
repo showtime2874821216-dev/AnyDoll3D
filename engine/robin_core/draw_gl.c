@@ -132,9 +132,10 @@ static int qa_hide_all_native(void);
 #endif
 
 #include "robin_bare_feet.h"
-#include "robin_bare_body.h"
+#include "robin_v2_body.h"
+#include "robin_v2_native_keep.h"
 
-enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_COUNT };
+enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_V2_BODY, P_COUNT };
 
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
@@ -159,7 +160,7 @@ struct DrawGL {
     int outfit_dirty, neck_flat;
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
-    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline;
+    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline, loc_taps_v2_body;
     GLint loc_resolve_norm;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb; int norm_w, norm_h; /* v3.9.28 normal G-buffer */
@@ -305,14 +306,17 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "void main() {\n"
         "    /* Match Body_1 Zone-2 skin: same UV0 island, LightTex normal map, and mip bias as the calf. */\n"
         "    vec2 uv0 = v_uv.xy;\n"
-        "    float ishead = step(1.0, uv0.x);\n"
-        "    vec2 uvh = clamp(uv0 - vec2(ishead, 0.0), vec2(0.0), vec2(1.0));\n"
+        "    /* v_uv.z is the packed v2-atlas marker (bare_body_init writes 1).\n"
+        "       Never overload U>=1: uint16 UVs cannot represent that sentinel. */\n"
+        "    float ishead = step(0.5, v_uv.z);\n"
+        "    vec2 uvh = clamp(uv0, vec2(0.0), vec2(1.0));\n"
         "    vec3 hcol = texture(t_head, uvh, -0.25).rgb;\n"
-        "    /* 1.51 authored head atlas (颜/发/脖子) is already lit art. Use its colors directly;\n"
-        "       feeding them through the body skin toon normal bands made face/neck wrinkles. */\n"
-        "    if (ishead > 0.5) { frag_color = vec4(hcol, 1.0); return; }\n"
-        "    vec3 leg_alb = mix(texture(t_main, uv0, -0.45).rgb, hcol, ishead) * m_color.rgb;\n"
-        "    float blush = sat(v_uv.z);\n"
+        "    /* The packed v2 donor body uses its own atlas marker.  Its atlas is\n"
+        "       authored in the donor's original Body/Arm UVs and follows the same\n"
+        "       analytic skin-light path as the native feet.  The old donor-head\n"
+        "       bypass is gone: it was already-lit art and flattened body shading. */\n"
+        "    vec3 leg_alb = (ishead > 0.5 ? hcol : texture(t_main, uv0, -0.45).rgb) * m_color.rgb;\n"
+        "    float blush = sat(v_uv.z) * (1.0 - ishead);\n"
         "    vec3 alb = mix(leg_alb, leg_alb * vec3(1.03, 0.87, 0.88), blush * 0.45);\n"
         "    vec3 Nt = texture(t_light, mix(uv0, vec2(0.3205539, 0.7308309), ishead), -0.35).rgb;\n"
         "    float bump = m_f0.x * (1.0 - ishead), nx = (sat(Nt.r)*2.0-1.004)*bump, ny = (sat(Nt.g)*2.0-1.004)*bump;\n"
@@ -353,7 +357,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 oc = (Vv > 0.0 ? c * (v2 / Vv) : vec3(0.0)) * z_outline[zi].rgb;\n"
         "    frag_color = vec4(oc * POST_OUTLINE_TINT * LIGHT_NORM + oc * ENTITY_AMBIENT, 1.0);\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[18] = {
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[19] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -371,14 +375,15 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}},
-        {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}}
+        {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 5, "fs_v2body", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
-        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}
+        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}, {12,18,"v2body"}
     };
-    GLuint sh[18] = {0}; int rc = -1;
-    for (int i = 0; i < 18; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[19] = {0}; int rc = -1;
+    for (int i = 0; i < 19; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body         = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
@@ -388,9 +393,10 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_resolve_norm      = glGetUniformLocation(d->prog[P_RESOLVE], "t_norm");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
+    d->loc_taps_v2_body      = glGetUniformLocation(d->prog[P_V2_BODY], "u_shadow_taps");
     rc = 0;
 end:
-    for (int i = 0; i < 18; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 19; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -820,6 +826,23 @@ static int bb_lower_arm_bone_name(const char *nm)
                   strstr(nm, "Finger") || strstr(nm, "Elbow"));
 }
 
+/* Explicit original-pack whitelist for the new nude state.  This is generated
+ * from untouched mesh topology: Face/Eyebrow/Hair/Wing/Body_2 plus, from mesh
+ * 0, forearm gloves/bracelets and neck decorations.  No centroid heuristic is
+ * consulted when the model is fully undressed. */
+static int v2_native_keep(uint32_t vt)
+{
+    uint32_t lo = 0, hi = ROBIN_V2_NATIVE_KEEP_N;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        uint32_t v = (uint32_t)ROBIN_V2_NATIVE_KEEP_VT[mid];
+        if (v == vt) return 1;
+        if (v < vt) lo = mid + 1;
+        else hi = mid;
+    }
+    return 0;
+}
+
 static void rebuild_outfit_ib(DrawGL *d)
 {
     if (!d || !d->ib_src || !d->hide_class || !d->pk_ref) return;
@@ -835,10 +858,12 @@ static void rebuild_outfit_ib(DrawGL *d)
      * like the original white waist frill (no purple placeholder liner). */
     const float keepy = 1.00f;
     int skirt_only = d->skirt_hidden && !d->outer_hidden;
+    int v2_full = d->outer_hidden && d->skirt_hidden;
     for (uint32_t t = 0; t < pk->n_tris; t++) {
         uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
         if (i0 >= pk->n_verts || i1 >= pk->n_verts || i2 >= pk->n_verts) continue;
         int hid = class_hidden(d, d->hide_class[i0]) || class_hidden(d, d->hide_class[i1]) || class_hidden(d, d->hide_class[i2]);
+        if (v2_full) hid = !(v2_native_keep(i0) && v2_native_keep(i1) && v2_native_keep(i2));
         if (skirt_only && d->hide_class[i0] == HC_SKIRT) {
             float yy = (pk->pt_pos[3 * pk->vt_point[i0] + 1] + pk->pt_pos[3 * pk->vt_point[i1] + 1] + pk->pt_pos[3 * pk->vt_point[i2] + 1]) / 3.0f;
             hid = yy < keepy;
@@ -850,6 +875,8 @@ static void rebuild_outfit_ib(DrawGL *d)
         if (i0 >= pk->n_verts) continue;
         int hid = class_hidden(d, d->hide_class[i0]) || (i1 < pk->n_verts && class_hidden(d, d->hide_class[i1]))
             || (i2 < pk->n_verts && class_hidden(d, d->hide_class[i2]));
+        if (v2_full) hid = !(v2_native_keep(i0) && i1 < pk->n_verts && i2 < pk->n_verts &&
+                             v2_native_keep(i1) && v2_native_keep(i2));
         if (skirt_only && d->hide_class[i0] == HC_SKIRT) {
             uint32_t j1 = i1 < pk->n_verts ? i1 : i0, j2 = i2 < pk->n_verts ? i2 : i0;
             float yy = (pk->pt_pos[3 * pk->vt_point[i0] + 1] + pk->pt_pos[3 * pk->vt_point[j1] + 1] + pk->pt_pos[3 * pk->vt_point[j2] + 1]) / 3.0f;
@@ -907,12 +934,11 @@ static void rebuild_outfit_ib(DrawGL *d)
             int full = d->outer_hidden && d->skirt_hidden;
             for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
                 uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t+1], i2 = d->body.indices[t+2];
+                if (full) { idx[n++] = i0; idx[n++] = i1; idx[n++] = i2; continue; }
                 /* Use only the original 14896-vert 1.51 Body shell. The previously appended
                  * 1.51 Body duplicate (y>1.15) and donor head are no longer drawn, which
                  * removes the extra skin layer on the upper chest. The original Robin
                  * head/hair and original neck skin+ornaments stay at natural height. */
-                if ((i0 >= ROBIN_BASE_BODY_VERTS && i0 < ROBIN_BB_NVERTS) || (i1 >= ROBIN_BASE_BODY_VERTS && i1 < ROBIN_BB_NVERTS) ||
-                    (i2 >= ROBIN_BASE_BODY_VERTS && i2 < ROBIN_BB_NVERTS)) continue; /* v3.9.28: allow appended mirrored-neck verts */
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f; /* existing split for upper/lower states */
@@ -1705,13 +1731,13 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     if (draw_body && body_slot) {
         apply_cull(CULL_BACK);
         bind_slot(d, body_slot, 0);
-        glUseProgram(d->prog[P_FEET]);
-        if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
+        glUseProgram(d->prog[P_V2_BODY]);
+        if (d->loc_taps_v2_body >= 0) glUniform1i(d->loc_taps_v2_body, d->profile.shadow_taps);
         glBindVertexArray(d->vao_body);
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
     }
 
-    if (d->outer_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0 && v->cam[9] > 0.0f) {
+    if (d->outer_hidden && !d->skirt_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0 && v->cam[9] > 0.0f) {
         /* v3.9.19: in rear/side views (cam[9]>0) the 1.51 upper-back skin can cover the
          * original back/side collar. Redraw only HC_NECK triangles where the 1.51 skin won the depth (GL_GREATER);
          * then re-run the normal main pass with GL_LEQUAL so hair/head still cover the
@@ -1791,11 +1817,20 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
         glClearColor(0.5f, 0.5f, 0.5f, 0.0f); CLEAR_DEPTH_1();
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        apply_cull(CULL_BACK);
-        glUseProgram(d->prog[P_NORM]);
-        glBindVertexArray(d->vao_body);
-        glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
-        glBindVertexArray(0);
+        /* The normal-difference ink pass was authored for the dense native
+         * 1.51 body.  The clean-room donor body has much finer folds at the
+         * toes and groin; feeding those normals to the same edge detector
+         * paints false black contour clumps over intact skin.  Keep the
+         * neutral G-buffer clear for the full v2 body, while preserving the
+         * screen-space outer silhouette and normal ink for every native
+         * state (head, hair, clothed body, and partial states). */
+        if (!(d->outer_hidden && d->skirt_hidden)) {
+            apply_cull(CULL_BACK);
+            glUseProgram(d->prog[P_NORM]);
+            glBindVertexArray(d->vao_body);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+            glBindVertexArray(0);
+        }
     }
 
     /* Pass 3: MSAA blit + SSAA Downscale + CAS Crisp Sharpen & sRGB OETF */

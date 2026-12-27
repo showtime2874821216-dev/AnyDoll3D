@@ -535,7 +535,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int np = renderer.getPartCount();
             sheetTitle.setText("NSFW 脱衣 / 图层显隐 (" + np + " 层)");
             TextView tip = new TextView(this);
-            tip.setText("一键脱衣：Robin 原版头/发 + 1.51 素体。1.51上臂 + 原版完整手套；只脱鞋=原版小腿 + 焊接裸足；外轮廓 4px + normal G-buffer 内部描线（胸/裆/四肢）；颈部保留原版领饰 + 镜像颈补片；头保持原高度。");
+            tip.setText("一键脱衣 v3.9.32：Robin 原版头/脸/全部头发/光环/双翼/领饰 + 连续裸体素体；完整保留原模两只花纹手套与手指（右前臂与原模花纹手套约 2cm 重叠交接）；无矩形补片、无大豁口；全角度原版着装对照验收。");
             tip.setTextColor(0xFF9AB0D4);
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tip.setPadding(0, 0, 0, dp(6));
