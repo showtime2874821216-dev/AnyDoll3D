@@ -134,7 +134,7 @@ static int qa_hide_all_native(void);
 #include "robin_bare_feet.h"
 #include "robin_bare_body.h"
 
-enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_COUNT };
+enum { P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE, P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_COUNT };
 
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
@@ -160,7 +160,9 @@ struct DrawGL {
     uint32_t *ib_src, *sh_src;
     const BodyPack *pk_ref;
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_taps_feet, loc_taps_feet_outline;
+    GLint loc_resolve_norm;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
+    GLuint norm_fbo, norm_tex, norm_depth_rb; int norm_w, norm_h; /* v3.9.28 normal G-buffer */
 };
 
 static void set_err(char *err, size_t n, const char *fmt, ...)
@@ -351,7 +353,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 oc = (Vv > 0.0 ? c * (v2 / Vv) : vec3(0.0)) * z_outline[zi].rgb;\n"
         "    frag_color = vec4(oc * POST_OUTLINE_TINT * LIGHT_NORM + oc * ENTITY_AMBIENT, 1.0);\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[17] = {
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[18] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -368,25 +370,27 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_BODY}}, /* v3.9.27: welded bare feet use the exact FS_BODY skin path => no tone band at ankle */
         {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}}
+        {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}},
+        {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
-        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}
+        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}
     };
-    GLuint sh[17] = {0}; int rc = -1;
-    for (int i = 0; i < 17; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[18] = {0}; int rc = -1;
+    for (int i = 0; i < 18; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body         = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
     d->loc_outline_is_face   = glGetUniformLocation(d->prog[P_OUTLINE], "u_is_face");
     d->loc_resolve           = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
     d->loc_resolve_so        = glGetUniformLocation(d->prog[P_RESOLVE], "u_so");
+    d->loc_resolve_norm      = glGetUniformLocation(d->prog[P_RESOLVE], "t_norm");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
     rc = 0;
 end:
-    for (int i = 0; i < 17; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 18; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -907,7 +911,8 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * 1.51 Body duplicate (y>1.15) and donor head are no longer drawn, which
                  * removes the extra skin layer on the upper chest. The original Robin
                  * head/hair and original neck skin+ornaments stay at natural height. */
-                if (i0 >= ROBIN_BASE_BODY_VERTS || i1 >= ROBIN_BASE_BODY_VERTS || i2 >= ROBIN_BASE_BODY_VERTS) continue;
+                if ((i0 >= ROBIN_BASE_BODY_VERTS && i0 < ROBIN_BB_NVERTS) || (i1 >= ROBIN_BASE_BODY_VERTS && i1 < ROBIN_BB_NVERTS) ||
+                    (i2 >= ROBIN_BASE_BODY_VERTS && i2 < ROBIN_BB_NVERTS)) continue; /* v3.9.28: allow appended mirrored-neck verts */
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f; /* existing split for upper/lower states */
@@ -1164,9 +1169,10 @@ static void set_tex_nearest(int no_cmp)
 
 static void destroy_color_fbos(DrawGL *d)
 {
-    GLuint fbs[2] = {d->msaa_fbo, d->resolve_fbo}, rbs[3] = {d->msaa_color_rb, d->msaa_depth_rb, d->resolve_depth_rb};
-    glDeleteFramebuffers(2, fbs); glDeleteRenderbuffers(3, rbs); glDeleteTextures(1, &d->resolve_tex);
+    GLuint fbs[3] = {d->msaa_fbo, d->resolve_fbo, d->norm_fbo}, rbs[4] = {d->msaa_color_rb, d->msaa_depth_rb, d->resolve_depth_rb, d->norm_depth_rb};
+    glDeleteFramebuffers(3, fbs); glDeleteRenderbuffers(4, rbs); glDeleteTextures(1, &d->resolve_tex); glDeleteTextures(1, &d->norm_tex);
     d->msaa_fbo = d->resolve_fbo = d->msaa_color_rb = d->msaa_depth_rb = d->resolve_depth_rb = d->resolve_tex = 0;
+    d->norm_fbo = d->norm_tex = d->norm_depth_rb = 0; d->norm_w = d->norm_h = 0;
 }
 
 static void destroy_framebuffers(DrawGL *d)
@@ -1234,6 +1240,20 @@ static int build_color_fbos(DrawGL *d, int w, int h, int hdr_mode, int samples)
         glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, IFMT[hdr_mode], w, h);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, d->msaa_color_rb);
         d->msaa_depth_rb = attach_depth_rb(w, h, samples);
+        ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
+    }
+    if (ok) {
+        glGenFramebuffers(1, &d->norm_fbo); glGenTextures(1, &d->norm_tex);
+        glBindTexture(GL_TEXTURE_2D, d->norm_tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, d->norm_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, d->norm_tex, 0);
+        d->norm_depth_rb = attach_depth_rb(w, h, 0);
+        d->norm_w = w; d->norm_h = h;
         ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -1764,6 +1784,20 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);
 
+    /* v3.9.28: normal G-buffer pass for inner contour linework (1.51 body only). */
+    if (draw_body && d->norm_fbo && d->norm_w == rw && d->norm_h == rh && d->vao_body && d->n_body_draw > 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, d->norm_fbo);
+        glViewport(0, 0, rw, rh);
+        glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
+        glClearColor(0.5f, 0.5f, 0.5f, 0.0f); CLEAR_DEPTH_1();
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        apply_cull(CULL_BACK);
+        glUseProgram(d->prog[P_NORM]);
+        glBindVertexArray(d->vao_body);
+        glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+        glBindVertexArray(0);
+    }
+
     /* Pass 3: MSAA blit + SSAA Downscale + CAS Crisp Sharpen & sRGB OETF */
     if (d->profile.msaa_samples >= 2) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, d->msaa_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->resolve_fbo);
@@ -1776,7 +1810,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
     if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], draw_body ? 1.0f : 0.0f);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, d->norm_tex); glBindSampler(1, 0);
+    if (d->loc_resolve_norm >= 0) glUniform1i(d->loc_resolve_norm, 1);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return 0;
 }

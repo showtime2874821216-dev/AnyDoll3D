@@ -33,6 +33,17 @@ typedef struct BareBodyMesh {
     uint32_t *nbr_off;
 } BareBodyMesh;
 
+typedef struct { uint32_t u, v; } RobinCapEdge;
+static int robin_cap_edge_cmp(const void *a, const void *b) {
+    const RobinCapEdge *x = (const RobinCapEdge *)a, *y = (const RobinCapEdge *)b;
+    if (x->u != y->u) return x->u < y->u ? -1 : 1;
+    return x->v < y->v ? -1 : (x->v > y->v ? 1 : 0);
+}
+static int robin_cap_lower_arm(const char *n) {
+    return n && (strstr(n, "ForeArm") || strstr(n, "Forearm") || strstr(n, "Hand") ||
+                 strstr(n, "Finger") || strstr(n, "Elbow"));
+}
+
 static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
     memset(m, 0, sizeof *m);
     (void)pk;
@@ -118,6 +129,175 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
             v->wgt[0] = 1.0f;
         }
     }
+    /* v3.9.28: neck mirror fill. The 1.51 neck shell only occupies z <= 0.023; the other side
+     * of the throat is an open hole in 3/4 side views. Add a z-mirrored copy of the neck
+     * triangles so both sides of the throat are covered. */
+    {
+        uint8_t *sel = (uint8_t *)calloc(m->n_verts, 1);
+        if (sel) {
+            uint32_t addv = 0, addt = 0;
+            for (uint32_t i = 0; i < m->n_verts; i++) {
+                const BareBodyVert *v = &m->verts[i];
+                if (i < 14896u && v->pos[1] > 1.26f && fabsf(v->pos[0]) < 0.060f) { sel[i] = 1; addv++; }
+            }
+            for (uint32_t t = 0; t + 2 < m->n_indices; t += 3)
+                if (sel[m->indices[t]] && sel[m->indices[t+1]] && sel[m->indices[t+2]]) addt++;
+            if (addv && addt) {
+                BareBodyVert *nv = (BareBodyVert *)malloc((size_t)(m->n_verts + addv) * sizeof(BareBodyVert));
+                uint32_t *ni = (uint32_t *)malloc((size_t)(m->n_indices + 3 * addt) * sizeof(uint32_t));
+                uint32_t *map = (uint32_t *)malloc((size_t)m->n_verts * sizeof(uint32_t));
+                if (nv && ni && map) {
+                    memcpy(nv, m->verts, (size_t)m->n_verts * sizeof(BareBodyVert));
+                    memcpy(ni, m->indices, (size_t)m->n_indices * sizeof(uint32_t));
+                    for (uint32_t i = 0; i < m->n_verts; i++) map[i] = UINT32_MAX;
+                    uint32_t vn = m->n_verts, in = m->n_indices;
+                    for (uint32_t i = 0; i < m->n_verts; i++) if (sel[i]) {
+                        map[i] = vn;
+                        nv[vn] = m->verts[i];
+                        nv[vn].pos[2] = -nv[vn].pos[2];
+                        nv[vn].nrm[2] = -nv[vn].nrm[2];
+                        vn++;
+                    }
+                    for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
+                        uint32_t a = m->indices[t], b = m->indices[t+1], c = m->indices[t+2];
+                        if (sel[a] && sel[b] && sel[c]) { ni[in++] = map[c]; ni[in++] = map[b]; ni[in++] = map[a]; }
+                    }
+                    free(m->verts); free(m->indices);
+                    m->verts = nv; m->n_verts = vn;
+                    m->indices = ni; m->n_indices = in;
+                    float *nd = (float *)realloc(m->dyn_cpu, (size_t)m->n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
+                    if (nd) m->dyn_cpu = nd;
+                } else { free(nv); free(ni); }
+                free(map);
+            }
+            free(sel);
+        }
+    }
+
+    /* v3.9.28: cap the 1.51 arm-cut boundary loops (all-3 lower-arm triangles are removed in
+     * rebuild_outfit_ib). Without a lid those cuts are open holes from inner/side views. */
+    if (pk && pk->n_bones > 0) {
+        uint32_t ncap = 0;
+        RobinCapEdge *ed = (RobinCapEdge *)malloc((size_t)m->n_indices * sizeof(RobinCapEdge));
+        int *par = (int *)malloc(14896 * sizeof(int));
+        uint32_t *bl = (uint32_t *)malloc(m->n_indices * sizeof(uint32_t));
+        if (ed && par && bl) {
+            uint32_t ne = 0, nbl = 0;
+            for (uint32_t i = 0; i < 14896; i++) par[i] = (int)i;
+            for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
+                uint32_t a = m->indices[t], b = m->indices[t+1], c = m->indices[t+2];
+                if (a >= 14896 || b >= 14896 || c >= 14896) continue;
+                uint32_t vv[3] = {a, b, c}; int all = 1;
+                for (int j = 0; j < 3 && all; j++) {
+                    int hit = 0;
+                    for (int k = 0; k < 4; k++) {
+                        int bb = m->verts[vv[j]].bone[k];
+                        if (m->verts[vv[j]].wgt[k] > 0.02f && bb >= 0 && bb < (int)pk->n_bones &&
+                            robin_cap_lower_arm(body_str(pk, pk->bones[bb].name))) { hit = 1; break; }
+                    }
+                    if (!hit) all = 0;
+                }
+                if (all) continue; /* these are the removed arm triangles */
+                uint32_t v[3] = {a, b, c};
+                for (int j = 0; j < 3; j++) { ed[ne].u = v[j]; ed[ne].v = v[(j+1)%3]; ne++; }
+            }
+            qsort(ed, ne, sizeof(RobinCapEdge), robin_cap_edge_cmp);
+            for (uint32_t i = 0; i < ne;) {
+                uint32_t j = i + 1;
+                while (j < ne && ed[j].u == ed[i].u && ed[j].v == ed[i].v) j++;
+                uint32_t k1 = i + 1;
+                while (k1 < ne && ed[k1].u == ed[i].v && ed[k1].v == ed[i].u) k1++;
+                if (j - i == 1 && !(k1 < ne && ed[k1].u == ed[i].v && ed[k1].v == ed[i].u)) {
+                    /* undirected boundary edge; u->v is the kept triangle's winding */
+                    bl[nbl++] = i;
+                }
+                i = j;
+            }
+            if (nbl > 0) {
+                RobinCapEdge *be = (RobinCapEdge *)malloc((size_t)nbl * sizeof(RobinCapEdge));
+                if (be) {
+                    for (uint32_t i = 0; i < nbl; i++) { be[i] = ed[bl[i]]; }
+                    /* group boundary verts into loops (union) */
+                    int *g = (int *)malloc(14896 * sizeof(int));
+                    if (g) {
+                        for (int i = 0; i < 14896; i++) g[i] = i;
+                        for (uint32_t i = 0; i < nbl; i++) {
+                            int a = (int)be[i].u, b = (int)be[i].v;
+                            while (g[a] != a) a = g[a];
+                            while (g[b] != b) b = g[b];
+                            if (a != b) g[b] = a;
+                        }
+                        /* collect unique boundary verts */
+                        uint32_t *bv = (uint32_t *)malloc((size_t)nbl * 2 * sizeof(uint32_t));
+                        if (bv) {
+                            uint32_t nbv = 0;
+                            for (uint32_t i = 0; i < nbl; i++) {
+                                uint32_t vv[2] = {be[i].u, be[i].v};
+                                for (int q = 0; q < 2; q++) {
+                                    int seen = 0;
+                                    for (uint32_t j = 0; j < nbv; j++) if (bv[j] == vv[q]) { seen = 1; break; }
+                                    if (!seen) bv[nbv++] = vv[q];
+                                }
+                            }
+                            /* one centroid vertex per loop */
+                            int *cid = (int *)malloc(14896 * sizeof(int));
+                            if (cid) {
+                                for (int i = 0; i < 14896; i++) cid[i] = -1;
+                                BareBodyVert *nv = (BareBodyVert *)malloc((size_t)(m->n_verts + nbv) * sizeof(BareBodyVert));
+                                uint32_t *ni = (uint32_t *)malloc((size_t)(m->n_indices + nbl * 3) * sizeof(uint32_t));
+                                if (nv && ni) {
+                                    memcpy(nv, m->verts, (size_t)m->n_verts * sizeof(BareBodyVert));
+                                    memcpy(ni, m->indices, (size_t)m->n_indices * sizeof(uint32_t));
+                                    uint32_t vn = m->n_verts, in = m->n_indices;
+                                    for (uint32_t i = 0; i < nbv; i++) {
+                                        int r = (int)bv[i]; while (g[r] != r) r = g[r];
+                                        if (cid[r] < 0) {
+                                            float sx = 0, sy = 0, sz = 0, snx = 0, sny = 0, snz = 0; int cnt = 0;
+                                            for (uint32_t j = 0; j < nbv; j++) {
+                                                int rj = (int)bv[j]; while (g[rj] != rj) rj = g[rj];
+                                                if (rj != r) continue;
+                                                const float *q = m->verts[bv[j]].pos;
+                                                sx += q[0]; sy += q[1]; sz += q[2];
+                                                snx += m->verts[bv[j]].nrm[0]; sny += m->verts[bv[j]].nrm[1]; snz += m->verts[bv[j]].nrm[2]; cnt++;
+                                            }
+                                            if (cnt > 0) {
+                                                cid[r] = (int)vn;
+                                                nv[vn] = m->verts[bv[i]];
+                                                nv[vn].pos[0] = sx / (float)cnt; nv[vn].pos[1] = sy / (float)cnt; nv[vn].pos[2] = sz / (float)cnt;
+                                                { float nl = sqrtf(snx*snx + sny*sny + snz*snz); if (nl > 1e-6f) { nv[vn].nrm[0] = snx/nl; nv[vn].nrm[1] = sny/nl; nv[vn].nrm[2] = snz/nl; } else { nv[vn].nrm[0] = 0; nv[vn].nrm[1] = 1; nv[vn].nrm[2] = 0; } }
+                                                vn++;
+                                                ncap++;
+                                            }
+                                        }
+                                        (void)0;
+                                    }
+                                    for (uint32_t i = 0; i < nbl; i++) {
+                                        uint32_t a = be[i].u, b = be[i].v;
+                                        int r = (int)a; while (g[r] != r) r = g[r];
+                                        int c = cid[r];
+                                        if (c < 0) continue;
+                                        ni[in++] = b; ni[in++] = a; ni[in++] = (uint32_t)c; /* reversed winding + centroid */
+                                    }
+                                    free(m->verts); free(m->indices);
+                                    m->verts = nv; m->n_verts = vn;
+                                    m->indices = ni; m->n_indices = in;
+                                    float *nd = (float *)realloc(m->dyn_cpu, (size_t)m->n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
+                                    if (nd) m->dyn_cpu = nd;
+                                } else { free(nv); free(ni); }
+                                free(cid);
+                            }
+                            free(bv);
+                        }
+                        free(g);
+                    }
+                    free(be);
+                }
+            }
+        }
+        free(ed); free(par); free(bl);
+        (void)ncap;
+    }
+
     /* One-ring neighbors, used to smooth the outline direction after skinning. */
     uint32_t *deg = (uint32_t *)calloc(m->n_verts, sizeof(uint32_t));
     if (!deg) return -1;
