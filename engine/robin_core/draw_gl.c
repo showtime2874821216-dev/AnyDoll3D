@@ -148,6 +148,7 @@ struct DrawGL {
     BareBodyMesh body;
     GLuint vao_feet, vb_feet, ib_feet;
     GLuint vao_body, vb_body, ib_body, vao_body_outline, ib_body_outline;
+    GLuint ib_neck; uint32_t n_neck_idx;
     uint32_t n_body_draw, n_body_outline;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
@@ -833,6 +834,22 @@ static void rebuild_outfit_ib(DrawGL *d)
         setup_mesh_vao(d->vao_nude[0], d->vb_static, d->vb_dyn, d->ib_nude);
         setup_mesh_vao(d->vao_nude[1], d->vb_static, d->vb_dyn, d->ib_shell_nude);
     }
+    /* v3.9.18: HC_NECK-only triangle subset for a post-body depth-greater redraw. */
+    uint32_t *neck_idx = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    uint32_t nn = 0;
+    if (neck_idx) {
+        for (uint32_t t = 0; t < pk->n_tris; t++) {
+            uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
+            if (i0 < pk->n_verts && i1 < pk->n_verts && i2 < pk->n_verts &&
+                d->hide_class[i0] == HC_NECK && d->hide_class[i1] == HC_NECK && d->hide_class[i2] == HC_NECK) {
+                neck_idx[nn++] = i0; neck_idx[nn++] = i1; neck_idx[nn++] = i2;
+            }
+        }
+    }
+    if (d->ib_neck) glDeleteBuffers(1, &d->ib_neck);
+    d->ib_neck = 0; d->n_neck_idx = 0;
+    if (nn) { d->ib_neck = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)nn * sizeof(uint32_t)), neck_idx, GL_STATIC_DRAW); d->n_neck_idx = nn; }
+    free(neck_idx);
     free(ib); free(sh);
     d->shadow_valid = 0;
     if (d->body.n_indices && d->ib_body) {
@@ -1252,6 +1269,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_body) glDeleteVertexArrays(1, &d->vao_body);
     if (d->vao_body_outline) glDeleteVertexArrays(1, &d->vao_body_outline);
     if (d->ib_body_outline) glDeleteBuffers(1, &d->ib_body_outline);
+    if (d->ib_neck) glDeleteBuffers(1, &d->ib_neck);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
     free(d->hide_class); free(d->ib_src); free(d->sh_src);
@@ -1601,6 +1619,34 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
         glBindVertexArray(d->vao_body);
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_body_draw, GL_UNSIGNED_INT, (const void *)0);
+    }
+
+    if (d->outer_hidden && draw_body && body_slot && d->ib_neck && d->n_neck_idx > 0) {
+        /* v3.9.18: the 1.51 upper-back skin can cover the original back/side collar.
+         * Redraw only HC_NECK triangles where the 1.51 skin won the depth (GL_GREATER);
+         * then re-run the normal main pass with GL_LEQUAL so hair/head still cover the
+         * collar. No body triangle is removed, so no new skin gaps are created. */
+        glBindVertexArray(main_vao);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_neck);
+        apply_cull(body_slot->cull);
+        bind_slot(d, body_slot, 0);
+        if (body_slot->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
+        else { glUseProgram(d->prog[P_BODY]); if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps); }
+        glDepthFunc(GL_GREATER);
+        glDrawElements(GL_TRIANGLES, (GLsizei)d->n_neck_idx, GL_UNSIGNED_INT, (const void *)0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_nude);
+        glDepthFunc(GL_LEQUAL);
+        for (int s = 0; s < d->sc.n_slots; s++) {
+            const SlotDraw *sd = &d->sc.slots[s];
+            if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
+            if (qa_hide_all_native()) continue;
+            if (sd->pass != 0 || sd->eye || !sd->index_count || d->mat_hidden[sd->material]) continue;
+            apply_cull(sd->cull); bind_slot(d, sd, 0);
+            if (sd->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
+            else { glUseProgram(d->prog[P_BODY]); if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps); }
+            draw_slot(sd);
+        }
+        glDepthFunc(GL_LESS);
     }
 
     if (d->n_shell_idx > 0) {
