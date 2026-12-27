@@ -524,6 +524,9 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
             !(nm && strstr(nm, "UpArm")) &&
             !(nm && strstr(nm, "Spine2") && cpts && cpts[root] > 150))
             kind = HC_NECK;
+        /* (trial hiding 11455 revealed black neck gaps; it is needed as connecting neck skin) */
+        /* v3.9.22: root 11455 (124-pt HEAD neck skin) stays in the main pass, but is
+         * excluded from the rear-only overlay set (cpts<100 below). */
         cls[root] = kind;
     }
     uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
@@ -542,7 +545,10 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         uint32_t vr = uf_find(par, p);
         if (keep && keep[gv]) d->hide_class[gv] = HC_KEEP;
         else d->hide_class[gv] = cls[vr];
-        if (d->neck_rear && d->hide_class[gv] == HC_NECK && cmeanz[vr] < 0.0f) d->neck_rear[gv] = 1;
+        /* v3.9.22: root 11455 is the 124-pt original HEAD/neck-skin sheet (not an ornament).
+         * Exclude it from the rear overlay (cpts>100); it was creating the light skin patch /
+         * line that appeared to belong to a non-nude model when drawn behind the body. */
+        if (d->neck_rear && d->hide_class[gv] == HC_NECK && cpts && cpts[vr] < 100 && cmeanz[vr] < 0.0f) d->neck_rear[gv] = 1;
     }
     free(keep);
     free(cls); free(par); free(cmaxy); free(cmaxx); free(cmeanz); free(dom); free(cpts); free(votes);
@@ -899,16 +905,19 @@ static void rebuild_outfit_ib(DrawGL *d)
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f; /* existing split for upper/lower states */
-                int arm_bone = 0;
+                int arm_bone = 0, arm_bone_verts = 0;
                 uint32_t vv3[3] = {i0, i1, i2};
-                for (int j = 0; j < 3 && !arm_bone; j++) {
+                for (int j = 0; j < 3; j++) {
                     const BareBodyVert *bv = &d->body.verts[vv3[j]];
+                    int this_lower = 0;
                     for (int k = 0; k < 4; k++) {
                         int bb = bv->bone[k];
                         if (bv->wgt[k] > 0.02f && bb >= 0 && (uint32_t)bb < pk->n_bones &&
-                            bb_lower_arm_bone_name(body_str(pk, pk->bones[bb].name))) { arm_bone = 1; break; }
+                            bb_lower_arm_bone_name(body_str(pk, pk->bones[bb].name))) { this_lower = 1; break; }
                     }
+                    if (this_lower) arm_bone_verts++;
                 }
+                arm_bone = arm_bone_verts >= 3; /* all 3 verts lower-arm: remove; boundary band stays under the original glove */
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
                 /* Outer-only uses the original native head/hair + original neck skin/decor
@@ -919,9 +928,10 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
                  * only main upper-arm skin, glove and bracelets (no sleeve fragments). */
-                /* v3.9.21: remove only 1.51 triangles weighted to lower-arm bones, leaving
-                 * the 1.51 upper arm intact. Original UpArm skin is hidden, so there is
-                 * exactly one ownership per shoulder/upper-arm pixel (no overlap/z-fight). */
+                /* v3.9.22: v3.9.21 removed any triangle touching a lower-arm bone, which
+                 * opened a gap at the elbow (visible broken layer). Now remove only
+                 * triangles whose ALL 3 verts are lower-arm; the boundary band stays under
+                 * the original glove and seals the elbow. Upper arm stays single-owner. */
                 if (d->outer_hidden && arm_bone) keep = 0;
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
