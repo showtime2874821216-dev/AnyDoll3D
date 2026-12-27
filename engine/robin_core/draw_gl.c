@@ -365,7 +365,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_FRAGMENT_SHADER, 3, "fs_floor", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_FLOOR, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 2, "fs_res",   {h, ROBIN_GL_FS_RESOLVE, NULL, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_feet",  {h, ROBIN_GL_UBO_FRAME, VS_FEET, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET}},
+        {GL_FRAGMENT_SHADER, 5, "fs_feet",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, ROBIN_GL_FS_BODY}}, /* v3.9.27: welded bare feet use the exact FS_BODY skin path => no tone band at ankle */
         {GL_VERTEX_SHADER,   3, "vs_fshd",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHADOW, NULL, NULL}},
         {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}}
@@ -810,9 +810,10 @@ static void sync_neck_outline(DrawGL *d, int bare)
 
 static int bb_lower_arm_bone_name(const char *nm)
 {
-    /* v3.9.25: only the hand itself is replaced by the original glove hand; keep the
-     * 1.51 forearm (wrist is the boundary) so hands keep original shape/animation. */
-    return nm && (strstr(nm, "Hand") || strstr(nm, "Finger"));
+    /* v3.9.27: replace the whole 1.51 forearm with the intact original glove
+     * (Hand+ForeArm+ShouHuan) so no 1.51 skin pokes through the glove. */
+    return nm && (strstr(nm, "ForeArm") || strstr(nm, "Forearm") || strstr(nm, "Hand") ||
+                  strstr(nm, "Finger") || strstr(nm, "Elbow"));
 }
 
 static void rebuild_outfit_ib(DrawGL *d)
@@ -933,7 +934,7 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * The old (shoes_hidden && lower) branch drew the whole 1.51 torso/thighs
                  * under the original skirt and caused crotch holes / underwear clipping. */
                 int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
-                if (shoe_only) keep = (y < 0.22f); /* v3.9.25c: original HC_CALF legs + smaller 1.51 ankle overlap */
+                if (shoe_only) keep = 0; /* v3.9.27: shoes-only = original HC_CALF + welded bare feet (no 1.51 ankle cut) */
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
@@ -1563,7 +1564,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     int hide_shoes = d->shoes_hidden || d->skirt_hidden || (d->outer_hidden && d->skirt_hidden);
     /* The 1.51 body already includes seamless feet; shoes-only now also uses its
      * continuous legs (native HC_CALF hidden), so the old separate feet mesh stays off. */
-    int draw_feet = 0;
+    int draw_feet = (d->shoes_hidden && !d->outer_hidden && !d->skirt_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]) ? 1 : 0; /* v3.9.27: shoes-only uses the welded bare-feet mesh on the original calf loops */
     int draw_body = ((hide_clothes || hide_shoes) && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     if (0 && draw_body && !d->neck_flat) {
         flatten_neck_weld(d, pk, fr);
