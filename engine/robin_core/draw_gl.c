@@ -15,6 +15,8 @@ static int qa_hide_all_native(void);
 #define ROBIN_HEAD_TEX 120
 #define ROBIN_MAX_MAT ROBIN_SCENE_MAX_MAT
 #define ROBIN_FILTER_RADIUS 1.5f
+#define ROBIN_BASE_BODY_VERTS 14896u /* original 1.51 shell before the donor-head/hair append */
+#define ROBIN_OUTER_HEAD_DROP 0.035f /* v3.9.15: original head sinks this far into the bare neck ring */
 
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || defined(__OHOS__)
   #include <GLES3/gl3.h>
@@ -404,7 +406,7 @@ static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint i
     glBindVertexArray(0); glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5 };
+enum { HC_KEEP = 0, HC_SHOE = 1, HC_OUTER = 2, HC_SKIRT = 3, HC_NOTE = 4, HC_CALF = 5, HC_GLOVE = 6 };
 
 static int bone_name_has(const BodyPack *pk, uint16_t bone, const char *key)
 {
@@ -501,6 +503,9 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
+        /* Keep the original gloved hands/forearms untouched and visible on top of the
+         * 1.51 body in every state (the donor hands deform badly). */
+        if (nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan"))) kind = HC_GLOVE;
         cls[root] = kind;
     }
     uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
@@ -526,13 +531,12 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
 static int class_hidden(const DrawGL *d, uint8_t cls)
 {
     if (!d) return 0;
+    if (cls == HC_GLOVE) return 0; /* original gloves always overlay the 1.51 body */
+    if (cls == HC_KEEP) return 0; /* original Robin head/hair stays in every state */
     int full = d->outer_hidden && d->skirt_hidden;
-    /* Full undress draws the complete 1.51 body, including its own head and
-     * hair. Native HC_KEEP head/hair must stay hidden here or they overlap it. */
+    /* Head/hair + original gloved hands are returned above before this point, so a
+     * full-undressed frame now shows the original Robin head over the 1.51 body. */
     if (full) return 1;
-    /* Outer-only now uses the complete 1.51 head+upper: hide the native
-     * head/hair so it can neither overlap nor leave a ragged native neck seam. */
-    if (cls == HC_KEEP) return d->outer_hidden;
     if (cls == HC_SHOE) return d->shoes_hidden || d->skirt_hidden;
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
     if (cls == HC_OUTER) return d->outer_hidden;
@@ -828,17 +832,23 @@ static void rebuild_outfit_ib(DrawGL *d)
             int full = d->outer_hidden && d->skirt_hidden;
             for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
                 uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t+1], i2 = d->body.indices[t+2];
+                /* Use only the original 14896-vert 1.51 Body shell. The previously appended
+                 * 1.51 Body duplicate (y>1.15) and donor head are no longer drawn, which
+                 * removes the extra skin layer on the upper chest. The original Robin
+                 * head/hair is returned in class_hidden and dropped slightly to meet the neck. */
+                if (i0 >= ROBIN_BASE_BODY_VERTS || i1 >= ROBIN_BASE_BODY_VERTS || i2 >= ROBIN_BASE_BODY_VERTS) continue;
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
                 int arm = fabsf(x) > 0.17f;
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
-                int donor_head = d->body.verts[i0].uv[0] >= 1.0f || d->body.verts[i1].uv[0] >= 1.0f || d->body.verts[i2].uv[0] >= 1.0f;
-                /* Outer-only draws the full 1.51 head+upper graft (donor head included)
-                 * and hides native HC_KEEP head/hair: the head no longer floats above a
-                 * different body with a ragged neck gap. Skirt-only keeps native head and
-                 * uses the top peplum (native HC_SKIRT triangles above y=1.00) as cover. */
-                int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower && !donor_head);
+                /* Outer-only uses the original native head/hair (dropped 0.035 to tuck into
+                 * this body) and the baseline upper torso. Skirt-only keeps the original
+                 * head at home position and uses the top peplum as its waist cover. */
+                int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
+                /* Original white gloves are kept in HC_GLOVE; remove the donor hand band
+                 * so its bad fingers cannot poke through that glove texture. */
+                if (d->outer_hidden && fabsf(x) > 0.28f && y < 0.95f) keep = 0;
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
@@ -1382,9 +1392,11 @@ int draw_gl_shoes_visible(const DrawGL *d)
 void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skirt)
 {
     if (!d) return;
+    int was_outer = d->outer_hidden;
     d->shoes_hidden = hide_shoes ? 1 : 0;
     d->outer_hidden = hide_outer ? 1 : 0;
     d->skirt_hidden = hide_skirt ? 1 : 0;
+    if (was_outer != d->outer_hidden) d->has_vb = 0; /* re-drop/release native head */
     d->clothes_hidden = (d->outer_hidden && d->skirt_hidden) ? 1 : 0;
     if (d->clothes_hidden) d->shoes_hidden = 1;
     d->outfit_dirty = 1;
@@ -1412,6 +1424,14 @@ const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile
 
 static int qa_hair_hidden(void){static int v=-1; if(v<0){const char*e=getenv("ROBIN_HIDE_HAIR"); v=(e&&e[0]=='1')?1:0;} return v;}
 static int qa_hide_all_native(void){static int v=-1; if(v<0){const char*e=getenv("ROBIN_QA_NATIVE_OFF"); v=(e&&e[0]=='1')?1:0;} return v;}
+
+/* Original Robin head is kept; in outer_hidden states drop it slightly so its neck
+ * bottom overlaps the 1.51 bare-body neck ring instead of leaving a gap. */
+static void apply_outer_head_drop(DrawGL*d,const BodyPack*pk){
+    if(!d||!pk||!d->hide_class||!d->outer_hidden||!d->dyn_cpu)return;
+    float dy=-ROBIN_OUTER_HEAD_DROP;
+    for(uint32_t v=0;v<pk->n_verts;v++) if(d->hide_class[v]==HC_KEEP) d->dyn_cpu[13*(size_t)v+1]+=dy;
+}
 static void apply_cull(int c) { if (c == CULL_NONE) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(c == CULL_FRONT ? GL_FRONT : GL_BACK); } }
 
 static void bind_slot(const DrawGL *d, const SlotDraw *sd, int pt_light)
@@ -1443,6 +1463,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
     if (pose_dirty || !d->has_vb) {
         geom_scene_build_vb(&d->sc, pk, fr, d->dyn_cpu);
+        apply_outer_head_drop(d, pk);
         GLsizeiptr vb_sz = (GLsizeiptr)((size_t)d->n_verts * 13 * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_dyn);
         glBufferData(GL_ARRAY_BUFFER, vb_sz, NULL, GL_STREAM_DRAW);
@@ -1469,6 +1490,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->shadow_valid = 0;
     } else if (!draw_body && d->neck_flat) {
         geom_scene_build_vb(&d->sc, pk, fr, d->dyn_cpu);
+        apply_outer_head_drop(d, pk);
         GLsizeiptr vb_sz = (GLsizeiptr)((size_t)d->n_verts * 13 * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_dyn);
         glBufferSubData(GL_ARRAY_BUFFER, 0, vb_sz, d->dyn_cpu);
