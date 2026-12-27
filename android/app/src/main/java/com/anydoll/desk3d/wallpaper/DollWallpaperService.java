@@ -414,8 +414,12 @@ public final class DollWallpaperService extends WallpaperService {
                     appliedActionLoop = opts.actionLoop;
                 }
             } else {
-                if (engine.getPartCount() > 0) {
-                    engine.setPartVisible(engine.getPartCount() - 1, !opts.hideShoes);
+                if (engine.getPartCount() > 3) {
+                    boolean full = opts.hideClothes;
+                    engine.setPartVisible(engine.getPartCount() - 4, !opts.hideShoes && !full);
+                    engine.setPartVisible(engine.getPartCount() - 3, !full);
+                    engine.setPartVisible(engine.getPartCount() - 2, !full && !opts.hideOuter);
+                    engine.setPartVisible(engine.getPartCount() - 1, !full && !opts.hideSkirt);
                 }
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);

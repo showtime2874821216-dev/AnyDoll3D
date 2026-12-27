@@ -43,6 +43,9 @@ import com.anydoll.desk3d.model.ModelLibraryManager.VmdEntry;
 import com.anydoll.desk3d.wallpaper.DollWallpaperService;
 import com.anydoll.desk3d.wallpaper.RootWallpaperApplier;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -411,7 +414,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 });
                 row.addView(nm, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-                if (!ModelLibraryManager.BUILTIN_DEMO_ID.equals(m.id)) {
+                if (!ModelLibraryManager.BUILTIN_DEMO_ID.equals(m.id) && !ModelLibraryManager.BUILTIN_ROBIN_ID.equals(m.id)) {
                     TextView del = makeChip("删除", 0xFF5C2334, 0xFFFFD6E0);
                     del.setOnClickListener(v -> {
                         ModelLibraryManager.deleteModel(this, m.id);
@@ -535,7 +538,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int np = renderer.getPartCount();
             sheetTitle.setText("NSFW 脱衣 / 图层显隐 (" + np + " 层)");
             TextView tip = new TextView(this);
-            tip.setText("一键脱衣：按图层名关键字自动隐藏服装（鞋/外套/裙/全身）。高模细节取决于模型是否自带身体网格。");
+            tip.setText("一键脱衣：切换为完整的 1.51 连续素体（身体、头、发统一来源），停用与它不相容的原版领饰/领口/手套叠层；平滑连续颈柱补片；外轮廓 4px + normal G-buffer 内部描线（胸/裆/四肢）。只脱鞋仍为原版小腿 + 焊接裸足。");
             tip.setTextColor(0xFF9AB0D4);
             tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             tip.setPadding(0, 0, 0, dp(6));
@@ -564,6 +567,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             rstAll.setOnClickListener(v -> {
                 renderer.resetParts();
                 options.hideShoes = false;
+                options.hideClothes = false;
+                options.hideOuter = false;
+                options.hideSkirt = false;
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
@@ -592,6 +598,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     renderer.setPartVisible(pi, nextVis);
                     if (pname != null && (pname.contains("鞋") || pname.toLowerCase().contains("shoe"))) {
                         options.hideShoes = !nextVis;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && (pname.contains("服装") || pname.contains("素体"))) {
+                        options.hideClothes = !nextVis;
+                        options.hideOuter = options.hideClothes;
+                        options.hideSkirt = options.hideClothes;
+                        if (options.hideClothes) options.hideShoes = true;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && pname.contains("外套")) {
+                        options.hideOuter = !nextVis;
+                        options.hideClothes = options.hideOuter && options.hideSkirt;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && pname.contains("裙子")) {
+                        options.hideSkirt = !nextVis;
+                        options.hideClothes = options.hideOuter && options.hideSkirt;
                         ModelLibraryManager.saveOptions(this, options);
                     }
                     refreshSheetContent();
@@ -710,7 +733,37 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     },
                     "桌面双击: " + doubleTapName(options.wpDoubleTapAction), () -> options.wpDoubleTapAction = (options.wpDoubleTapAction + 1) % 3
             );
+            TextView noticesBtn = makeActionRowBtn("📜 开源描边与许可说明（随 APK 离线内置）", 0xFF28375E);
+            noticesBtn.setOnClickListener(v -> showOpenSourceNotices());
+            sheetBody.addView(noticesBtn);
         }
+    }
+
+    /** Shows the notices bundled in assets without requiring network access. */
+    private void showOpenSourceNotices() {
+        StringBuilder text = new StringBuilder();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                getAssets().open("OPEN_SOURCE_NOTICES.txt"), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = in.readLine()) != null) text.append(line).append('\n');
+        } catch (Throwable t) {
+            text.append("许可文本读取失败：").append(t.getMessage());
+        }
+        TextView body = new TextView(this);
+        body.setText(text.toString());
+        body.setTextColor(0xFFEAF2FF);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        body.setLineSpacing(0f, 1.12f);
+        body.setPadding(dp(16), dp(12), dp(16), dp(12));
+        body.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(body);
+        sv.setBackgroundColor(0xFF0B1222);
+        new AlertDialog.Builder(this)
+                .setTitle("开源描边与许可")
+                .setView(sv)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 
     private void addSettingToggleRow(String l1, Runnable a1, String l2, Runnable a2) {
@@ -1236,12 +1289,36 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
         if ("full".equals(preset)) {
             options.hideShoes = true;
+            options.hideClothes = true;
+            options.hideOuter = true;
+            options.hideSkirt = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 4, false);
+                renderer.setPartVisible(renderer.getPartCount() - 3, false);
+                renderer.setPartVisible(renderer.getPartCount() - 2, false);
+                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+            }
             ModelLibraryManager.saveOptions(this, options);
-            showFeedback("已隐藏 " + hidden + " 层服装");
+            showFeedback("已切换完整 1.51 连续素体 + 连续颈柱补片（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
+            if (renderer.getPartCount() > 3) renderer.setPartVisible(renderer.getPartCount() - 4, false);
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
+        } else if ("outer".equals(preset)) {
+            options.hideOuter = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 2, false);
+            }
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("已脱下外套：原版头/颈饰/手套保留，1.51 躯干露出");
+        } else if ("skirt".equals(preset)) {
+            options.hideSkirt = true;
+            if (renderer.getPartCount() > 3) {
+                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+            }
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("已脱下裙摆，保留原版高腰裙腰遮住腰口（全脱才是完整素体）");
         } else {
             showFeedback("已隐藏 " + hidden + " 层相关服装");
         }
@@ -1251,6 +1328,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void restoreAllClothes() {
         renderer.resetParts();
         options.hideShoes = false;
+        options.hideClothes = false;
+        options.hideOuter = false;
+        options.hideSkirt = false;
         ModelLibraryManager.saveOptions(this, options);
         showFeedback("已还原全部服装与鞋子");
         if (activeSheet == SHEET_PARTS) refreshSheetContent();

@@ -88,8 +88,13 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         v->blush = toe_b * 0.55f + heel_b * 0.30f;
         if (v->blush > 1.0f) v->blush = 1.0f;
 
-        /* Watertight seam: match Robin's exact 0.502 outline width across calf/ankle, delicate 0.28 on toes */
-        v->ow = 0.502f + (0.280f - 0.502f) * v->blush;
+        /* The ankle ring is an open boundary welded to the calf. Outline on that
+         * ring draws a dark join and, when the foot flexes, reads as a gap.
+         * Fade the outline out across the weld; toes keep a lighter silhouette. */
+        /* Right seam rests near y=0.205, left near y=0.175. Fade through both
+         * welds so the foot hull cannot draw a ring where it meets the calf. */
+        float ankle_join = bf_smoothstep(0.128f, 0.212f, py);
+        v->ow = (0.502f + (0.280f - 0.502f) * v->blush) * (1.0f - ankle_join);
 
         int is_left = (px >= 0.0f);
         int bc = is_left ? b_lc : b_rc;

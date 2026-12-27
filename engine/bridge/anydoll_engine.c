@@ -80,6 +80,10 @@ struct AnyDollEngine {
     LiveApp  robin_app;
     int      robin_app_ready;
     DrawGL  *robin_gl;
+    int      robin_shoes_hidden;
+    int      robin_clothes_hidden;
+    int      robin_outer_hidden;
+    int      robin_skirt_hidden;
     RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
     int      n_robin_actions;
 
@@ -384,6 +388,12 @@ int anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char 
         e->robin_gl = draw_gl_create(&e->robin_pk, e->robin_look_side, e->robin_look_len,
                                      e->width, e->height, init_tier, NULL, err, errlen);
         if (!e->robin_gl) return -1;
+        /* Android uploads pack textures from Java, not draw_gl_upload_textures_rtex().
+         * Load the donor-head atlas here or t_head falls back to white on device. */
+        if (draw_gl_upload_head_atlas(e->robin_gl, &e->robin_pk, err, errlen) != 0) {
+            draw_gl_destroy(e->robin_gl); e->robin_gl = NULL; return -1;
+        }
+        draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
         apply_robin_bg(e);
         apply_quality_internal(e);
         live_app_resize(&e->robin_app, (double)e->width / (double)e->height);
@@ -1237,7 +1247,7 @@ void anydoll_set_paused(AnyDollEngine *e, int paused) {
 
 int anydoll_part_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 1;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 4;
     if (e->mode == ANYDOLL_MODE_UNIVERSAL)  return (int)e->uni_model.n_materials;
     return 0;
 }
@@ -1249,6 +1259,12 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
             return body_str(&e->robin_pk, e->robin_pk.materials[idx].name);
         if ((uint32_t)idx == e->robin_pk.n_materials)
             return "鞋子 (关闭可脱鞋露双足)";
+        if ((uint32_t)idx == e->robin_pk.n_materials + 1)
+            return "服装 (关闭可脱衣露全身素体)";
+        if ((uint32_t)idx == e->robin_pk.n_materials + 2)
+            return "外套 (关闭可脱外套露上身素体)";
+        if ((uint32_t)idx == e->robin_pk.n_materials + 3)
+            return "裙子 (关闭可脱裙露腰腹与大腿)";
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
         return e->uni_model.materials[idx].name;
@@ -1257,9 +1273,17 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
 
 int anydoll_part_visible(const AnyDollEngine *e, int idx) {
     if (!e || idx < 0) return 1;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
-        if ((uint32_t)idx == e->robin_pk.n_materials) return draw_gl_shoes_visible(e->robin_gl);
-        return draw_gl_mat_visible(e->robin_gl, idx);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
+        if ((uint32_t)idx == e->robin_pk.n_materials)
+            return e->robin_gl ? draw_gl_shoes_visible(e->robin_gl) : (e->robin_shoes_hidden || e->robin_clothes_hidden ? 0 : 1);
+        if ((uint32_t)idx == e->robin_pk.n_materials + 1)
+            return e->robin_gl ? draw_gl_clothes_visible(e->robin_gl) : (e->robin_clothes_hidden ? 0 : 1);
+        if ((uint32_t)idx == e->robin_pk.n_materials + 2)
+            return e->robin_gl ? draw_gl_outer_visible(e->robin_gl) : (e->robin_outer_hidden ? 0 : 1);
+        if ((uint32_t)idx == e->robin_pk.n_materials + 3)
+            return e->robin_gl ? draw_gl_skirt_visible(e->robin_gl) : (e->robin_skirt_hidden ? 0 : 1);
+        if (e->robin_gl) return draw_gl_mat_visible(e->robin_gl, idx);
+        return 1;
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) return uni_gl_mat_visible(e->uni_gl, idx);
     return 1;
@@ -1267,14 +1291,42 @@ int anydoll_part_visible(const AnyDollEngine *e, int idx) {
 
 void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
     if (!e || idx < 0) return;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl) {
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) {
         if ((uint32_t)idx == e->robin_pk.n_materials) {
-            draw_gl_set_shoes_visible(e->robin_gl, visible);
+            e->robin_shoes_hidden = visible ? 0 : 1;
+            if (e->robin_gl) draw_gl_set_shoes_visible(e->robin_gl, visible);
             e->robin_app.dirty = 1;
             return;
         }
-        draw_gl_set_mat_visible(e->robin_gl, idx, visible);
-        e->robin_app.dirty = 1;
+        if ((uint32_t)idx == e->robin_pk.n_materials + 1) {
+            e->robin_clothes_hidden = visible ? 0 : 1;
+            e->robin_outer_hidden = visible ? 0 : 1;
+            e->robin_skirt_hidden = visible ? 0 : 1;
+            if (!visible) e->robin_shoes_hidden = 1;
+            if (e->robin_gl) draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+            e->robin_app.dirty = 1;
+            return;
+        }
+        if ((uint32_t)idx == e->robin_pk.n_materials + 2) {
+            e->robin_outer_hidden = visible ? 0 : 1;
+            e->robin_clothes_hidden = (e->robin_outer_hidden && e->robin_skirt_hidden) ? 1 : 0;
+            if (e->robin_clothes_hidden) e->robin_shoes_hidden = 1;
+            if (e->robin_gl) draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+            e->robin_app.dirty = 1;
+            return;
+        }
+        if ((uint32_t)idx == e->robin_pk.n_materials + 3) {
+            e->robin_skirt_hidden = visible ? 0 : 1;
+            e->robin_clothes_hidden = (e->robin_outer_hidden && e->robin_skirt_hidden) ? 1 : 0;
+            if (e->robin_clothes_hidden) e->robin_shoes_hidden = 1;
+            if (e->robin_gl) draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+            e->robin_app.dirty = 1;
+            return;
+        }
+        if (e->robin_gl) {
+            draw_gl_set_mat_visible(e->robin_gl, idx, visible);
+            e->robin_app.dirty = 1;
+        }
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) uni_gl_set_mat_visible(e->uni_gl, idx, visible);
 }

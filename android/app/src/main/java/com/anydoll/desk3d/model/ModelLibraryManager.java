@@ -28,6 +28,12 @@ import java.util.zip.ZipInputStream;
  */
 public final class ModelLibraryManager {
     private static final String TAG = "AnyDollLib";
+    private static final long ROBIN_HEAD_ATLAS_BYTES = 4096L * 2048L * 4L + 32L;
+    /* v3.9.14: Robin is shipped inside the APK (no online download required). */
+    public static final String BUILTIN_ROBIN_ID = "robin_bundled_v1";
+    private static final long BUNDLED_ROBIN_PACK_BYTES = 67701376L;
+    private static final long BUNDLED_ROBIN_LOOK_BYTES = 824376L;
+    private static final String BUNDLED_ROBIN_MARKER = ".robin_bundled_v1_ready";
     public static final String PREFS_NAME = "anydoll_desk3d_prefs";
     public static final String KEY_ACTIVE_ID = "active_model_id";
     public static final String KEY_MODELS_JSON = "models_json";
@@ -148,6 +154,9 @@ public final class ModelLibraryManager {
         public String manualPoseJson = "";
         public int wpDoubleTapAction = 0; /* 0=切换下一动作, 1=切换镜头预设, 2=触发开心互动 */
         public boolean hideShoes = false;
+        public boolean hideClothes = false;
+        public boolean hideOuter = false;
+        public boolean hideSkirt = false;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -180,6 +189,9 @@ public final class ModelLibraryManager {
         o.manualPoseJson = p.getString(KEY_MANUAL_POSE_JSON, "");
         o.wpDoubleTapAction = p.getInt(KEY_WP_DOUBLE_TAP, 0);
         o.hideShoes = p.getBoolean("hide_shoes", false);
+        o.hideClothes = p.getBoolean("hide_clothes", false);
+        o.hideOuter = p.getBoolean("hide_outer", false);
+        o.hideSkirt = p.getBoolean("hide_skirt", false);
         return o;
     }
 
@@ -209,6 +221,9 @@ public final class ModelLibraryManager {
                 .putString(KEY_MANUAL_POSE_JSON, o.manualPoseJson != null ? o.manualPoseJson : "")
                 .putInt(KEY_WP_DOUBLE_TAP, o.wpDoubleTapAction)
                 .putBoolean("hide_shoes", o.hideShoes)
+                .putBoolean("hide_clothes", o.hideClothes)
+                .putBoolean("hide_outer", o.hideOuter)
+                .putBoolean("hide_skirt", o.hideSkirt)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }
@@ -229,23 +244,117 @@ public final class ModelLibraryManager {
     }
 
     public static ModelEntry ensureMaterialized(Context ctx, ModelEntry e) {
+        if (e != null && ModelEntry.TYPE_ROBIN.equals(e.type)) {
+            if (BUILTIN_ROBIN_ID.equals(e.id)) ensureBuiltinRobin(ctx);
+            ensureRobinHeadAtlas(ctx, e.dirPath);
+        }
         return e;
+    }
+
+    /** One-time extraction of the 72MB built-in Robin model from APK assets to filesDir. */
+    public static synchronized void ensureBuiltinRobin(Context ctx) {
+        if (ctx == null) return;
+        File dir = new File(new File(ctx.getFilesDir(), "models"), BUILTIN_ROBIN_ID);
+        File pack = new File(dir, "robin.pack");
+        File look = new File(dir, "look.side");
+        File marker = new File(dir, BUNDLED_ROBIN_MARKER);
+        if (marker.isFile() && pack.length() == BUNDLED_ROBIN_PACK_BYTES && look.length() == BUNDLED_ROBIN_LOOK_BYTES) return;
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("cannot create " + dir);
+            File texDir = new File(dir, "textures");
+            if (!texDir.isDirectory() && !texDir.mkdirs()) throw new Exception("cannot create " + texDir);
+            copyAssetFile(ctx, "robin_builtin/robin.pack", pack);
+            copyAssetFile(ctx, "robin_builtin/look.side", look);
+            String[] names = ctx.getAssets().list("robin_builtin/textures");
+            if (names == null) throw new Exception("asset list failed");
+            int copied = 0;
+            for (String n : names) {
+                if (n == null || !n.toLowerCase(Locale.ROOT).endsWith(".webp")) continue;
+                copyAssetFile(ctx, "robin_builtin/textures/" + n, new File(texDir, n));
+                copied++;
+            }
+            if (copied != 17) throw new Exception("bundled textures=" + copied + " expected 17");
+            if (pack.length() != BUNDLED_ROBIN_PACK_BYTES || look.length() != BUNDLED_ROBIN_LOOK_BYTES)
+                throw new Exception("bundled pack size mismatch: " + pack.length() + "/" + look.length());
+            ensureRobinHeadAtlas(ctx, dir.getAbsolutePath());
+            FileOutputStream mf = new FileOutputStream(marker); try { mf.write(1); } finally { mf.close(); }
+            Log.i(TAG, "Bundled Robin ready: pack=" + pack.length() + " textures=" + copied);
+        } catch (Throwable t) {
+            Log.e(TAG, "Bundled Robin extraction failed", t);
+        }
+    }
+
+    private static void copyAssetFile(Context ctx, String assetPath, File out) throws Exception {
+        File tmp = new File(out.getAbsolutePath() + ".tmp");
+        try (InputStream in = ctx.getAssets().open(assetPath);
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        }
+        if (out.exists() && !out.delete()) throw new Exception("cannot replace " + out);
+        if (!tmp.renameTo(out)) throw new Exception("cannot move " + tmp + " -> " + out);
+    }
+
+    /** Copies the 4096x2048 donor-head RTEX from APK assets into an imported Robin pack dir.
+     *  Existing downloads from before this patch do not contain it; the native loader now
+     *  needs donor_head_atlas.rtex next to robin.pack or t_head samples white. */
+    public static void ensureRobinHeadAtlas(Context ctx, String dirPath) {
+        if (ctx == null || dirPath == null || dirPath.isEmpty()) return;
+        File dir = new File(dirPath);
+        if (!dir.isDirectory()) return;
+        File out = new File(dir, "donor_head_atlas.rtex");
+        if (out.isFile() && out.length() == ROBIN_HEAD_ATLAS_BYTES) return;
+        File tmp = new File(dir, "donor_head_atlas.rtex.tmp");
+        try (InputStream in = ctx.getAssets().open("donor_head_atlas.rtex");
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed extracting donor_head_atlas.rtex: " + t.getMessage());
+            tmp.delete();
+            return;
+        }
+        if (out.exists() && !out.delete()) {
+            Log.w(TAG, "Cannot replace old donor_head_atlas.rtex");
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(out)) {
+            Log.w(TAG, "Cannot move donor_head_atlas.rtex into " + dir);
+            tmp.delete();
+            return;
+        }
+        Log.i(TAG, "Extracted donor_head_atlas.rtex (" + out.length() + " bytes)");
     }
 
     public static ModelEntry builtinDemo() {
         return new ModelEntry(BUILTIN_DEMO_ID, "Aether-Chan (内置测试角色)", ModelEntry.TYPE_DEMO, "", "", "");
     }
 
+    public static ModelEntry builtinRobin(Context ctx) {
+        File dir = new File(new File(ctx.getFilesDir(), "models"), BUILTIN_ROBIN_ID);
+        return new ModelEntry(BUILTIN_ROBIN_ID, "Robin 1.51 (内置模型)", ModelEntry.TYPE_ROBIN,
+                new File(dir, "robin.pack").getAbsolutePath(), new File(dir, "look.side").getAbsolutePath(),
+                dir.getAbsolutePath());
+    }
+
     public static List<ModelEntry> listModels(Context ctx) {
         List<ModelEntry> list = new ArrayList<>();
-        boolean hasRobin = false;
+        /* The bundled Robin is always present and supersedes old robin_<timestamp> downloads. */
+        list.add(builtinRobin(ctx));
+        boolean hasRobin = true;
         String raw = prefs(ctx).getString(KEY_MODELS_JSON, "[]");
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
                 ModelEntry e = ModelEntry.fromJson(arr.getJSONObject(i));
                 if (!e.mainPath.isEmpty() && new File(e.mainPath).isFile()) {
-                    if (ModelEntry.TYPE_ROBIN.equals(e.type)) hasRobin = true;
+                    if (BUILTIN_ROBIN_ID.equals(e.id)) continue;
+                    /* Old downloaded Robin dirs stay on disk but are no longer listed: the
+                     * bundled copy is authoritative and avoids loading stale model assets. */
+                    if (ModelEntry.TYPE_ROBIN.equals(e.type)) continue;
                     list.add(e);
                 }
             }
@@ -312,7 +421,7 @@ public final class ModelLibraryManager {
     private static void saveImportedModels(Context ctx, List<ModelEntry> all) {
         JSONArray arr = new JSONArray();
         for (ModelEntry e : all) {
-            if (BUILTIN_DEMO_ID.equals(e.id)) continue;
+            if (BUILTIN_DEMO_ID.equals(e.id) || BUILTIN_ROBIN_ID.equals(e.id)) continue;
             try { arr.put(e.toJson()); } catch (Throwable ignored) {}
         }
         SharedPreferences p = prefs(ctx);
@@ -343,7 +452,7 @@ public final class ModelLibraryManager {
     }
 
     public static void deleteModel(Context ctx, String id) {
-        if (BUILTIN_DEMO_ID.equals(id)) return;
+        if (BUILTIN_DEMO_ID.equals(id) || BUILTIN_ROBIN_ID.equals(id)) return;
         List<ModelEntry> list = listModels(ctx);
         List<ModelEntry> keep = new ArrayList<>();
         for (ModelEntry e : list) {
