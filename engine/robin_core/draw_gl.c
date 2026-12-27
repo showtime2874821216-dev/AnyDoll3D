@@ -455,6 +455,7 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
     float *cmaxy = (float *)malloc((size_t)np * sizeof(float));
     float *cmaxx = (float *)malloc((size_t)np * sizeof(float));
     uint16_t *dom = (uint16_t *)malloc((size_t)np * sizeof(uint16_t));
+    uint32_t *cpts = (uint32_t *)calloc((size_t)np, sizeof(uint32_t));
     int *votes = (int *)calloc(pk->n_bones ? pk->n_bones : 1, sizeof(int));
     if (!par || !cmaxy || !cmaxx || !dom || !votes) { free(par); free(cmaxy); free(cmaxx); free(dom); free(votes); return; }
     for (uint32_t i = 0; i < np; i++) { par[i] = i; cmaxy[i] = -1e9f; cmaxx[i] = 0.f; dom[i] = BODY_NO_BONE; }
@@ -475,6 +476,7 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         float y = pk->pt_pos[(m0->point0 + p) * 3 + 1];
         if (y > cmaxy[r]) cmaxy[r] = y;
         if (fabsf(x) > cmaxx[r]) cmaxx[r] = fabsf(x);
+        if (cpts) cpts[r]++;
     }
     /* Dominant bone is voted per component after roots settle. */
     uint8_t *cls = (uint8_t *)calloc(np, 1);
@@ -502,12 +504,18 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else if (nm && (strstr(nm, "Skirt") || strstr(nm, "Pelvis") || strstr(nm, "Tape"))) kind = HC_SKIRT;
         else if (cmaxx[root] < 0.20f && cmaxy[root] < 1.02f) kind = HC_SKIRT; /* hip shorts and waist lining */
         else kind = HC_OUTER; /* sleeves, gloves, bodice, collar, choker, bracelet, chest cloth */
-        /* Keep the original whole arms/gloved hands untouched and visible in every
-         * state (the donor hands deform badly); HC_GLOVE is the original arm mesh. */
-        if (nm && (strstr(nm, "Hand") || strstr(nm, "Arm") || strstr(nm, "ShouHuan"))) kind = HC_GLOVE;
-        /* Original neck skin / collar / choker / necklace pieces: keep them on the 1.51
-         * bare torso so the original head (not lowered) has its own intact neck + decor. */
-        if (kind == HC_OUTER && cmaxy[root] > 1.25f) kind = HC_NECK;
+        /* Keep the original main upper-arm skin, forearms/hands and forearm bracelets
+         * visible in every state. v3.9.17 excludes UpArm_Twist02 armlet fragments and
+         * Sleeve* cloth so no half-sleeve ornaments remain on the bare (top-off) arm. */
+        if (nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan") || strstr(nm, "UpArm_Twist01"))) kind = HC_GLOVE;
+        /* v3.9.17: keep the original neck skin / collar / choker / necklace pieces on
+         * the 1.51 bare torso, so the original head (not lowered) has its own neck +
+         * decor. EXCLUDE the 3 large Spine2 chest sheets (206+ points, the skin that
+         * hid the 1.51 chest from neck down) and the Sleeve* pieces. Their smaller
+         * ornaments remain HC_NECK. */
+        if (kind == HC_OUTER && cmaxy[root] > 1.25f && !(nm && strstr(nm, "Sleeve")) &&
+            !(nm && strstr(nm, "Spine2") && cpts && cpts[root] > 150))
+            kind = HC_NECK;
         cls[root] = kind;
     }
     uint8_t *keep = (uint8_t *)calloc(pk->n_verts, 1);
@@ -527,7 +535,7 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         else d->hide_class[gv] = cls[uf_find(par, p)];
     }
     free(keep);
-    free(cls); free(par); free(cmaxy); free(cmaxx); free(dom); free(votes);
+    free(cls); free(par); free(cmaxy); free(cmaxx); free(dom); free(cpts); free(votes);
 }
 
 static int class_hidden(const DrawGL *d, uint8_t cls)
@@ -850,7 +858,8 @@ static void rebuild_outfit_ib(DrawGL *d)
                 int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
-                 * share the same arm volume or leave an elbow cut line. */
+                 * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
+                 * only main upper-arm skin, glove and bracelets (no sleeve fragments). */
                 if (d->outer_hidden && arm) keep = 0;
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
