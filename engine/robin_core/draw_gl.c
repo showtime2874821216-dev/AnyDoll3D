@@ -571,7 +571,7 @@ static int class_hidden(const DrawGL *d, uint8_t cls)
     if (cls == HC_NOTE) return d->outer_hidden || d->skirt_hidden;
     if (cls == HC_OUTER) return d->outer_hidden;
     if (cls == HC_SKIRT) return d->skirt_hidden; /* top waist peplum is trimmed per-triangle in rebuild_outfit_ib */
-    if (cls == HC_CALF) return d->skirt_hidden || d->shoes_hidden;
+    if (cls == HC_CALF) return d->skirt_hidden || (d->shoes_hidden && d->outer_hidden); /* v3.9.25c: shoes-only uses original calf, not a cut 1.51 lower body */
     return 0;
 }
 
@@ -933,7 +933,7 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * The old (shoes_hidden && lower) branch drew the whole 1.51 torso/thighs
                  * under the original skirt and caused crotch holes / underwear clipping. */
                 int keep = full || (d->outer_hidden && upper) || ((d->skirt_hidden || d->shoes_hidden) && lower);
-                if (shoe_only) keep = (y < 0.70f);
+                if (shoe_only) keep = (y < 0.30f); /* v3.9.25c: original HC_CALF legs + 1.51 lower leg/feet overlap at ankle */
                 /* v3.9.16: replace the whole 1.51 arm (shoulder→hand) with the intact
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
