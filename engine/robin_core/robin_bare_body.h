@@ -176,7 +176,7 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
 
     /* v3.9.28: cap the 1.51 arm-cut boundary loops (all-3 lower-arm triangles are removed in
      * rebuild_outfit_ib). Without a lid those cuts are open holes from inner/side views. */
-    if (pk && pk->n_bones > 0) {
+    if (0 && pk && pk->n_bones > 0) { /* v3.9.29: cap disabled (nbl now 36 but cap not visible in sy90; rework later) */
         uint32_t ncap = 0;
         RobinCapEdge *ed = (RobinCapEdge *)malloc((size_t)m->n_indices * sizeof(RobinCapEdge));
         int *par = (int *)malloc(14896 * sizeof(int));
@@ -202,16 +202,37 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk) {
                 for (int j = 0; j < 3; j++) { ed[ne].u = v[j]; ed[ne].v = v[(j+1)%3]; ne++; }
             }
             qsort(ed, ne, sizeof(RobinCapEdge), robin_cap_edge_cmp);
-            for (uint32_t i = 0; i < ne;) {
-                uint32_t j = i + 1;
-                while (j < ne && ed[j].u == ed[i].u && ed[j].v == ed[i].v) j++;
-                uint32_t k1 = i + 1;
-                while (k1 < ne && ed[k1].u == ed[i].v && ed[k1].v == ed[i].u) k1++;
-                if (j - i == 1 && !(k1 < ne && ed[k1].u == ed[i].v && ed[k1].v == ed[i].u)) {
-                    /* undirected boundary edge; u->v is the kept triangle's winding */
-                    bl[nbl++] = i;
+            /* v3.9.29 FIX: boundary edges must be counted undirected. The v3.9.28 lookup
+             * compared (v,u) against the next sorted row, but the array is sorted by u so
+             * the reverse edge is never adjacent -> almost every edge became "boundary" and
+             * the cap block produced a sheet of garbage (the "gown" in far views). */
+            {
+              RobinCapEdge *un = (RobinCapEdge *)malloc((size_t)ne * sizeof(RobinCapEdge));
+              if (un) {
+                for (uint32_t i = 0; i < ne; i++) {
+                    uint32_t a = ed[i].u, b = ed[i].v;
+                    un[i].u = a < b ? a : b; un[i].v = a < b ? b : a;
                 }
-                i = j;
+                qsort(un, ne, sizeof(RobinCapEdge), robin_cap_edge_cmp);
+                for (uint32_t i = 0; i < ne;) {
+                    uint32_t j = i + 1;
+                    while (j < ne && un[j].u == un[i].u && un[j].v == un[i].v) j++;
+                    if (j - i == 1) {
+                        uint32_t p = un[i].u, q = un[i].v;
+                        uint32_t lo = 0, hi = ne;
+                        while (lo < hi) { uint32_t mid = (lo + hi) >> 1;
+                            if (ed[mid].u < p || (ed[mid].u == p && ed[mid].v < q)) lo = mid + 1; else hi = mid; }
+                        if (lo < ne && ed[lo].u == p && ed[lo].v == q) bl[nbl++] = lo;
+                        else { lo = 0; hi = ne;
+                            while (lo < hi) { uint32_t mid = (lo + hi) >> 1;
+                                if (ed[mid].u < q || (ed[mid].u == q && ed[mid].v < p)) lo = mid + 1; else hi = mid; }
+                            if (lo < ne && ed[lo].u == q && ed[lo].v == p) bl[nbl++] = lo;
+                        }
+                    }
+                    i = j;
+                }
+                free(un);
+              }
             }
             if (nbl > 0) {
                 RobinCapEdge *be = (RobinCapEdge *)malloc((size_t)nbl * sizeof(RobinCapEdge));
