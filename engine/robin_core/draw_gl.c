@@ -149,6 +149,7 @@ struct DrawGL {
     GLuint vao_feet, vb_feet, ib_feet;
     GLuint vao_body, vb_body, ib_body, vao_body_outline, ib_body_outline;
     GLuint ib_neck; uint32_t n_neck_idx;
+    GLuint ib_shadow_non_nc; /* nude shadow index without HC_NECK to avoid blocky ribbon shadow */
     uint32_t n_body_draw, n_body_outline;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
@@ -789,6 +790,13 @@ static void sync_neck_outline(DrawGL *d, int bare)
     free(sv);
 }
 
+static int bb_arm_bone_name(const char *nm)
+{
+    return nm && (strstr(nm, "UpperArm") || strstr(nm, "Forearm") || strstr(nm, "Hand") ||
+                  strstr(nm, "Finger") || strstr(nm, "Elbow") || strstr(nm, "UpArm") ||
+                  strstr(nm, "ForeArm") || strstr(nm, "Arm_Twist"));
+}
+
 static void rebuild_outfit_ib(DrawGL *d)
 {
     if (!d || !d->ib_src || !d->hide_class || !d->pk_ref) return;
@@ -842,7 +850,9 @@ static void rebuild_outfit_ib(DrawGL *d)
             uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
             if (i0 < pk->n_verts && i1 < pk->n_verts && i2 < pk->n_verts &&
                 d->hide_class[i0] == HC_NECK && d->hide_class[i1] == HC_NECK && d->hide_class[i2] == HC_NECK) {
-                neck_idx[nn++] = i0; neck_idx[nn++] = i1; neck_idx[nn++] = i2;
+                /* rear-half only (rest z<0): do not expose front ornaments through the back */
+                float avz = (float)pk->pt_pos[3 * (size_t)pk->vt_point[i0] + 2] + pk->pt_pos[3 * (size_t)pk->vt_point[i1] + 2] + pk->pt_pos[3 * (size_t)pk->vt_point[i2] + 2];
+                if (avz < 0.0f) { neck_idx[nn++] = i0; neck_idx[nn++] = i1; neck_idx[nn++] = i2; }
             }
         }
     }
@@ -850,6 +860,21 @@ static void rebuild_outfit_ib(DrawGL *d)
     d->ib_neck = 0; d->n_neck_idx = 0;
     if (nn) { d->ib_neck = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)nn * sizeof(uint32_t)), neck_idx, GL_STATIC_DRAW); d->n_neck_idx = nn; }
     free(neck_idx);
+    /* v3.9.20: shadow casters excluding HC_NECK (blocky collar-ribbon shadow on bare chest). */
+    uint32_t *shadow_non_nc = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+    if (shadow_non_nc) {
+        memcpy(shadow_non_nc, ib, (size_t)pk->n_tris * 3 * sizeof(uint32_t));
+        for (uint32_t t = 0; t < pk->n_tris; t++) {
+            uint32_t i0 = ib[3*t], i1 = ib[3*t+1], i2 = ib[3*t+2];
+            if (i0 < pk->n_verts && i1 < pk->n_verts && i2 < pk->n_verts &&
+                d->hide_class[i0] == HC_NECK && d->hide_class[i1] == HC_NECK && d->hide_class[i2] == HC_NECK) {
+                shadow_non_nc[3*t+1] = i0; shadow_non_nc[3*t+2] = i0;
+            }
+        }
+    }
+    if (d->ib_shadow_non_nc) glDeleteBuffers(1, &d->ib_shadow_non_nc);
+    d->ib_shadow_non_nc = shadow_non_nc ? make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), shadow_non_nc, GL_STATIC_DRAW) : 0;
+    free(shadow_non_nc);
     free(ib); free(sh);
     d->shadow_valid = 0;
     if (d->body.n_indices && d->ib_body) {
@@ -866,7 +891,17 @@ static void rebuild_outfit_ib(DrawGL *d)
                 if (i0 >= ROBIN_BASE_BODY_VERTS || i1 >= ROBIN_BASE_BODY_VERTS || i2 >= ROBIN_BASE_BODY_VERTS) continue;
                 float y = (d->body.verts[i0].pos[1] + d->body.verts[i1].pos[1] + d->body.verts[i2].pos[1]) / 3.0f;
                 float x = (d->body.verts[i0].pos[0] + d->body.verts[i1].pos[0] + d->body.verts[i2].pos[0]) / 3.0f;
-                int arm = fabsf(x) > 0.17f;
+                int arm = fabsf(x) > 0.17f; /* existing split for upper/lower states */
+                int arm_bone = 0;
+                uint32_t vv3[3] = {i0, i1, i2};
+                for (int j = 0; j < 3 && !arm_bone; j++) {
+                    const BareBodyVert *bv = &d->body.verts[vv3[j]];
+                    for (int k = 0; k < 4; k++) {
+                        int bb = bv->bone[k];
+                        if (bv->wgt[k] > 0.02f && bb >= 0 && (uint32_t)bb < pk->n_bones &&
+                            bb_arm_bone_name(body_str(pk, pk->bones[bb].name))) { arm_bone = 1; break; }
+                    }
+                }
                 int upper = arm || y > 0.96f;
                 int lower = !arm && y < 1.04f;
                 /* Outer-only uses the original native head/hair + original neck skin/decor
@@ -877,7 +912,9 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * original upper-arm/forearm/glove meshes (HC_GLOVE) so the two do not
                  * share the same arm volume or leave an elbow cut line. v3.9.17 keeps
                  * only main upper-arm skin, glove and bracelets (no sleeve fragments). */
-                if (d->outer_hidden && arm) keep = 0;
+                /* v3.9.20: x>0.17 also removed 1688 non-arm torso triangles (back hole).
+                 * Only remove triangles whose bone weights say they are really arm. */
+                if (d->outer_hidden && arm && arm_bone) keep = 0;
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
@@ -1270,6 +1307,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_body_outline) glDeleteVertexArrays(1, &d->vao_body_outline);
     if (d->ib_body_outline) glDeleteBuffers(1, &d->ib_body_outline);
     if (d->ib_neck) glDeleteBuffers(1, &d->ib_neck);
+    if (d->ib_shadow_non_nc) glDeleteBuffers(1, &d->ib_shadow_non_nc);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
     free(d->hide_class); free(d->ib_src); free(d->sh_src);
@@ -1563,12 +1601,15 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE); glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
         glDisable(GL_CULL_FACE); glDisable(GL_BLEND); CLEAR_DEPTH_1(); glClear(GL_DEPTH_BUFFER_BIT);
         glUseProgram(d->prog[P_SHADOW]); glBindVertexArray(main_vao);
+        int switch_shadow_nc = d->outer_hidden && d->ib_shadow_non_nc;
+        if (switch_shadow_nc) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_shadow_non_nc);
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
         if (qa_hair_hidden() && (sd->mesh == 4 || sd->mesh == 5)) continue;
             if (qa_hide_all_native()) continue;
             if (sd->pass == 0 && !sd->eye && sd->index_count && !d->mat_hidden[sd->material]) draw_slot(sd);
         }
+        if (switch_shadow_nc) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_nude);
         if (draw_feet) {
             glUseProgram(d->prog[P_FEET_SHADOW]);
             glBindVertexArray(d->vao_feet);
@@ -1633,7 +1674,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (body_slot->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
         else { glUseProgram(d->prog[P_BODY]); if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps); }
         glDepthFunc(GL_GREATER);
+        glDepthMask(GL_FALSE); /* do not destroy 1.51 body depth (caused see-through back) */
         glDrawElements(GL_TRIANGLES, (GLsizei)d->n_neck_idx, GL_UNSIGNED_INT, (const void *)0);
+        glDepthMask(GL_TRUE);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_nude);
         glDepthFunc(GL_LEQUAL);
         for (int s = 0; s < d->sc.n_slots; s++) {
