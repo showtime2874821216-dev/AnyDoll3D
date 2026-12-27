@@ -1810,10 +1810,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
     if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], draw_body ? 1.0f : 0.0f);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, d->norm_tex); glBindSampler(1, 0);
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 1)); glBindTexture(GL_TEXTURE_2D, d->norm_tex); glBindSampler(1, 0);
     if (d->loc_resolve_norm >= 0) glUniform1i(d->loc_resolve_norm, 1);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 1)); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
     return 0;
 }
