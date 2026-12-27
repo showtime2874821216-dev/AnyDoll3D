@@ -515,7 +515,8 @@ static void classify_outfit(DrawGL *d, const BodyPack *pk)
         /* v3.9.21: the 1.51 body now keeps its own upper arm; only the original
          * forearm + hand + bracelets (HC_GLOVE) are shown. All original UpArm pieces
          * are hidden so two upper-arm skins cannot overlap at the shoulder/back. */
-        if (nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan"))) kind = HC_GLOVE;
+        /* EXPERIMENT v3.9.25: no original glove/forearm; use the whole 1.51 arm so no seam. */
+        if (0 && nm && (strstr(nm, "Hand") || strstr(nm, "ForeArm") || strstr(nm, "ShouHuan"))) kind = HC_GLOVE;
         /* v3.9.17: keep the original neck skin / collar / choker / necklace pieces on
          * the 1.51 bare torso, so the original head (not lowered) has its own neck +
          * decor. EXCLUDE the 3 large Spine2 chest sheets (206+ points, the skin that
@@ -938,7 +939,7 @@ static void rebuild_outfit_ib(DrawGL *d)
                  * opened a gap at the elbow (visible broken layer). Now remove only
                  * triangles whose ALL 3 verts are lower-arm; the boundary band stays under
                  * the original glove and seals the elbow. Upper arm stays single-owner. */
-                if (d->outer_hidden && arm_bone) keep = 0;
+                if (0 && d->outer_hidden && arm_bone) keep = 0; /* EXPERIMENT: keep whole 1.51 arm */
                 if (!keep) continue;
                 idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
             }
