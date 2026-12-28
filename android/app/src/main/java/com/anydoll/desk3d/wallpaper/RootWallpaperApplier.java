@@ -104,7 +104,7 @@ public final class RootWallpaperApplier {
          * OEM apps like Honor Clock/Alarm that read static lock bitmap also display Robin without breaking live lock! */
         if (!snapPath.isEmpty()) {
             script.append("for f in /data/system/users/0/wallpaper_lock /data/system/users/0/wallpaper_lock_orig; do\n");
-            script.append("  if [ -f "$f" ]; then cat '").append(snapPath.replace("'", "'\''")).append("' > "$f" 2>/dev/null && echo "ALARM_BG_SYNC=$f"; fi\n");
+            script.append("  if [ -f \"$f\" ]; then cat '").append(snapPath.replace("'", "'\\''")).append("' > \"$f\" 2>/dev/null && echo \"ALARM_BG_SYNC=$f\"; fi\n");
             script.append("done\n");
         }
         script.append("echo \"LOCK_TYPE_SEC=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
