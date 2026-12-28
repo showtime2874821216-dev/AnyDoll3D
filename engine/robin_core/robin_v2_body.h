@@ -227,15 +227,41 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
                 vx = cx + (vx - cx) * s;
                 vz = cz + (vz - cz) * s + 0.0028f * t;
                 vow *= bb_smoothstep(0.168f, 0.186f, vy);
-            } else if (vx > 0.0f && vy < 0.265f) {
-                /* Left ankle: native cross-strap y=[0.127, 0.199], native upper-ankle skin y=[0.148, 0.205] */
-                float t = 1.0f - bb_smoothstep(0.204f, 0.260f, vy);
-                float t_rim = 1.0f - bb_smoothstep(0.192f, 0.216f, vy);
-                float cx = 0.1215f, cz = -0.0040f;
-                float s = 1.0f - (0.03f * t + 0.08f * t_rim);
+            } else if (vx > 0.0f && vy < 0.225f) {
+                /* Left ankle: 1-piece unbroken bare leg down through tall cross-strap (y=[0.127,0.199])
+                 * directly into purple high-heel pump (y=[-0.003,0.102]) with zero seam/cup rim. */
+                float t_strap = (1.0f - bb_smoothstep(0.185f, 0.220f, vy)) * bb_smoothstep(0.095f, 0.125f, vy);
+                float t_pump  = 1.0f - bb_smoothstep(0.085f, 0.125f, vy);
+                float cx = 0.1210f, cz = 0.0040f + 0.0100f * t_pump;
+                float s = 1.0f - (0.06f * t_strap + 0.13f * t_pump);
                 vx = cx + (vx - cx) * s;
+                vz = cz + (vz - cz) * s + 0.0085f * t_pump;
+                vow *= bb_smoothstep(0.090f, 0.130f, vy);
+            }
+        }
+
+        /* Watertight wrist/forearm conformity inside native gloves (脱外套 & 全脱):
+         * - Right wrist (x < -0.345): tucks bare wrist tip cleanly inside pearl bracelet & white glove.
+         * - Left forearm (x > 0.305): tucks bare forearm cleanly inside lace glove & purple star cuff. */
+        if (!lower_only && vy > 0.850f && vy < 1.050f) {
+            if (vx < -0.345f) {
+                float t_in  = bb_smoothstep(-0.345f, -0.368f, vx);
+                float t_tip = bb_smoothstep(-0.358f, -0.384f, vx);
+                float cy = 0.916f, cz = -0.023f;
+                float s = 1.0f - (0.14f * t_in + 0.14f * t_tip);
+                vy = cy + (vy - cy) * s + 0.006f * t_tip;
                 vz = cz + (vz - cz) * s;
-                vow *= bb_smoothstep(0.202f, 0.220f, vy);
+                vx += 0.011f * t_tip;
+                vow *= (1.0f - bb_smoothstep(-0.345f, -0.362f, vx));
+            } else if (vx > 0.305f) {
+                float t_glv = bb_smoothstep(0.312f, 0.338f, vx);
+                float t_end = bb_smoothstep(0.345f, 0.375f, vx);
+                float cy = 0.980f - (vx - 0.320f) * 1.15f;
+                float cz = -0.026f;
+                float s = 1.0f - (0.24f * t_glv + 0.10f * t_end);
+                vy = cy + (vy - cy) * s;
+                vz = cz + (vz - cz) * s;
+                vow *= (1.0f - bb_smoothstep(0.305f, 0.320f, vx));
             }
         }
 
