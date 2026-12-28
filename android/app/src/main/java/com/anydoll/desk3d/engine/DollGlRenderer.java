@@ -126,6 +126,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void dragHandle(int id, float nx, float ny, float dx, float dy) { engine.dragHandle(id, nx, ny, dx, dy); }
     public void twistHandle(int id, float roll) { engine.twistHandle(id, roll); }
     public void clearDirectPose() { engine.clearDirectPose(); }
+    public float[] exportPose() { return engine.exportPose(); }
+    public boolean importPose(float[] data) { return engine.importPose(data); }
     public int grabDrag(float nx, float ny, float dx, float dy) { return engine.grabDrag(nx, ny, dx, dy); }
     public int getPartCount() { return engine.getPartCount(); }
     public String getPartName(int idx) { return engine.getPartName(idx); }

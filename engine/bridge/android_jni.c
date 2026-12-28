@@ -392,6 +392,30 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeClearDirectPose(JNIEnv *en
     anydoll_clear_direct_pose(eng(h));
 }
 
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeExportPose(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float buf[2048];
+    int n = anydoll_export_pose(eng(h), buf, 2048);
+    if (n <= 0) return NULL;
+    jfloatArray arr = (*env)->NewFloatArray(env, n);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, n, buf);
+    return arr;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeImportPose(JNIEnv *env, jclass cls, jlong h, jfloatArray data) {
+    (void)cls;
+    if (!data) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, data);
+    if (len <= 0) return JNI_FALSE;
+    jfloat *ptr = (*env)->GetFloatArrayElements(env, data, NULL);
+    if (!ptr) return JNI_FALSE;
+    int ok = anydoll_import_pose(eng(h), ptr, (int)len);
+    (*env)->ReleaseFloatArrayElements(env, data, ptr, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGrabDrag(JNIEnv *env, jclass cls, jlong h,
                                                                jfloat nx, jfloat ny, jfloat dx, jfloat dy) {

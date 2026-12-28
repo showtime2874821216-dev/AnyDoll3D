@@ -47,6 +47,8 @@ typedef struct LiveApp {
     LiveCam cam;
     float sole, top, ground, th, off[3];
     int in_place, look_cam, blinks, mouth_on;
+    float look_yaw_ov, look_pitch_ov;
+    double look_ov_until;
     uint32_t brng;
     double t, cam_t, next_blink, mouth_t0;
     long steps;
@@ -88,6 +90,7 @@ void live_app_play_raw_clip(LiveApp *a, int clip_idx, int loop);
 void live_app_add_bone_world_rot(LiveApp *a, int bone_idx, const float axis_world[3], float angle_rad);
 void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_world[3], float vel_rad_s, float disp_rad);
 void live_app_set_gyro(LiveApp *a, float gx, float gy);
+void live_app_set_look(LiveApp *a, float yaw_rad, float pitch_rad);
 void live_app_set_physics(LiveApp *a, int enabled);
 void live_app_phys_impulse_soft(LiveApp *a, int soft_idx, const float imp_world[3]);
 void live_app_phys_impulse_head(LiveApp *a, const float axis_world[3], float omega_rad_s);

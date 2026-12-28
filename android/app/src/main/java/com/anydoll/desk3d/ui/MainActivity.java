@@ -319,6 +319,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
         addRightMargin(row, posePauseBtn, dp(6));
 
+        TextView saveTpl = makeChip("💾 保存模板", 0xFF0F766E, 0xFFD1FAE5);
+        saveTpl.setOnClickListener(v -> showSavePoseTemplateDialog());
+        addRightMargin(row, saveTpl, dp(6));
+
+        TextView loadTpl = makeChip("📂 调用模板", 0xFF3730A3, 0xFFE0E7FF);
+        loadTpl.setOnClickListener(v -> showLoadPoseTemplateDialog());
+        addRightMargin(row, loadTpl, dp(6));
+
         TextView resetPose = makeChip("↺ 还原姿势", 0xFF6B213A, 0xFFFFD6E0);
         resetPose.setOnClickListener(v -> {
             renderer.clearDirectPose();
@@ -875,7 +883,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */
                     int hit = renderer.grabDrag(nx, ny, dx, dy);
                     if (hit != 0) gizmoOverlay.showTouchRipple(e.getX(), e.getY());
-                    renderer.setLook((nx * 2f - 1f) * 0.55f, -(ny * 2f - 1f) * 0.35f);
+                    renderer.setLook((nx * 2f - 1f) * 0.72f, -(ny * 2f - 1f) * 0.52f);
                 } else {
                     /* Free 360° Orbit */
                     renderer.orbit(dx, dy);
@@ -894,7 +902,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 prevY = my;
             }
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-            if (interactMode == MODE_INTERACT) renderer.setLook(0f, 0f);
+            /* Keep eye gaze on last touched point briefly (auto-relaxes smoothly in engine after 2.5s) */
             if (draggingHandle >= 0) {
                 int releasedHandle = draggingHandle;
                 int releasedAxis = draggingAxis;
@@ -926,7 +934,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (!movedMuch && dur < 250L && interactMode != MODE_POSE) {
                 long now = System.currentTimeMillis();
                 if (interactMode == MODE_CAMERA) {
-                    /* Pure 6-DOF Free Camera: double-tap resets view, single tap NEVER triggers accidental motions! */
+                    /* Finger-follow eye tracking: single tap makes character look right at your finger! */
+                    float lx = ((e.getX() / vw) * 2f - 1f) * 0.72f;
+                    float ly = -((e.getY() / vh) * 2f - 1f) * 0.52f;
+                    renderer.setLook(lx, ly);
                     if (now - lastTapMs < 320L) {
                         renderer.preset(0);
                         options.hasCustomCam = false;
@@ -1422,5 +1433,95 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (activeSheet == SHEET_PARTS) refreshSheetContent();
     }
 
-}
 
+    /* ------------------------------------------------------------------ */
+    /* Direct Pose Template Save & One-Tap Load (SharedPreferences JSON)  */
+    /* ------------------------------------------------------------------ */
+    private static final String POSE_TPL_PREFS = "anydoll_pose_templates";
+    private static final String POSE_TPL_KEY   = "templates_json";
+
+    private org.json.JSONObject loadPoseTemplatesJson() {
+        try {
+            String raw = getSharedPreferences(POSE_TPL_PREFS, MODE_PRIVATE).getString(POSE_TPL_KEY, "{}");
+            return new org.json.JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+        } catch (Exception ex) {
+            return new org.json.JSONObject();
+        }
+    }
+
+    private void savePoseTemplatesJson(org.json.JSONObject obj) {
+        getSharedPreferences(POSE_TPL_PREFS, MODE_PRIVATE).edit()
+                .putString(POSE_TPL_KEY, obj.toString()).apply();
+    }
+
+    private void showSavePoseTemplateDialog() {
+        float[] data = renderer != null ? renderer.exportPose() : null;
+        if (data == null || data.length < 5) {
+            showFeedback("⚠ 当前没有可保存的摆拍姿势");
+            return;
+        }
+        org.json.JSONObject all = loadPoseTemplatesJson();
+        final android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setText("动作模板 " + (all.length() + 1));
+        input.setSelectAllOnFocus(true);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("保存当前动作模板")
+                .setView(input)
+                .setPositiveButton("保存", (dlg, which) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) name = "动作模板 " + (all.length() + 1);
+                    try {
+                        org.json.JSONArray arr = new org.json.JSONArray();
+                        for (float v : data) arr.put((double) v);
+                        all.put(name, arr);
+                        savePoseTemplatesJson(all);
+                        showFeedback("💾 已保存模板: " + name);
+                    } catch (Exception ex) {
+                        showFeedback("⚠ 保存失败");
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showLoadPoseTemplateDialog() {
+        org.json.JSONObject all = loadPoseTemplatesJson();
+        java.util.List<String> names = new java.util.ArrayList<>();
+        java.util.Iterator<String> it = all.keys();
+        while (it.hasNext()) names.add(it.next());
+        if (names.isEmpty()) {
+            showFeedback("📂 暂无已保存的动作模板");
+            return;
+        }
+        String[] items = names.toArray(new String[0]);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("一键调用动作模板（点击启用）")
+                .setItems(items, (dlg, which) -> {
+                    String name = items[which];
+                    try {
+                        org.json.JSONArray arr = all.getJSONArray(name);
+                        float[] data = new float[arr.length()];
+                        for (int i = 0; i < arr.length(); i++) data[i] = (float) arr.getDouble(i);
+                        if (renderer.importPose(data)) {
+                            if (gizmoOverlay != null) {
+                                gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+                            }
+                            showFeedback("✨ 已启用模板: " + name);
+                        } else {
+                            showFeedback("⚠ 模板与当前模型不匹配");
+                        }
+                    } catch (Exception ex) {
+                        showFeedback("⚠ 读取模板失败");
+                    }
+                })
+                .setNeutralButton("清空全部", (dlg, which) -> {
+                    savePoseTemplatesJson(new org.json.JSONObject());
+                    showFeedback("🗑 已清空全部模板");
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+}

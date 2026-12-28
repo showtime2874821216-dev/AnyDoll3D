@@ -50,7 +50,29 @@ static void live_place(LiveApp *a, BodyFrame *fr, int track_off) {
 static void frame_finish(const BodyPack *pk, BodyFrame *fr) { body_skin(pk, fr); body_attach_world(pk, fr); }
 
 static void live_pre(LiveApp *a, const float *campos) {
-    if (a->look_cam && campos) {
+    if (a->t < a->look_ov_until && a->pk && a->fr.pose) {
+        /* Real-time finger-follow eye tracking target in world space relative to camera basis */
+        const float *M = a->view.cam;
+        float cam_r[3] = { M[0], M[1], M[2] };
+        float cam_u[3] = { M[4], M[5], M[6] };
+        float cam_f[3] = { -M[8], -M[9], -M[10] };
+        int hb = body_find_bone(a->pk, "Bip001 Head");
+        float head_w[3] = { 0.0f, 0.0f, 1.35f };
+        if (hb >= 0) {
+            float bw[16];
+            body_bone_world(a->pk, &a->fr, hb, bw);
+            head_w[0] = bw[12]; head_w[1] = bw[13]; head_w[2] = bw[14];
+        }
+        float dist = 1.6f;
+        float sx = sinf(a->look_yaw_ov) * dist;
+        float sy = sinf(a->look_pitch_ov) * dist;
+        float p[3] = {
+            head_w[0] - cam_f[0] * dist + cam_r[0] * sx + cam_u[0] * sy + a->off[0],
+            head_w[1] - cam_f[1] * dist + cam_r[1] * sx + cam_u[1] * sy + a->off[1],
+            head_w[2] - cam_f[2] * dist + cam_r[2] * sx + cam_u[2] * sy + a->off[2]
+        };
+        motion_look_at(a->m, p);
+    } else if (a->look_cam && campos) {
         float p[3] = { campos[0] + a->off[0], campos[1] + a->off[1], campos[2] + a->off[2] };
         motion_look_at(a->m, p);
     }
@@ -490,6 +512,20 @@ void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_worl
 void live_app_set_gyro(LiveApp *a, float gx, float gy) {
     if (!a || !a->phys.initialized) return;
     robin_phys_set_gyro(&a->phys, gx, gy);
+    a->dirty = 1;
+}
+
+void live_app_set_look(LiveApp *a, float yaw_rad, float pitch_rad) {
+    if (!a) return;
+    if (fabsf(yaw_rad) < 1e-3f && fabsf(pitch_rad) < 1e-3f) {
+        a->look_ov_until = 0.0;
+        a->look_yaw_ov = 0.0f;
+        a->look_pitch_ov = 0.0f;
+    } else {
+        a->look_yaw_ov = yaw_rad;
+        a->look_pitch_ov = pitch_rad;
+        a->look_ov_until = a->t + 2.5;
+    }
     a->dirty = 1;
 }
 

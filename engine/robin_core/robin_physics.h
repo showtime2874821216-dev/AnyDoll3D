@@ -493,23 +493,24 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
          * - Wings: light feather stiffness with quick settle */
         float depth_t = rphys_clampf((float)nd->depth / 5.0f, 0.0f, 1.0f);
         if (nd->group == RPHYS_GRP_HAIR) {
-            nd->inv_mass   = 1.0f / (0.045f * (1.0f - 0.50f * depth_t));
-            nd->compliance = 0.010f + 0.022f * depth_t;
-            nd->drag       = 7.2f;
-            nd->vel_damp   = 0.14f;
-            nd->max_ang    = nd->depth == 0 ? 0.24f : (nd->depth == 1 ? 0.20f : 0.16f);
+            nd->inv_mass   = 1.0f / (0.042f * (1.0f - 0.45f * depth_t));
+            nd->compliance = 0.028f + 0.055f * depth_t;
+            nd->drag       = 8.5f;
+            nd->vel_damp   = 0.26f;
+            nd->max_ang    = nd->depth == 0 ? 0.42f : (nd->depth == 1 ? 0.54f : 0.66f);
         } else if (nd->group == RPHYS_GRP_WING) {
             nd->inv_mass   = 1.0f / 0.055f;
-            nd->compliance = 0.006f + 0.012f * depth_t;
-            nd->drag       = 9.5f;
-            nd->vel_damp   = 0.22f;
-            nd->max_ang    = 0.18f;
+            nd->compliance = 0.008f + 0.015f * depth_t;
+            nd->drag       = 9.8f;
+            nd->vel_damp   = 0.25f;
+            nd->max_ang    = 0.22f;
         } else { /* RPHYS_GRP_CLOTH */
-            nd->inv_mass   = 1.0f / (0.085f * (1.0f - 0.40f * depth_t));
-            nd->compliance = 0.0055f + 0.011f * depth_t;
+            nd->inv_mass   = 1.0f / (0.082f * (1.0f - 0.35f * depth_t));
+            nd->compliance = 0.0075f + 0.016f * depth_t;
             nd->drag       = 18.0f;
             nd->vel_damp   = 0.62f;
-            nd->max_ang    = nd->depth == 0 ? 0.16f : (nd->depth == 1 ? 0.14f : 0.12f);
+            /* Allow skirt panels to lift naturally over a raised thigh while keeping high fiber damping */
+            nd->max_ang    = nd->depth == 0 ? 0.28f : (nd->depth == 1 ? 0.42f : 0.52f);
         }
     }
     free(first_child);
@@ -1086,11 +1087,12 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
             RobinXpbdNode *nd = &w->nodes[i];
             memcpy(nd->prev_pos, nd->pos, sizeof nd->pos);
             float damp = expf(-nd->drag * h);
-            float g_scale = (nd->group == RPHYS_GRP_HAIR) ? 0.55f : (nd->group == RPHYS_GRP_WING ? 0.25f : 0.40f);
-            /* Subtle real gravity drape downward (y) + full world-tilt delta */
+            float depth_t = rphys_clampf((float)nd->depth / 5.0f, 0.0f, 1.0f);
+            float g_scale = (nd->group == RPHYS_GRP_HAIR) ? (0.36f + 0.38f * depth_t)
+                          : (nd->group == RPHYS_GRP_WING ? 0.18f : (0.20f + 0.16f * depth_t));
+            /* True live world gravity (so bowed head makes hair drape straight down!) + gyro tilt delta */
             for (int k = 0; k < 3; k++) {
-                float g_eff = dg[k] * g_scale;
-                if (k == 1 && nd->group != RPHYS_GRP_WING) g_eff += -0.65f * g_scale;
+                float g_eff = g_arm_live[k] * g_scale + dg[k] * 0.25f;
                 nd->vel[k] = nd->vel[k] * damp + g_eff * h;
                 nd->pos[k] += nd->vel[k] * h;
             }
@@ -1154,13 +1156,31 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 memcpy(nd->pos, anim_tail_buf[i], sizeof anim_tail_buf[i]);
             }
 
-            /* Live 18-capsule zero-bounce Coulomb sliding collision projection */
+            /* Live 17-capsule zero-bounce Coulomb sliding collision projection */
             uint8_t cmask = (nd->group == RPHYS_GRP_CLOTH) ? 2 : 1;
-            float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.013f : 0.016f;
-            float fric  = (nd->group == RPHYS_GRP_CLOTH) ? 0.45f : 0.25f;
+            float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.014f : 0.028f;
+            float fric  = (nd->group == RPHYS_GRP_CLOTH) ? 0.35f : 0.22f;
             for (int c = 0; c < w->n_caps; c++) {
                 if ((w->caps[c].mask & cmask) == 0) continue;
                 rphys_project_capsule_sliding(nd->pos, nd->prev_pos, &w->caps[c], p_rad, fric);
+            }
+            /* For cloth segments (skirt), also push the segment MIDPOINT out of leg/pelvis capsules
+             * so a lifted thigh pushes the whole skirt panel outward and upward cleanly. */
+            if (nd->group == RPHYS_GRP_CLOTH) {
+                float mid[3] = {
+                    0.5f * (anchor[0] + nd->pos[0]),
+                    0.5f * (anchor[1] + nd->pos[1]),
+                    0.5f * (anchor[2] + nd->pos[2])
+                };
+                float mid_prev[3] = { mid[0], mid[1], mid[2] };
+                for (int c = 0; c < w->n_caps; c++) {
+                    if ((w->caps[c].mask & 2) == 0) continue;
+                    rphys_project_capsule_sliding(mid, mid_prev, &w->caps[c], 0.024f, fric);
+                }
+                for (int k = 0; k < 3; k++) {
+                    float dm = mid[k] - 0.5f * (anchor[k] + nd->pos[k]);
+                    nd->pos[k] += dm * 1.45f;
+                }
             }
 
             /* Re-project warp distance after collision so bone never stretches */

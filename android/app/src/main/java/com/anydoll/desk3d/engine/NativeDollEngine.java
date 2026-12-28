@@ -234,6 +234,14 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeClearDirectPose(handle);
     }
 
+    public synchronized float[] exportPose() {
+        return handle != 0L ? nativeExportPose(handle) : null;
+    }
+
+    public synchronized boolean importPose(float[] data) {
+        return handle != 0L && data != null && nativeImportPose(handle, data);
+    }
+
     public synchronized int grabDrag(float nx, float ny, float dx, float dy) {
         return handle != 0L ? nativeGrabDrag(handle, nx, ny, dx, dy) : 0;
     }
@@ -662,6 +670,8 @@ public final class NativeDollEngine {
     private static native void nativeDragHandle(long h, int hid, float nx, float ny, float dx, float dy);
     private static native void nativeTwistHandle(long h, int hid, float roll);
     private static native void nativeClearDirectPose(long h);
+    private static native float[] nativeExportPose(long h);
+    private static native boolean nativeImportPose(long h, float[] data);
     private static native int nativeGrabDrag(long h, float nx, float ny, float dx, float dy);
     private static native int nativePartCount(long h);
     private static native String nativePartName(long h, int idx);

@@ -72,6 +72,8 @@ void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, in
 void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px);
 void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad);
 void anydoll_clear_direct_pose(AnyDollEngine *e);
+int  anydoll_export_pose(const AnyDollEngine *e, float *out_buf, int max_floats);
+int  anydoll_import_pose(AnyDollEngine *e, const float *buf, int count);
 
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics */
 int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
