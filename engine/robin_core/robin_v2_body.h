@@ -59,10 +59,28 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
         v->nrm[0] = nx; v->nrm[1] = ny; v->nrm[2] = nz;
         v->uv[0] = (float)ROBIN_V2_UV[2 * i + 0] / 65535.0f;
         v->uv[1] = (float)ROBIN_V2_UV[2 * i + 1] / 65535.0f;
-        /* Marker carried in a_blush / v_uv.z = 1.0f identifies bare-body pixels
-         * for clean porcelain skin shading and body-only screen-space outlines. */
+        /* Marker v_uv.z = 1.0f selects porcelain skin texel in FS_BARE_BODY & FS_FEET_OUTLINE.
+         * Inverted-hull outline width matches native Robin skin (0.502f), tapering cleanly to 0
+         * inside the neck-choker tuck and gloved-wrist overlap, and 0.38f on small toes. */
         v->blush = 1.0f;
-        v->ow = 0.0f;
+        float ow = 0.502f;
+        if (v->pos[1] < 0.048f) {
+            float t = (0.048f - v->pos[1]) / 0.030f;
+            if (t > 1.0f) t = 1.0f;
+            ow = 0.502f + (0.380f - 0.502f) * t;
+        }
+        if (v->pos[1] > 1.280f) {
+            float t = (v->pos[1] - 1.280f) / 0.020f;
+            if (t > 1.0f) t = 1.0f;
+            ow *= (1.0f - t);
+        }
+        float ax = fabsf(v->pos[0]);
+        if (v->pos[1] > 0.78f && v->pos[1] < 1.22f && ax > 0.320f) {
+            float t = (ax - 0.320f) / 0.025f;
+            if (t > 1.0f) t = 1.0f;
+            ow *= (1.0f - t);
+        }
+        v->ow = ow;
         float ws = 0.0f;
         for (int k = 0; k < 4; k++) {
             v->bone[k] = ROBIN_V2_BONE[4 * i + k];
@@ -111,7 +129,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         o[3] = nx; o[4] = ny; o[5] = nz;
         o[6] = nx; o[7] = ny; o[8] = nz;
         o[9] = v->uv[0]; o[10] = v->uv[1];
-        o[11] = v->blush; o[12] = 0.0f;
+        o[11] = v->blush; o[12] = v->ow;
     }
 }
 

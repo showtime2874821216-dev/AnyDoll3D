@@ -332,7 +332,9 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "}\n";
     static const char *const FS_FEET_OUTLINE =
         "void main() {\n"
-        "    vec3 alb = texture(t_main, v_uv.xy, -0.45).rgb * m_color.rgb;\n"
+        "    vec3 alb = (v_uv.z > 0.95)\n"
+        "        ? textureLod(t_main, vec2(0.318, 0.728), 0.0).rgb * m_color.rgb\n"
+        "        : texture(t_main, v_uv.xy, -0.45).rgb * m_color.rgb;\n"
         "    const int zi = 2;\n"
         "    vec3 c = sat3((alb - 1.0) * z_outline[zi].a + 1.0);\n"
         "    float Vv = maxc(c), Ss = Vv > 0.0 ? (Vv - minc(c)) / Vv : 0.0;\n"
@@ -1224,6 +1226,13 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
             glBindVertexArray(d->vao_feet);
             glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
         }
+        if (draw_body && body_slot) {
+            bind_slot(d, body_slot, 0);
+            glUseProgram(d->prog[P_FEET_OUTLINE]);
+            if (d->loc_taps_feet_outline >= 0) glUniform1i(d->loc_taps_feet_outline, d->profile.shadow_taps);
+            glBindVertexArray(d->vao_body);
+            glDrawElements(GL_TRIANGLES, (GLsizei)d->body.n_indices, GL_UNSIGNED_INT, (const void *)0);
+        }
     }
 
     glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1240,7 +1249,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
      * Pre-pass native preserved meshes depth-only so hair, choker, and gloved hands
      * occlude the bare body, then render bare body with alpha=1.0. Result: t_norm.a
      * is 1.0 strictly on visible bare-body pixels and 0.0 on all original meshes. */
-    if (draw_body && d->norm_fbo && d->norm_w == rw && d->norm_h == rh) {
+    if (0 && draw_body && d->norm_fbo && d->norm_w == rw && d->norm_h == rh) {
         glBindFramebuffer(GL_FRAMEBUFFER, d->norm_fbo);
         glViewport(0, 0, rw, rh);
         glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
@@ -1275,7 +1284,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glUseProgram(d->prog[P_RESOLVE]);
     float eff_scale = (d->w > 0) ? ((float)rw / (float)d->w) : 1.0f;
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
-    if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], draw_body ? 1.0f : 0.0f);
+    if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], 0.0f);
     if (d->loc_resolve_norm >= 0) glUniform1i(d->loc_resolve_norm, 1);
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
