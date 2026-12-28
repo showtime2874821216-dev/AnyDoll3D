@@ -123,45 +123,6 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
     uint32_t nb = a->pk->n_bones;
     int touched = 0;
 
-    /* Step critically-damped 2-substep spring oscillators with per-bone chain-aware angle limits */
-    if (a->has_spring_imp && a->spring_ang && a->spring_vel && dt > 0.0) {
-        double cdt = r_clampd(dt, 0.0, 0.033);
-        int steps = cdt > 0.012 ? 2 : 1;
-        float h = (float)(cdt / (double)steps);
-        int any_active = 0;
-        for (uint32_t b = 0; b < nb; b++) {
-            float *ang = a->spring_ang + 3 * b;
-            float *vel = a->spring_vel + 3 * b;
-            float mag = fabsf(ang[0]) + fabsf(ang[1]) + fabsf(ang[2])
-                      + fabsf(vel[0]) + fabsf(vel[1]) + fabsf(vel[2]);
-            if (mag < 2e-4f) {
-                ang[0] = ang[1] = ang[2] = 0.0f;
-                vel[0] = vel[1] = vel[2] = 0.0f;
-                continue;
-            }
-            float lim  = a->spring_lim  ? a->spring_lim[b]  : 0.16f;
-            float ks   = a->spring_k    ? a->spring_k[b]    : 42.0f;
-            float damp = a->spring_damp ? a->spring_damp[b] : 10.5f;
-            for (int s = 0; s < steps; s++) {
-                for (int k = 0; k < 3; k++) {
-                    float acc = -ks * ang[k] - damp * vel[k];
-                    vel[k] += acc * h;
-                    ang[k] += vel[k] * h;
-                }
-                /* Vector-norm clamp prevents diagonal overshoot & fabric folding inside-out */
-                float alen = sqrtf(ang[0]*ang[0] + ang[1]*ang[1] + ang[2]*ang[2]);
-                if (alen > lim && alen > 1e-6f) {
-                    float sc = lim / alen;
-                    ang[0] *= sc; ang[1] *= sc; ang[2] *= sc;
-                    /* Absorb outward velocity softly at limit */
-                    vel[0] *= 0.45f; vel[1] *= 0.45f; vel[2] *= 0.45f;
-                }
-            }
-            any_active = 1;
-        }
-        a->has_spring_imp = any_active;
-    }
-
     if (a->has_bone_ov && a->bone_q_ov && a->bone_ov_used) {
         for (uint32_t b = 0; b < nb; b++) {
             if (!a->bone_ov_used[b]) continue;
@@ -181,23 +142,17 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
         }
     }
 
-    if (a->has_spring_imp && a->spring_ang) {
-        for (uint32_t b = 0; b < nb; b++) {
-            const float *ang = a->spring_ang + 3 * b;
-            float l = sqrtf(ang[0]*ang[0] + ang[1]*ang[1] + ang[2]*ang[2]);
-            if (l < 1e-4f) continue;
-            float ax[3] = { ang[0] / l, ang[1] / l, ang[2] / l };
-            float dq[4];
-            q_from_axis_ang(dq, ax, l);
-            float *cq = a->fr.chan + 10 * b + 3;
-            q_mul4(cq, cq, dq);
-            touched = 1;
-        }
-    }
-
     if (touched) {
         body_pose(a->pk, &a->fr);
         live_place(a, &a->fr, 0);
+    }
+
+    /* Step real-time XPBD/Verlet multi-body, soft-tissue & full-body muscle physics */
+    if (a->phys.initialized && a->phys.enabled && dt > 0.0) {
+        if (robin_phys_step(&a->phys, a->pk, &a->fr, dt)) {
+            body_pose(a->pk, &a->fr);
+            live_place(a, &a->fr, 0);
+        }
     }
 }
 
@@ -332,45 +287,10 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
 
     a->bone_q_ov = calloc((size_t)(pk->n_bones + 1) * 4, sizeof(float));
     a->bone_ov_used = calloc((size_t)(pk->n_bones + 1), sizeof(uint8_t));
-    a->spring_ang = calloc((size_t)(pk->n_bones + 1) * 3, sizeof(float));
-    a->spring_vel = calloc((size_t)(pk->n_bones + 1) * 3, sizeof(float));
-    a->spring_lim = calloc((size_t)(pk->n_bones + 1), sizeof(float));
-    a->spring_k   = calloc((size_t)(pk->n_bones + 1), sizeof(float));
-    a->spring_damp = calloc((size_t)(pk->n_bones + 1), sizeof(float));
     a->raw_clip_idx = -1;
-    if (!a->bone_q_ov || !a->bone_ov_used || !a->spring_ang || !a->spring_vel
-        || !a->spring_lim || !a->spring_k || !a->spring_damp) { set_err(err, errlen, "out of memory"); goto fail; }
-    for (uint32_t b = 0; b < pk->n_bones; b++) {
-        a->bone_q_ov[b * 4] = 1.0f;
-        const char *bn = body_str(pk, pk->bones[b].name);
-        int is_hair = strstr(bn, "Hair") || strstr(bn, "hair") || strstr(bn, "Wing") || strstr(bn, "wing") || strstr(bn, "Tail");
-        int is_cloth = strstr(bn, "Skirt") || strstr(bn, "skirt") || strstr(bn, "Dress") || strstr(bn, "Ribbon")
-                    || strstr(bn, "Sleeve") || strstr(bn, "Cloth") || strstr(bn, "Bow") || strstr(bn, "Belt");
-        /* Count how many ancestors are also cloth/hair to prevent cumulative multi-bone folding */
-        int depth = 0;
-        int p = pk->bones[b].parent;
-        while (p >= 0 && (uint32_t)p < pk->n_bones && depth < 6) {
-            const char *pn = body_str(pk, pk->bones[p].name);
-            if (strstr(pn, "Skirt") || strstr(pn, "Hair") || strstr(pn, "Ribbon") || strstr(pn, "Sleeve") || strstr(pn, "Dress"))
-                depth++;
-            else break;
-            p = pk->bones[p].parent;
-        }
-        if (is_cloth) {
-            a->spring_lim[b]  = depth == 0 ? 0.22f : (depth == 1 ? 0.16f : 0.12f);
-            a->spring_k[b]    = depth == 0 ? 44.0f : 34.0f;
-            a->spring_damp[b] = depth == 0 ? 11.0f : 9.2f;
-        } else if (is_hair) {
-            a->spring_lim[b]  = depth == 0 ? 0.26f : (depth == 1 ? 0.19f : 0.14f);
-            a->spring_k[b]    = depth == 0 ? 38.0f : 28.0f;
-            a->spring_damp[b] = depth == 0 ? 9.0f  : 7.5f;
-        } else {
-            /* Core skeleton bones: subtle, natural elastic recoil without limb distortion */
-            a->spring_lim[b]  = 0.14f;
-            a->spring_k[b]    = 62.0f;
-            a->spring_damp[b] = 14.5f;
-        }
-    }
+    if (!a->bone_q_ov || !a->bone_ov_used) { set_err(err, errlen, "out of memory"); goto fail; }
+    for (uint32_t b = 0; b < pk->n_bones; b++) a->bone_q_ov[b * 4] = 1.0f;
+    if (robin_phys_init(&a->phys, pk) != 0) { set_err(err, errlen, "out of memory"); goto fail; }
 
     live_out(a); live_place(a, &a->fr, 1); frame_finish(pk, &a->fr);
     cam_view(&a->cam, pk, &a->fr, asp, 0.0, &a->view);
@@ -388,8 +308,8 @@ void live_app_free(LiveApp *a) {
     pupil_destroy(a->pu); if (a->m) motion_destroy(a->m);
     body_frame_free(&a->fr); body_frame_free(&a->full);
     free(a->mkey); free(a->mval); free(a->face);
-    free(a->bone_q_ov); free(a->bone_ov_used); free(a->spring_ang); free(a->spring_vel);
-    free(a->spring_lim); free(a->spring_k); free(a->spring_damp);
+    robin_phys_free(&a->phys);
+    free(a->bone_q_ov); free(a->bone_ov_used);
     memset(a, 0, sizeof *a);
 }
 
@@ -409,7 +329,7 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
     if (!a || !a->pk || !a->m) return 0;
     double clamped = r_clampd(dt, 0.0, 0.25);
     a->cam_t += clamped;
-    if (a->paused && !a->dirty && !a->cam.easing && !a->repose && !a->has_spring_imp) return 0;
+    if (a->paused && !a->dirty && !a->cam.easing && !a->repose && !a->phys.active) return 0;
 
     double motion_dt = a->paused ? 0.0 : clamped, asp = aspect > 0.0 ? aspect : 1.0;
     if (a->cam.easing) {
@@ -425,7 +345,7 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
     DrawView v; cam_view(&a->cam, a->pk, &a->fr, asp, motion_dt, &v);
     a->th = v.tan_half_y;
 
-    int need_pose = (motion_dt > 0.0) || a->repose || a->has_spring_imp;
+    int need_pose = (motion_dt > 0.0) || a->repose || a->phys.active;
     if (a->raw_clip_idx >= 0 && (uint32_t)a->raw_clip_idx < a->pk->n_clips) {
         const BodyClip *cl = &a->pk->clips[a->raw_clip_idx];
         double fps = cl->fps > 1.0f ? (double)cl->fps : 30.0;
@@ -452,7 +372,7 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
         a->steps++; a->t += motion_dt;
         live_place(a, &a->fr, 1);
         apply_direct_overlays(a, clamped);
-    } else if ((a->repose || a->has_spring_imp) && a->steps > 0) {
+    } else if ((a->repose || a->phys.active) && a->steps > 0) {
         live_out(a); live_place(a, &a->fr, 1);
         apply_direct_overlays(a, clamped);
     }
@@ -543,31 +463,68 @@ void live_app_add_bone_world_rot(LiveApp *a, int bone_idx, const float axis_worl
 }
 
 void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_world[3], float vel_rad_s, float disp_rad) {
-    if (!a || !a->pk || !a->spring_ang || !a->spring_vel) return;
+    (void)disp_rad;
+    if (!a || !a->pk || !a->phys.initialized) return;
     if (bone_idx < 0 || (uint32_t)bone_idx >= a->pk->n_bones) return;
-    float bw[16];
-    body_bone_world(a->pk, &a->fr, bone_idx, bw);
-    float ax_loc[3] = {
-        bw[0]*axis_world[0] + bw[1]*axis_world[1] + bw[2]*axis_world[2],
-        bw[4]*axis_world[0] + bw[5]*axis_world[1] + bw[6]*axis_world[2],
-        bw[8]*axis_world[0] + bw[9]*axis_world[1] + bw[10]*axis_world[2]
-    };
-    float l = sqrtf(ax_loc[0]*ax_loc[0] + ax_loc[1]*ax_loc[1] + ax_loc[2]*ax_loc[2]);
-    if (l < 1e-5f) return;
-    float inv = 1.0f / l;
-    float *ang = a->spring_ang + 3 * bone_idx;
-    float *vel = a->spring_vel + 3 * bone_idx;
-    float lim = a->spring_lim ? a->spring_lim[bone_idx] : 0.16f;
-    for (int k = 0; k < 3; k++) {
-        ang[k] += ax_loc[k] * inv * disp_rad;
-        vel[k] = r_clampf(vel[k] + ax_loc[k] * inv * vel_rad_s, -4.5f, 4.5f);
+    if (bone_idx == a->phys.head.head_bone || bone_idx == a->phys.head.neck_bone) {
+        robin_phys_impulse_head_world(&a->phys, a->pk, &a->fr, axis_world, vel_rad_s);
+    } else if (a->phys.bone_to_node && a->phys.bone_to_node[bone_idx] >= 0) {
+        /* Convert angular impulse around axis_world into tangential velocity impulse at bone tip */
+        float bw[16];
+        body_bone_world(a->pk, &a->fr, bone_idx, bw);
+        float tip_dir[3] = { bw[4], bw[5], bw[6] };
+        float imp_w[3];
+        rphys_v3cross(imp_w, axis_world, tip_dir);
+        for (int k = 0; k < 3; k++) imp_w[k] *= vel_rad_s * 0.22f;
+        robin_phys_impulse_chain_world(&a->phys, &a->fr, bone_idx, imp_w);
+    } else {
+        /* Route core body pokes into nearby soft-body nodes */
+        float imp_w[3] = { axis_world[1] * vel_rad_s * 0.12f, -axis_world[0] * vel_rad_s * 0.12f, vel_rad_s * 0.08f };
+        robin_phys_impulse_soft_world(&a->phys, &a->fr, RPHYS_BREAST_L, imp_w);
+        robin_phys_impulse_soft_world(&a->phys, &a->fr, RPHYS_BREAST_R, imp_w);
     }
-    float alen = sqrtf(ang[0]*ang[0] + ang[1]*ang[1] + ang[2]*ang[2]);
-    if (alen > lim && alen > 1e-6f) {
-        float sc = lim / alen;
-        ang[0] *= sc; ang[1] *= sc; ang[2] *= sc;
-    }
-    a->has_spring_imp = 1;
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_set_gyro(LiveApp *a, float gx, float gy) {
+    if (!a || !a->phys.initialized) return;
+    robin_phys_set_gyro(&a->phys, gx, gy);
+    a->dirty = 1;
+}
+
+void live_app_set_physics(LiveApp *a, int enabled) {
+    if (!a || !a->phys.initialized) return;
+    a->phys.enabled = enabled ? 1 : 0;
+    a->phys.state.enabled = a->phys.enabled;
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_phys_impulse_soft(LiveApp *a, int soft_idx, const float imp_world[3]) {
+    if (!a || !a->phys.initialized) return;
+    robin_phys_impulse_soft_world(&a->phys, &a->fr, soft_idx, imp_world);
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_phys_impulse_head(LiveApp *a, const float axis_world[3], float omega_rad_s) {
+    if (!a || !a->phys.initialized) return;
+    robin_phys_impulse_head_world(&a->phys, a->pk, &a->fr, axis_world, omega_rad_s);
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_phys_impulse_chain(LiveApp *a, int bone_idx, const float imp_world[3]) {
+    if (!a || !a->phys.initialized) return;
+    robin_phys_impulse_chain_world(&a->phys, &a->fr, bone_idx, imp_world);
+    a->repose = 1;
+    a->dirty = 1;
+}
+
+void live_app_phys_swipe(LiveApp *a, const float vel_world[3]) {
+    if (!a || !a->phys.initialized) return;
+    robin_phys_swipe_world(&a->phys, a->pk, &a->fr, vel_world);
     a->repose = 1;
     a->dirty = 1;
 }

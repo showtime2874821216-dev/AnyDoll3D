@@ -9,6 +9,7 @@
 #include "skirt_touch.h"
 #include "pupil.h"
 #include "geom.h"
+#include "robin_physics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,13 +63,8 @@ typedef struct LiveApp {
     float hips_pos_ov[3];         /* world/local pelvis shift */
     int has_bone_ov;
 
-    /* v3.1 Physically-Based Chain-Aware Spring Recoil & Cloth/Hair Grab Dynamics */
-    float *spring_ang;            /* n_bones * 3 local euler impulse offset (radians) */
-    float *spring_vel;            /* n_bones * 3 angular velocity */
-    float *spring_lim;            /* n_bones: per-bone max angular deflection (radians) */
-    float *spring_k;              /* n_bones: per-bone spring stiffness */
-    float *spring_damp;           /* n_bones: per-bone critical damping */
-    int has_spring_imp;
+    /* v4.0 Real-Time XPBD/Verlet Multi-Body, Soft-Tissue & Full-Body Muscle Physics */
+    RobinPhysWorld phys;
 
     /* v3.0 Direct Raw Clip Player (unlocks all 20+ full-body animations in robin.pack) */
     int raw_clip_idx;             /* -1 = normal motion state machine */
@@ -91,6 +87,12 @@ void live_app_gesture_play(LiveApp *a, int hold_forever);
 void live_app_play_raw_clip(LiveApp *a, int clip_idx, int loop);
 void live_app_add_bone_world_rot(LiveApp *a, int bone_idx, const float axis_world[3], float angle_rad);
 void live_app_add_spring_impulse(LiveApp *a, int bone_idx, const float axis_world[3], float vel_rad_s, float disp_rad);
+void live_app_set_gyro(LiveApp *a, float gx, float gy);
+void live_app_set_physics(LiveApp *a, int enabled);
+void live_app_phys_impulse_soft(LiveApp *a, int soft_idx, const float imp_world[3]);
+void live_app_phys_impulse_head(LiveApp *a, const float axis_world[3], float omega_rad_s);
+void live_app_phys_impulse_chain(LiveApp *a, int bone_idx, const float imp_world[3]);
+void live_app_phys_swipe(LiveApp *a, const float vel_world[3]);
 void live_app_clear_bone_overrides(LiveApp *a);
 void live_app_repose_now(LiveApp *a);
 void live_app_status_text(const LiveApp *a, char *buf, size_t cap);

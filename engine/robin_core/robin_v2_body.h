@@ -1,4 +1,4 @@
-/* Clean-room Robin v2 bare body mesh & LBS skinning.
+/* Clean-room Robin v2 bare body mesh, LBS skinning, and real-time soft-tissue/muscle deformation.
  *
  * Consumes only the manifold-audited clean-room bare body geometry in
  * robin_v2_body_data.h.  Original head, face, eyes, hair, halo, wings,
@@ -8,6 +8,7 @@
 #define ROBIN_V2_BODY_H
 
 #include "body.h"
+#include "robin_physics.h"
 #include "robin_v2_body_data.h"
 #include <math.h>
 #include <stdint.h>
@@ -22,6 +23,13 @@ typedef struct BareBodyVert {
     float pos[3], nrm[3], uv[2], blush, ow;
     int16_t bone[4];
     float wgt[4];
+    /* Precomputed anatomical soft-tissue & muscle deformation weights [0..1] */
+    float w_breast[2];
+    float w_glute[2];
+    float w_belly;
+    float w_thigh[2];
+    float w_calf[2];
+    float w_arm[2];
 } BareBodyVert;
 
 typedef struct BareBodyMesh {
@@ -36,6 +44,19 @@ static float bb_smoothstep(float e0, float e1, float x)
     if (t < 0.0f) t = 0.0f;
     if (t > 1.0f) t = 1.0f;
     return t * t * (3.0f - 2.0f * t);
+}
+
+static float bb_ellipsoid_w(float px, float py, float pz,
+                            float cx, float cy, float cz,
+                            float rx, float ry, float rz)
+{
+    float dx = (px - cx) / rx;
+    float dy = (py - cy) / ry;
+    float dz = (pz - cz) / rz;
+    float r2 = dx * dx + dy * dy + dz * dz;
+    if (r2 >= 1.0f) return 0.0f;
+    float u = 1.0f - r2;
+    return u * u;
 }
 
 static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
@@ -101,6 +122,42 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
         }
 
         v->ow = ow;
+
+        /* Precompute anatomical soft-tissue & muscle masks (seam-locked at neck/wrists/feet) */
+        float seam_lock = (1.0f - bb_smoothstep(1.225f, 1.250f, py))
+                        * (1.0f - bb_smoothstep(0.275f, 0.305f, ax))
+                        * bb_smoothstep(0.115f, 0.155f, py);
+
+        /* Breasts (L: +X, R: -X), front-only (z > 0.020) */
+        float front_chest = bb_smoothstep(0.020f, 0.058f, pz);
+        v->w_breast[0] = bb_ellipsoid_w(px, py, pz,  0.0646f, 1.1577f,  0.0912f, 0.072f, 0.082f, 0.078f) * front_chest * seam_lock;
+        v->w_breast[1] = bb_ellipsoid_w(px, py, pz, -0.0645f, 1.1577f,  0.0910f, 0.072f, 0.082f, 0.078f) * front_chest * seam_lock;
+
+        /* Glutes (L: +X, R: -X), rear-only (z < -0.015), fades to 0 below y=0.925 waist seam */
+        float rear_glute = (1.0f - bb_smoothstep(-0.045f, -0.012f, pz)) * (1.0f - bb_smoothstep(0.890f, 0.925f, py));
+        v->w_glute[0] = bb_ellipsoid_w(px, py, pz,  0.0721f, 0.8166f, -0.0579f, 0.095f, 0.115f, 0.085f) * rear_glute;
+        v->w_glute[1] = bb_ellipsoid_w(px, py, pz, -0.0721f, 0.8167f, -0.0579f, 0.095f, 0.115f, 0.085f) * rear_glute;
+
+        /* Abdomen / Waist soft tissue */
+        float front_ab = bb_smoothstep(0.012f, 0.045f, pz);
+        v->w_belly = bb_ellipsoid_w(px, py, pz, 0.0f, 0.9497f, 0.0558f, 0.095f, 0.090f, 0.072f) * front_ab * seam_lock;
+
+        /* Thighs (quadriceps + hamstring muscle belly, y in [0.46, 0.78]) */
+        float thigh_y = bb_smoothstep(0.45f, 0.54f, py) * (1.0f - bb_smoothstep(0.73f, 0.80f, py));
+        v->w_thigh[0] = thigh_y * bb_smoothstep(0.012f, 0.045f, px);
+        v->w_thigh[1] = thigh_y * bb_smoothstep(0.012f, 0.045f, -px);
+
+        /* Calves (gastrocnemius muscle belly, y in [0.14, 0.43]) */
+        float calf_y = bb_smoothstep(0.14f, 0.21f, py) * (1.0f - bb_smoothstep(0.37f, 0.43f, py));
+        v->w_calf[0] = calf_y * bb_smoothstep(0.018f, 0.055f, px);
+        v->w_calf[1] = calf_y * bb_smoothstep(0.018f, 0.055f, -px);
+
+        /* Upper arms / Deltoids (y in [1.03, 1.23], |x| in [0.14, 0.28]) */
+        float arm_y = bb_smoothstep(1.02f, 1.07f, py) * (1.0f - bb_smoothstep(1.20f, 1.24f, py));
+        float arm_x_env = bb_smoothstep(0.135f, 0.170f, ax) * (1.0f - bb_smoothstep(0.255f, 0.290f, ax));
+        v->w_arm[0] = (px > 0.0f) ? (arm_y * arm_x_env * seam_lock) : 0.0f;
+        v->w_arm[1] = (px < 0.0f) ? (arm_y * arm_x_env * seam_lock) : 0.0f;
+
         float ws = 0.0f;
         for (int k = 0; k < 4; k++) {
             v->bone[k] = ROBIN_V2_BONE[4 * i + k];
@@ -121,13 +178,104 @@ static void bare_body_free(BareBodyMesh *m)
 }
 
 static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
-                           const BodyFrame *fr, const float *robin_dyn)
+                           const BodyFrame *fr, const RobinSoftBodyState *phys,
+                           int lower_only)
 {
-    (void)robin_dyn;
     if (!m || !m->verts || !m->dyn_cpu || !fr || !fr->deform) return;
     const float *D = fr->deform;
+    const int use_phys = (phys && phys->enabled && phys->active) ? 1 : 0;
+
+    static const float BREAST_C[2][3] = { { 0.0646f, 1.1577f,  0.0912f }, { -0.0645f, 1.1577f,  0.0910f } };
+    static const float GLUTE_C[2][3]  = { { 0.0721f, 0.8166f, -0.0579f }, { -0.0721f, 0.8167f, -0.0579f } };
+
     for (uint32_t i = 0; i < m->n_verts; i++) {
         const BareBodyVert *v = &m->verts[i];
+
+        /* Apply pre-LBS volume-preserving squash-stretch & physiological muscle bulge in rest frame */
+        float vx = v->pos[0], vy = v->pos[1], vz = v->pos[2];
+        float vnx = v->nrm[0], vny = v->nrm[1], vnz = v->nrm[2];
+        float post_dx = 0.0f, post_dy = 0.0f, post_dz = 0.0f;
+
+        if (use_phys) {
+            if (!lower_only) {
+                /* Breasts L/R: inertial displacement + volume-preserving squash-and-stretch */
+                for (int s = 0; s < 2; s++) {
+                    float wb = v->w_breast[s];
+                    if (wb > 1e-4f) {
+                        vx += wb * (vx - BREAST_C[s][0]) * phys->chest_squash[s][0];
+                        vy += wb * (vy - BREAST_C[s][1]) * phys->chest_squash[s][1];
+                        vz += wb * (vz - BREAST_C[s][2]) * phys->chest_squash[s][2];
+                        post_dx += wb * phys->chest_disp[s][0];
+                        post_dy += wb * phys->chest_disp[s][1];
+                        post_dz += wb * phys->chest_disp[s][2];
+                        /* Subtle shading normal shift with soft-tissue bounce */
+                        vnx += wb * phys->chest_disp[s][0] * 3.5f;
+                        vny += wb * phys->chest_disp[s][1] * 3.5f;
+                    }
+                }
+                /* Abdomen soft tissue */
+                if (v->w_belly > 1e-4f) {
+                    float wa = v->w_belly;
+                    vx += wa * vx * phys->belly_squash[0];
+                    vy += wa * (vy - 0.95f) * phys->belly_squash[1];
+                    vz += wa * (vz - 0.056f) * phys->belly_squash[2];
+                    post_dx += wa * phys->belly_disp[0];
+                    post_dy += wa * phys->belly_disp[1];
+                    post_dz += wa * phys->belly_disp[2];
+                }
+                /* Upper-arm / deltoid soft tissue + elbow-flexion bicep bulge */
+                for (int s = 0; s < 2; s++) {
+                    float wr = v->w_arm[s];
+                    if (wr > 1e-4f) {
+                        float bulge = wr * phys->arm_bulge[s] * 0.0045f;
+                        vx += vnx * bulge; vy += vny * bulge; vz += vnz * bulge;
+                        post_dx += wr * phys->arm_disp[s][0] * 0.70f;
+                        post_dy += wr * phys->arm_disp[s][1] * 0.70f;
+                        post_dz += wr * phys->arm_disp[s][2] * 0.70f;
+                    }
+                }
+            }
+
+            /* Glutes L/R: inertial displacement + volume-preserving squash-and-stretch */
+            for (int s = 0; s < 2; s++) {
+                float wg = v->w_glute[s];
+                if (wg > 1e-4f) {
+                    vx += wg * (vx - GLUTE_C[s][0]) * phys->glute_squash[s][0];
+                    vy += wg * (vy - GLUTE_C[s][1]) * phys->glute_squash[s][1];
+                    vz += wg * (vz - GLUTE_C[s][2]) * phys->glute_squash[s][2];
+                    post_dx += wg * phys->glute_disp[s][0];
+                    post_dy += wg * phys->glute_disp[s][1];
+                    post_dz += wg * phys->glute_disp[s][2];
+                    vnx += wg * phys->glute_disp[s][0] * 2.8f;
+                    vny += wg * phys->glute_disp[s][1] * 2.8f;
+                }
+            }
+
+            /* Thighs L/R: quadriceps/hamstring flexion bulge + soft-tissue secondary inertia */
+            for (int s = 0; s < 2; s++) {
+                float wt = v->w_thigh[s];
+                if (wt > 1e-4f) {
+                    float bulge = wt * phys->thigh_bulge[s] * 0.0055f;
+                    vx += vnx * bulge; vy += vny * bulge; vz += vnz * bulge;
+                    post_dx += wt * phys->thigh_disp[s][0] * 0.75f;
+                    post_dy += wt * phys->thigh_disp[s][1] * 0.75f;
+                    post_dz += wt * phys->thigh_disp[s][2] * 0.75f;
+                }
+            }
+
+            /* Calves L/R: gastrocnemius flexion bulge + soft-tissue secondary inertia */
+            for (int s = 0; s < 2; s++) {
+                float wc = v->w_calf[s];
+                if (wc > 1e-4f) {
+                    float bulge = wc * phys->calf_bulge[s] * 0.0050f;
+                    vx += vnx * bulge; vy += vny * bulge; vz += vnz * bulge;
+                    post_dx += wc * phys->calf_disp[s][0] * 0.75f;
+                    post_dy += wc * phys->calf_disp[s][1] * 0.75f;
+                    post_dz += wc * phys->calf_disp[s][2] * 0.75f;
+                }
+            }
+        }
+
         float px = 0.0f, py = 0.0f, pz = 0.0f;
         float nx = 0.0f, ny = 0.0f, nz = 0.0f;
         for (int k = 0; k < 4; k++) {
@@ -135,13 +283,16 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
             const int b = v->bone[k];
             if (w <= 1e-6f || b < 0 || (uint32_t)b >= pk->n_bones) continue;
             const float *M = D + 16 * (size_t)b;
-            px += w * (M[0] * v->pos[0] + M[4] * v->pos[1] + M[8] * v->pos[2] + M[12]);
-            py += w * (M[1] * v->pos[0] + M[5] * v->pos[1] + M[9] * v->pos[2] + M[13]);
-            pz += w * (M[2] * v->pos[0] + M[6] * v->pos[1] + M[10] * v->pos[2] + M[14]);
-            nx += w * (M[0] * v->nrm[0] + M[4] * v->nrm[1] + M[8] * v->nrm[2]);
-            ny += w * (M[1] * v->nrm[0] + M[5] * v->nrm[1] + M[9] * v->nrm[2]);
-            nz += w * (M[2] * v->nrm[0] + M[6] * v->nrm[1] + M[10] * v->nrm[2]);
+            px += w * (M[0] * vx + M[4] * vy + M[8] * vz + M[12]);
+            py += w * (M[1] * vx + M[5] * vy + M[9] * vz + M[13]);
+            pz += w * (M[2] * vx + M[6] * vy + M[10] * vz + M[14]);
+            nx += w * (M[0] * vnx + M[4] * vny + M[8] * vnz);
+            ny += w * (M[1] * vnx + M[5] * vny + M[9] * vnz);
+            nz += w * (M[2] * vnx + M[6] * vny + M[10] * vnz);
         }
+        px += post_dx;
+        py += post_dy;
+        pz += post_dz;
         const float nl = sqrtf(nx * nx + ny * ny + nz * nz);
         if (nl > 1e-6f) { nx /= nl; ny /= nl; nz /= nl; }
         float *o = m->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i;

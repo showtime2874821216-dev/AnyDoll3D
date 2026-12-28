@@ -7,6 +7,7 @@
 
 #include "geom.h"
 #include "gpu_profile.h"
+#include "robin_physics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,6 +42,7 @@ void draw_gl_set_inner_bare(DrawGL *d, int inner_bare);
 int  draw_gl_inner_bare(const DrawGL *d);
 int  draw_gl_outer_visible(const DrawGL *d);
 int  draw_gl_skirt_visible(const DrawGL *d);
+void draw_gl_set_soft_body(DrawGL *d, const RobinSoftBodyState *state);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

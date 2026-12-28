@@ -155,6 +155,7 @@ struct DrawGL {
     BareFeetMesh feet;
     GLuint vao_feet, vb_feet, ib_feet;
     BareBodyMesh body;
+    RobinSoftBodyState soft_body;
     GLuint vao_body, vb_body, ib_body, vao_body_lower, ib_body_lower;
     uint32_t n_body_lower_idx;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
@@ -1114,6 +1115,16 @@ int draw_gl_skirt_visible(const DrawGL *d)
 {
     return (!d || !d->skirt_hidden) ? 1 : 0;
 }
+void draw_gl_set_soft_body(DrawGL *d, const RobinSoftBodyState *state)
+{
+    if (!d) return;
+    if (state) {
+        d->soft_body = *state;
+        if (state->active) d->body_vb_valid = 0;
+    } else {
+        memset(&d->soft_body, 0, sizeof d->soft_body);
+    }
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -1165,8 +1176,8 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->feet_vb_valid = 1;
     }
-    if (draw_body && !d->body_vb_valid) {
-        bare_body_skin(&d->body, pk, fr, d->dyn_cpu);
+    if (draw_body && (!d->body_vb_valid || d->soft_body.active)) {
+        bare_body_skin(&d->body, pk, fr, &d->soft_body, use_lower_body);
         GLsizeiptr bsz = (GLsizeiptr)((size_t)d->body.n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBufferData(GL_ARRAY_BUFFER, bsz, NULL, GL_STREAM_DRAW);
