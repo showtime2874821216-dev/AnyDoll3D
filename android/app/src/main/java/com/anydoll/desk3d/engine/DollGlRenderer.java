@@ -119,6 +119,10 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void setPoseLock(boolean lock) { engine.setPoseLock(lock); }
     public void resetManual() { engine.resetManual(); }
     public float[] getPoseHandles() { return engine.getPoseHandles(); }
+    public float[] getGizmoAxes(int id) { return engine.getGizmoAxes(id); }
+    public void transformHandle(int id, int toolMode, int axis, float nx, float ny, float dx, float dy) {
+        engine.transformHandle(id, toolMode, axis, nx, ny, dx, dy);
+    }
     public void dragHandle(int id, float nx, float ny, float dx, float dy) { engine.dragHandle(id, nx, ny, dx, dy); }
     public void twistHandle(int id, float roll) { engine.twistHandle(id, roll); }
     public void clearDirectPose() { engine.clearDirectPose(); }

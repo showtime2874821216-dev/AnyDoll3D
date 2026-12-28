@@ -213,6 +213,15 @@ public final class NativeDollEngine {
         return handle != 0L ? nativeGetPoseHandles(handle) : null;
     }
 
+    public synchronized float[] getGizmoAxes(int handleId) {
+        return handle != 0L ? nativeGetGizmoAxes(handle, handleId) : null;
+    }
+
+    public synchronized void transformHandle(int handleId, int toolMode, int axis,
+                                             float nx, float ny, float dx, float dy) {
+        if (handle != 0L) nativeTransformHandle(handle, handleId, toolMode, axis, nx, ny, dx, dy);
+    }
+
     public synchronized void dragHandle(int handleId, float nx, float ny, float dx, float dy) {
         if (handle != 0L) nativeDragHandle(handle, handleId, nx, ny, dx, dy);
     }
@@ -647,6 +656,9 @@ public final class NativeDollEngine {
     private static native void nativeSetOptions(long h, int bg, boolean floor, boolean outline,
                                                 boolean physics, boolean blink, boolean look);
     private static native float[] nativeGetPoseHandles(long h);
+    private static native float[] nativeGetGizmoAxes(long h, int hid);
+    private static native void nativeTransformHandle(long h, int hid, int toolMode, int axis,
+                                                     float nx, float ny, float dx, float dy);
     private static native void nativeDragHandle(long h, int hid, float nx, float ny, float dx, float dy);
     private static native void nativeTwistHandle(long h, int hid, float roll);
     private static native void nativeClearDirectPose(long h);

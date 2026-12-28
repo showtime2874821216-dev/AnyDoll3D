@@ -19,7 +19,13 @@ typedef enum AnyDollMode {
     ANYDOLL_MODE_ROBIN_PACK = 2
 } AnyDollMode;
 
-#define ANYDOLL_HANDLE_COUNT 13
+#define ANYDOLL_HANDLE_COUNT 21
+#define ANYDOLL_TOOL_MOVE    0
+#define ANYDOLL_TOOL_ROTATE  1
+#define ANYDOLL_AXIS_FREE    0
+#define ANYDOLL_AXIS_X       1
+#define ANYDOLL_AXIS_Y       2
+#define ANYDOLL_AXIS_Z       3
 
 typedef struct AnyDollEngine AnyDollEngine;
 
@@ -60,6 +66,9 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
 
 /* Direct On-Model 3D Drag-to-Pose & 2-Bone CCD IK (works on BOTH Robin & Universal!) */
 int  anydoll_get_pose_handles(const AnyDollEngine *e, float *out_xyv, int max_handles);
+int  anydoll_get_gizmo_axes(const AnyDollEngine *e, int handle_id, float out_10[10]);
+void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, int axis,
+                              float norm_x, float norm_y, float dx_px, float dy_px);
 void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px);
 void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad);
 void anydoll_clear_direct_pose(AnyDollEngine *e);

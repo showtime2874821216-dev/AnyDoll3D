@@ -2,41 +2,69 @@ package com.anydoll.desk3d.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.view.View;
 
 /**
- * Translucent 3D-projected Skeleton Control Handle & Tactile Touch Ripple Overlay.
- * - In Direct Pose Mode: draws glowing draggable joint handles + bone connectors directly on the 3D character.
- *   (Cyan = FK rotation joint, Gold/Magenta = 2-Bone IK End-Effector for Hands & Feet, Green = Hips Move).
- * - In Physics Interact Mode: draws subtle elastic touch & drag feedback ripple directly at finger contact.
+ * Translucent 21-Node Full-Body Skeleton & Interactive 3D XYZ Gizmo Overlay (Move / Rotate).
+ * - In Direct Pose Mode:
+ *   - Displays 21 anatomical joint nodes (Head, Neck, Chest, Waist, Pelvis, L/R Clavicle, UpperArm,
+ *     Elbow, Hand, Thigh, Knee, Foot, Toe) with clean bone connectors.
+ *   - Draws a live 3D-projected Red-X / Green-Y / Blue-Z Gizmo directly on the selected node:
+ *     * TOOL_MOVE (0): 3D XYZ translation/IK arrows with arrowheads + free-move center ring.
+ *     * TOOL_ROTATE (1): 3D XYZ rotation ring + color-coded axis rotation handles.
+ * - In Physics Interact Mode: draws subtle elastic touch & drag feedback ripple at finger contact.
  */
 public final class PoseGizmoOverlay extends View {
-    public static final int HANDLE_COUNT = 13;
+    public static final int HANDLE_COUNT = 21;
+    public static final int TOOL_MOVE   = 0;
+    public static final int TOOL_ROTATE = 1;
+
+    public static final int AXIS_FREE = 0;
+    public static final int AXIS_X    = 1;
+    public static final int AXIS_Y    = 2;
+    public static final int AXIS_Z    = 3;
+
     public static final String[] HANDLE_NAMES = {
-        "头部", "胸部", "重心/骨盆",
-        "左肩", "左肘", "左手 (IK)",
-        "右肩", "右肘", "右手 (IK)",
-        "左膝", "左脚 (IK)",
-        "右膝", "右脚 (IK)"
+        "头部", "颈部", "胸部", "腰部", "重心/骨盆",
+        "左锁骨", "左大臂", "左肘", "左手",
+        "右锁骨", "右大臂", "右肘", "右手",
+        "左大腿", "左膝", "左脚", "左脚尖",
+        "右大腿", "右膝", "右脚", "右脚尖"
     };
+
     private static final int[][] BONE_LINKS = {
-        {0, 1}, {1, 2},
-        {1, 3}, {3, 4}, {4, 5},
-        {1, 6}, {6, 7}, {7, 8},
-        {2, 9}, {9, 10},
-        {2, 11}, {11, 12}
+        {0, 1}, {1, 2}, {2, 3}, {3, 4},
+        {2, 5}, {5, 6}, {6, 7}, {7, 8},
+        {2, 9}, {9, 10}, {10, 11}, {11, 12},
+        {4, 13}, {13, 14}, {14, 15}, {15, 16},
+        {4, 17}, {17, 18}, {18, 19}, {19, 20}
     };
+
+    private static final int COLOR_X = 0xFFFF4D5E; /* Red X */
+    private static final int COLOR_Y = 0xFF2EE59D; /* Green Y (Up) */
+    private static final int COLOR_Z = 0xFF4DA3FF; /* Blue Z (Forward) */
+    private static final int COLOR_ACTIVE_AXIS = 0xFFFFE066;
 
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint axisPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rotRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ripplePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path arrowPath = new Path();
 
-    private float[] handles = null; /* 13 * 3: sx, sy, valid */
+    private float[] handles = null;    /* 21 * 3: sx, sy, valid */
+    private float[] gizmoAxes = null;  /* 10: ox, oy, xx, xy, yx, yy, zx, zy, valid, cz */
     private boolean showSkeleton = false;
-    private int activeHandle = -1;
+    private int selectedHandle = 4;    /* Default selected: Pelvis / Root */
+    private int toolMode = TOOL_MOVE;
+    private int activeAxis = AXIS_FREE;
+    private boolean isDragging = false;
 
     private float rippleX = -1f, rippleY = -1f;
     private long rippleStartMs = 0L;
@@ -46,18 +74,30 @@ public final class PoseGizmoOverlay extends View {
         super(ctx);
         this.density = ctx.getResources().getDisplayMetrics().density;
 
-        linePaint.setColor(0x7788D4FF);
-        linePaint.setStrokeWidth(2.0f * density);
+        linePaint.setColor(0x6688D4FF);
+        linePaint.setStrokeWidth(1.8f * density);
         linePaint.setStyle(Paint.Style.STROKE);
 
         fillPaint.setStyle(Paint.Style.FILL);
         ringPaint.setStyle(Paint.Style.STROKE);
-        ringPaint.setStrokeWidth(2.4f * density);
+        ringPaint.setStrokeWidth(2.2f * density);
 
         textPaint.setColor(0xFFFFFFFF);
         textPaint.setTextSize(11.5f * density);
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setShadowLayer(4f, 0f, 1f, 0xCC000000);
+
+        badgeTextPaint.setColor(0xFF0A0F1D);
+        badgeTextPaint.setTextSize(10.5f * density);
+        badgeTextPaint.setFakeBoldText(true);
+        badgeTextPaint.setTextAlign(Paint.Align.CENTER);
+
+        axisPaint.setStyle(Paint.Style.STROKE);
+        axisPaint.setStrokeCap(Paint.Cap.ROUND);
+
+        rotRingPaint.setStyle(Paint.Style.STROKE);
+        rotRingPaint.setStrokeWidth(2.4f * density);
+        rotRingPaint.setPathEffect(new DashPathEffect(new float[]{6f * density, 4f * density}, 0f));
 
         ripplePaint.setStyle(Paint.Style.STROKE);
         ripplePaint.setStrokeWidth(2.5f * density);
@@ -65,7 +105,10 @@ public final class PoseGizmoOverlay extends View {
 
     public void setShowSkeleton(boolean show) {
         this.showSkeleton = show;
-        if (!show) activeHandle = -1;
+        if (!show) {
+            isDragging = false;
+            activeAxis = AXIS_FREE;
+        }
         invalidate();
     }
 
@@ -74,13 +117,35 @@ public final class PoseGizmoOverlay extends View {
         if (showSkeleton) invalidate();
     }
 
-    public void setActiveHandle(int hid) {
-        this.activeHandle = hid;
+    public void updateGizmoAxes(float[] axes10) {
+        this.gizmoAxes = axes10;
+        if (showSkeleton) invalidate();
+    }
+
+    public void setSelectedHandle(int hid) {
+        if (hid >= 0 && hid < HANDLE_COUNT) {
+            this.selectedHandle = hid;
+            invalidate();
+        }
+    }
+
+    public int getSelectedHandle() {
+        return selectedHandle;
+    }
+
+    public void setToolMode(int mode) {
+        this.toolMode = (mode == TOOL_ROTATE) ? TOOL_ROTATE : TOOL_MOVE;
         invalidate();
     }
 
-    public int getActiveHandle() {
-        return activeHandle;
+    public int getToolMode() {
+        return toolMode;
+    }
+
+    public void setDragState(boolean dragging, int axis) {
+        this.isDragging = dragging;
+        this.activeAxis = axis;
+        invalidate();
     }
 
     public void showTouchRipple(float px, float py) {
@@ -88,6 +153,64 @@ public final class PoseGizmoOverlay extends View {
         this.rippleY = py;
         this.rippleStartMs = System.currentTimeMillis();
         invalidate();
+    }
+
+    /** Compute pixel endpoint for gizmo axis (1=X, 2=Y, 3=Z), enforcing a minimum comfortable screen length. */
+    private void getAxisTipPx(int axis, int w, int h, float[] outOxOyTxTy) {
+        float ox = gizmoAxes[0] * w;
+        float oy = gizmoAxes[1] * h;
+        int idx = (axis == AXIS_X) ? 2 : (axis == AXIS_Y ? 4 : 6);
+        float tx = gizmoAxes[idx] * w;
+        float ty = gizmoAxes[idx + 1] * h;
+        float dx = tx - ox, dy = ty - oy;
+        float len = (float) Math.hypot(dx, dy);
+        float minLen = 48f * density;
+        float maxLen = 78f * density;
+        if (len < 1e-3f) {
+            if (axis == AXIS_X) { dx = 1f; dy = 0f; }
+            else if (axis == AXIS_Y) { dx = 0f; dy = -1f; }
+            else { dx = -0.7f; dy = 0.7f; }
+            len = 1f;
+        }
+        float clamped = Math.max(minLen, Math.min(maxLen, len));
+        outOxOyTxTy[0] = ox;
+        outOxOyTxTy[1] = oy;
+        outOxOyTxTy[2] = ox + (dx / len) * clamped;
+        outOxOyTxTy[3] = oy + (dy / len) * clamped;
+    }
+
+    private static float distPointToSegment(float px, float py, float ax, float ay, float bx, float by) {
+        float abx = bx - ax, aby = by - ay;
+        float ab2 = abx * abx + aby * aby;
+        float t = ab2 > 1e-4f ? ((px - ax) * abx + (py - ay) * aby) / ab2 : 0f;
+        t = Math.max(0.18f, Math.min(1f, t)); /* exclude center origin so center ring stays clickable */
+        float cx = ax + abx * t, cy = ay + aby * t;
+        return (float) Math.hypot(px - cx, py - cy);
+    }
+
+    /** Tests if touch (px, py) hits the X(1), Y(2), or Z(3) gizmo handle of the selected node; returns AXIS_FREE(0) if none. */
+    public int hitTestGizmoAxis(float px, float py) {
+        if (!showSkeleton || selectedHandle < 0 || gizmoAxes == null || gizmoAxes.length < 10 || gizmoAxes[8] < 0.5f) {
+            return AXIS_FREE;
+        }
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return AXIS_FREE;
+
+        float[] seg = new float[4];
+        float hitRad = 24f * density;
+        int bestAxis = AXIS_FREE;
+        float bestDist = hitRad;
+        for (int ax = AXIS_X; ax <= AXIS_Z; ax++) {
+            getAxisTipPx(ax, w, h, seg);
+            float dTip = (float) Math.hypot(px - seg[2], py - seg[3]);
+            float dSeg = distPointToSegment(px, py, seg[0], seg[1], seg[2], seg[3]);
+            float d = Math.min(dTip * 0.85f, dSeg);
+            if (d < bestDist) {
+                bestDist = d;
+                bestAxis = ax;
+            }
+        }
+        return bestAxis;
     }
 
     /** Finds the nearest visible control handle to touch (px, py) within hitRadiusDp, or -1 if none. */
@@ -103,12 +226,32 @@ public final class PoseGizmoOverlay extends View {
             float hx = handles[3 * i] * w;
             float hy = handles[3 * i + 1] * h;
             float d = (float) Math.hypot(px - hx, py - hy);
-            if (d < bestDist) {
-                bestDist = d;
+            /* Slight priority to currently selected node for smooth center drag / double-tap */
+            float score = (i == selectedHandle) ? d * 0.85f : d;
+            if (d < maxDist && score < bestDist) {
+                bestDist = score;
                 best = i;
             }
         }
         return best;
+    }
+
+    private void drawArrowHead(Canvas canvas, float ox, float oy, float tx, float ty, int color) {
+        float dx = tx - ox, dy = ty - oy;
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 1f) return;
+        float ux = dx / len, uy = dy / len;
+        float px = -uy, py = ux;
+        float headLen = 11f * density;
+        float headW = 5.5f * density;
+        float bx = tx - ux * headLen, by = ty - uy * headLen;
+        arrowPath.reset();
+        arrowPath.moveTo(tx + ux * 3f * density, ty + uy * 3f * density);
+        arrowPath.lineTo(bx + px * headW, by + py * headW);
+        arrowPath.lineTo(bx - px * headW, by - py * headW);
+        arrowPath.close();
+        fillPaint.setColor(color);
+        canvas.drawPath(arrowPath, fillPaint);
     }
 
     @Override
@@ -117,7 +260,7 @@ public final class PoseGizmoOverlay extends View {
         if (w <= 0 || h <= 0) return;
 
         if (showSkeleton && handles != null && handles.length >= HANDLE_COUNT * 3) {
-            /* Bone connector lines */
+            /* 1. Bone connector lines */
             for (int[] link : BONE_LINKS) {
                 int a = link[0], b = link[1];
                 if (handles[3 * a + 2] > 0.5f && handles[3 * b + 2] > 0.5f) {
@@ -125,34 +268,86 @@ public final class PoseGizmoOverlay extends View {
                             handles[3 * b] * w, handles[3 * b + 1] * h, linePaint);
                 }
             }
-            /* Draggable joint nodes */
+
+            /* 2. All 21 joint nodes (clean, uncluttered dots) */
             for (int i = 0; i < HANDLE_COUNT; i++) {
                 if (handles[3 * i + 2] < 0.5f) continue;
                 float cx = handles[3 * i] * w;
                 float cy = handles[3 * i + 1] * h;
-                boolean isIk = (i == 5 || i == 8 || i == 10 || i == 12);
-                boolean isHips = (i == 2);
-                boolean sel = (i == activeHandle);
-                float r = (sel ? 16f : (isIk ? 13f : 10f)) * density;
+                boolean isPrimary = (i == 0 || i == 4 || i == 8 || i == 12 || i == 15 || i == 19);
+                boolean isHips = (i == 4);
+                boolean sel = (i == selectedHandle);
+                float r = (sel ? 13.5f : (isPrimary ? 9.5f : 7.0f)) * density;
 
                 if (sel) {
-                    fillPaint.setColor(0xDDFF4FA3);
+                    fillPaint.setColor(toolMode == TOOL_MOVE ? 0xDDFF9F1C : 0xDDFF4FA3);
                     ringPaint.setColor(0xFFFFFFFF);
-                } else if (isIk) {
-                    fillPaint.setColor(0xBBFF9F1C);
-                    ringPaint.setColor(0xFFFFE082);
                 } else if (isHips) {
                     fillPaint.setColor(0xBB10B981);
                     ringPaint.setColor(0xFFA7F3D0);
+                } else if (isPrimary) {
+                    fillPaint.setColor(0xAAFF9F1C);
+                    ringPaint.setColor(0xFFFFE082);
                 } else {
-                    fillPaint.setColor(0xAA2563EB);
-                    ringPaint.setColor(0xFF93C5FD);
+                    fillPaint.setColor(0x992563EB);
+                    ringPaint.setColor(0xCC93C5FD);
                 }
                 canvas.drawCircle(cx, cy, r, fillPaint);
                 canvas.drawCircle(cx, cy, r, ringPaint);
-                if (sel || isIk || i == 0) {
-                    canvas.drawText(HANDLE_NAMES[i], cx, cy - r - 5f * density, textPaint);
+            }
+
+            /* 3. Interactive 3D XYZ Gizmo on Selected Node */
+            if (selectedHandle >= 0 && selectedHandle < HANDLE_COUNT
+                    && gizmoAxes != null && gizmoAxes.length >= 10 && gizmoAxes[8] > 0.5f) {
+                float ox = gizmoAxes[0] * w;
+                float oy = gizmoAxes[1] * h;
+                float[] seg = new float[4];
+
+                if (toolMode == TOOL_ROTATE) {
+                    /* Dashed outer trackball ring to visually distinguish Rotate mode */
+                    rotRingPaint.setColor(isDragging && activeAxis == AXIS_FREE ? COLOR_ACTIVE_AXIS : 0xCCFF85C0);
+                    canvas.drawCircle(ox, oy, 46f * density, rotRingPaint);
+                } else {
+                    /* Translucent free-move center halo */
+                    ringPaint.setColor(isDragging && activeAxis == AXIS_FREE ? COLOR_ACTIVE_AXIS : 0xAAFFFFFF);
+                    canvas.drawCircle(ox, oy, 18.5f * density, ringPaint);
                 }
+
+                int[] axIds = { AXIS_X, AXIS_Y, AXIS_Z };
+                int[] axColors = { COLOR_X, COLOR_Y, COLOR_Z };
+                String[] axLabels = { "X", "Y", "Z" };
+
+                for (int k = 0; k < 3; k++) {
+                    int ax = axIds[k];
+                    boolean hi = (isDragging && activeAxis == ax);
+                    int col = hi ? COLOR_ACTIVE_AXIS : axColors[k];
+                    getAxisTipPx(ax, w, h, seg);
+
+                    axisPaint.setColor(col);
+                    axisPaint.setStrokeWidth((hi ? 4.2f : 3.0f) * density);
+                    canvas.drawLine(seg[0], seg[1], seg[2], seg[3], axisPaint);
+
+                    if (toolMode == TOOL_MOVE) {
+                        drawArrowHead(canvas, seg[0], seg[1], seg[2], seg[3], col);
+                    }
+
+                    /* Tip Axis Badge (X / Y / Z) */
+                    float br = (hi ? 12f : 10f) * density;
+                    float dx = seg[2] - seg[0], dy = seg[3] - seg[1];
+                    float len = Math.max((float) Math.hypot(dx, dy), 1f);
+                    float bx = seg[2] + (dx / len) * (toolMode == TOOL_MOVE ? 11f * density : 2f * density);
+                    float by = seg[3] + (dy / len) * (toolMode == TOOL_MOVE ? 11f * density : 2f * density);
+
+                    fillPaint.setColor(col);
+                    canvas.drawCircle(bx, by, br, fillPaint);
+                    ringPaint.setColor(0xFFFFFFFF);
+                    canvas.drawCircle(bx, by, br, ringPaint);
+                    canvas.drawText(axLabels[k], bx, by + 3.8f * density, badgeTextPaint);
+                }
+
+                /* Selected Node Name & Mode Tag above gizmo */
+                String tag = HANDLE_NAMES[selectedHandle] + (toolMode == TOOL_MOVE ? " · 移动" : " · 旋转");
+                canvas.drawText(tag, ox, oy - 24f * density, textPaint);
             }
         }
 

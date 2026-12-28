@@ -269,6 +269,11 @@ int main(void) {
         anydoll_drag_handle(e, 5, 0.35f, 0.40f, -20.0f, -35.0f); /* L Hand 2-Bone CCD IK */
         anydoll_drag_handle(e, 0, 0.50f, 0.25f, 18.0f, 10.0f);   /* Head FK drag */
         anydoll_twist_handle(e, 0, 0.2f);
+        float gax[10];
+        assert(anydoll_get_gizmo_axes(e, 4, gax) == 1 && gax[8] > 0.5f);
+        anydoll_transform_handle(e, 4, ANYDOLL_TOOL_MOVE, ANYDOLL_AXIS_X, 0.5f, 0.5f, 20.0f, 0.0f);
+        anydoll_transform_handle(e, 8, ANYDOLL_TOOL_MOVE, ANYDOLL_AXIS_Y, 0.4f, 0.4f, 0.0f, -20.0f);
+        anydoll_transform_handle(e, 8, ANYDOLL_TOOL_ROTATE, ANYDOLL_AXIS_Z, 0.4f, 0.4f, 15.0f, 0.0f);
         anydoll_grab_drag(e, 0.50f, 0.55f, 25.0f, -15.0f);
         assert(anydoll_part_count(e) > 0);
         anydoll_clear_direct_pose(e);

@@ -30,21 +30,46 @@ static const char *const UNI_FACE_NAMES[7] = {
     "自然", "开心", "温柔", "生气", "委屈", "惊讶", "嘟嘴/张口"
 };
 
-/* 13 universal on-model control handles (0..12) */
+/* 21 full-body anatomical control handles (0..20): every node supports BOTH Move (IK/Translate) & Rotate (FK) + 3D XYZ Gizmo */
 static const int UNI_HANDLE_SLOTS[ANYDOLL_HANDLE_COUNT] = {
-    UNI_H_HEAD, UNI_H_CHEST, UNI_H_HIPS,
-    UNI_H_L_UPPER_ARM, UNI_H_L_LOWER_ARM, UNI_H_L_HAND,
-    UNI_H_R_UPPER_ARM, UNI_H_R_LOWER_ARM, UNI_H_R_HAND,
-    UNI_H_L_LOWER_LEG, UNI_H_L_FOOT,
-    UNI_H_R_LOWER_LEG, UNI_H_R_FOOT
+    UNI_H_HEAD,        /*  0: 头部 */
+    UNI_H_NECK,        /*  1: 颈部 */
+    UNI_H_CHEST,       /*  2: 胸部 */
+    UNI_H_SPINE,       /*  3: 腰部 */
+    UNI_H_HIPS,        /*  4: 重心/骨盆 */
+    UNI_H_L_SHOULDER,  /*  5: 左锁骨 */
+    UNI_H_L_UPPER_ARM, /*  6: 左大臂 */
+    UNI_H_L_LOWER_ARM, /*  7: 左肘 */
+    UNI_H_L_HAND,      /*  8: 左手 */
+    UNI_H_R_SHOULDER,  /*  9: 右锁骨 */
+    UNI_H_R_UPPER_ARM, /* 10: 右大臂 */
+    UNI_H_R_LOWER_ARM, /* 11: 右肘 */
+    UNI_H_R_HAND,      /* 12: 右手 */
+    UNI_H_L_UPPER_LEG, /* 13: 左大腿 */
+    UNI_H_L_LOWER_LEG, /* 14: 左膝 */
+    UNI_H_L_FOOT,      /* 15: 左脚 */
+    UNI_H_L_TOES,      /* 16: 左脚尖 */
+    UNI_H_R_UPPER_LEG, /* 17: 右大腿 */
+    UNI_H_R_LOWER_LEG, /* 18: 右膝 */
+    UNI_H_R_FOOT,      /* 19: 右脚 */
+    UNI_H_R_TOES       /* 20: 右脚尖 */
 };
 
 static const char *const ROBIN_HANDLE_BONES[ANYDOLL_HANDLE_COUNT] = {
-    "Bip001 Head", "Bip001 Spine2", "Bip001 Pelvis",
-    "Bip001 L UpperArm", "Bip001 L Forearm", "Bip001 L Hand",
-    "Bip001 R UpperArm", "Bip001 R Forearm", "Bip001 R Hand",
-    "Bip001 L Calf", "Bip001 L Foot",
-    "Bip001 R Calf", "Bip001 R Foot"
+    "Bip001 Head",       "Bip001 Neck",       "Bip001 Spine2",    "Bip001 Spine1",   "Bip001 Pelvis",
+    "Bip001 L Clavicle", "Bip001 L UpperArm", "Bip001 L Forearm", "Bip001 L Hand",
+    "Bip001 R Clavicle", "Bip001 R UpperArm", "Bip001 R Forearm", "Bip001 R Hand",
+    "Bip001 L Thigh",    "Bip001 L Calf",     "Bip001 L Foot",    "Bip001 L Toe0",
+    "Bip001 R Thigh",    "Bip001 R Calf",     "Bip001 R Foot",    "Bip001 R Toe0"
+};
+
+/* Parent handle index for multi-bone CCD IK chains in Move mode (-1 = root) */
+static const int HANDLE_PARENT[ANYDOLL_HANDLE_COUNT] = {
+    1,  2,  3,  4, -1,
+    2,  5,  6,  7,
+    2,  9, 10, 11,
+    4, 13, 14, 15,
+    4, 17, 18, 19
 };
 
 typedef struct RobinActionItem {
@@ -691,24 +716,148 @@ static void ccd_step_vec(const float jpos[3], const float epos[3], const float t
     *out_ang = um_clampf(acosf(d), -0.35f, 0.35f) * 0.72f;
 }
 
-void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px) {
-    if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+/* Helper: world-space intuitive X (Right), Y (Up), Z (Forward) unit axis vectors */
+static void get_world_axis_vec(AnyDollMode mode, int axis, float out_v[3]) {
+    if (mode == ANYDOLL_MODE_ROBIN_PACK) {
+        /* Robin world is Z-up, front = -Y */
+        if (axis == ANYDOLL_AXIS_X)      { out_v[0] = 1.0f; out_v[1] =  0.0f; out_v[2] = 0.0f; }
+        else if (axis == ANYDOLL_AXIS_Y) { out_v[0] = 0.0f; out_v[1] =  0.0f; out_v[2] = 1.0f; }
+        else                             { out_v[0] = 0.0f; out_v[1] = -1.0f; out_v[2] = 0.0f; }
+    } else {
+        /* Universal world is Y-up, front = +Z */
+        if (axis == ANYDOLL_AXIS_X)      { out_v[0] = 1.0f; out_v[1] = 0.0f; out_v[2] = 0.0f; }
+        else if (axis == ANYDOLL_AXIS_Y) { out_v[0] = 0.0f; out_v[1] = 1.0f; out_v[2] = 0.0f; }
+        else                             { out_v[0] = 0.0f; out_v[1] = 0.0f; out_v[2] = 1.0f; }
+    }
+}
+
+/* Project selected handle's 3D origin + X/Y/Z axis endpoints to normalized screen space [ox,oy, xx,xy, yx,yy, zx,zy, valid, cz] */
+int anydoll_get_gizmo_axes(const AnyDollEngine *e, int handle_id, float out_10[10]) {
+    if (!e || !out_10 || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return 0;
+    memset(out_10, 0, 10 * sizeof(float));
     float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
 
-    /* IK chains: 5=LHand(4->3), 8=RHand(7->6), 10=LFoot(9->LThigh), 12=RFoot(11->RThigh) */
-    int is_ik = (handle_id == 5 || handle_id == 8 || handle_id == 10 || handle_id == 12);
+    float wp[3] = {0, 0, 0};
+    float cz = 1.2f;
+    float ax_x[3], ax_y[3], ax_z[3];
+    get_world_axis_vec(e->mode, ANYDOLL_AXIS_X, ax_x);
+    get_world_axis_vec(e->mode, ANYDOLL_AXIS_Y, ax_y);
+    get_world_axis_vec(e->mode, ANYDOLL_AXIS_Z, ax_z);
+
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+        int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
+        if (bi < 0) return 0;
+        float bw[16];
+        body_bone_world(&e->robin_pk, &e->robin_app.fr, bi, bw);
+        wp[0] = bw[12]; wp[1] = bw[13]; wp[2] = bw[14];
+        const float *M = e->robin_app.view.cam;
+        float dcam[3] = { wp[0] - M[12], wp[1] - M[13], wp[2] - M[14] };
+        cz = -(dcam[0]*M[8] + dcam[1]*M[9] + dcam[2]*M[10]);
+        if (cz < 0.08f) cz = 0.5f;
+        float len = um_clampf(cz * 0.115f, 0.045f, 0.24f);
+
+        float p_x[3] = { wp[0] + ax_x[0]*len, wp[1] + ax_x[1]*len, wp[2] + ax_x[2]*len };
+        float p_y[3] = { wp[0] + ax_y[0]*len, wp[1] + ax_y[1]*len, wp[2] + ax_y[2]*len };
+        float p_z[3] = { wp[0] + ax_z[0]*len, wp[1] + ax_z[1]*len, wp[2] + ax_z[2]*len };
+
+        if (!project_robin_point(&e->robin_app.view, asp, wp,  &out_10[0], &out_10[1])) return 0;
+        if (!project_robin_point(&e->robin_app.view, asp, p_x, &out_10[2], &out_10[3])) { out_10[2] = out_10[0] + 0.08f; out_10[3] = out_10[1]; }
+        if (!project_robin_point(&e->robin_app.view, asp, p_y, &out_10[4], &out_10[5])) { out_10[4] = out_10[0]; out_10[5] = out_10[1] - 0.08f; }
+        if (!project_robin_point(&e->robin_app.view, asp, p_z, &out_10[6], &out_10[7])) { out_10[6] = out_10[0] - 0.05f; out_10[7] = out_10[1] + 0.05f; }
+        out_10[8] = 1.0f;
+        out_10[9] = cz;
+        return 1;
+    }
+
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+        int bi = e->uni_model.human_bone[UNI_HANDLE_SLOTS[handle_id]];
+        if (bi < 0) return 0;
+        float eye[3], view[16], vp[16];
+        uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+        const float *bw = e->uni_anim.bone_world + (size_t)bi * 16;
+        wp[0] = bw[12]; wp[1] = bw[13]; wp[2] = bw[14];
+        float cam_f[3] = { -view[2], -view[6], -view[10] };
+        float dcam[3] = { wp[0] - eye[0], wp[1] - eye[1], wp[2] - eye[2] };
+        cz = dcam[0]*cam_f[0] + dcam[1]*cam_f[1] + dcam[2]*cam_f[2];
+        if (cz < 0.08f) cz = 0.5f;
+        float len = um_clampf(cz * 0.115f, 0.045f, 0.24f);
+
+        float p_x[3] = { wp[0] + ax_x[0]*len, wp[1] + ax_x[1]*len, wp[2] + ax_x[2]*len };
+        float p_y[3] = { wp[0] + ax_y[0]*len, wp[1] + ax_y[1]*len, wp[2] + ax_y[2]*len };
+        float p_z[3] = { wp[0] + ax_z[0]*len, wp[1] + ax_z[1]*len, wp[2] + ax_z[2]*len };
+
+        if (!project_uni_point(vp, wp,  &out_10[0], &out_10[1])) return 0;
+        if (!project_uni_point(vp, p_x, &out_10[2], &out_10[3])) { out_10[2] = out_10[0] + 0.08f; out_10[3] = out_10[1]; }
+        if (!project_uni_point(vp, p_y, &out_10[4], &out_10[5])) { out_10[4] = out_10[0]; out_10[5] = out_10[1] - 0.08f; }
+        if (!project_uni_point(vp, p_z, &out_10[6], &out_10[7])) { out_10[6] = out_10[0] - 0.05f; out_10[7] = out_10[1] + 0.05f; }
+        out_10[8] = 1.0f;
+        out_10[9] = cz;
+        return 1;
+    }
+    return 0;
+}
+
+/* Compute signed pixel projection of screen drag (dx_px, dy_px) along a projected gizmo axis */
+static float project_drag_onto_axis(const AnyDollEngine *e, int handle_id, int axis,
+                                    float dx_px, float dy_px) {
+    float g[10];
+    if (!anydoll_get_gizmo_axes(e, handle_id, g) || g[8] < 0.5f) return dx_px;
+    float w = (float)(e->width > 0 ? e->width : 1080);
+    float h = (float)(e->height > 0 ? e->height : 1920);
+    int idx = (axis == ANYDOLL_AXIS_X) ? 2 : (axis == ANYDOLL_AXIS_Y ? 4 : 6);
+    float adx = (g[idx]     - g[0]) * w;
+    float ady = (g[idx + 1] - g[1]) * h;
+    float alen = sqrtf(adx * adx + ady * ady);
+    if (alen < 4.0f) return (axis == ANYDOLL_AXIS_Y) ? -dy_px : dx_px;
+    return (dx_px * adx + dy_px * ady) / alen;
+}
+
+void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, int axis,
+                              float norm_x, float norm_y, float dx_px, float dy_px) {
+    if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
 
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
         const float *M = e->robin_app.view.cam;
         float cam_r[3] = { M[0], M[1], M[2] };
         float cam_u[3] = { M[4], M[5], M[6] };
 
-        if (handle_id == 2) {
-            /* Dragging Hips moves body smoothly in camera plane */
+        /* --- ROTATE MODE (every single node, including Pelvis, Hands, Feet, Toes!) --- */
+        if (tool_mode == ANYDOLL_TOOL_ROTATE) {
+            int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
+            if (bi < 0) return;
+            float sens = 0.0090f;
+            if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+                float ax[3];
+                get_world_axis_vec(e->mode, axis, ax);
+                float signed_px = (axis == ANYDOLL_AXIS_X) ? dy_px : (axis == ANYDOLL_AXIS_Y ? dx_px : (dx_px - dy_px) * 0.7f);
+                if (fabsf(signed_px) > 0.05f) {
+                    live_app_add_bone_world_rot(&e->robin_app, bi, ax, signed_px * sens);
+                }
+            } else {
+                if (fabsf(dx_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_u, dx_px * sens);
+                if (fabsf(dy_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_r, dy_px * sens);
+            }
+            return;
+        }
+
+        /* --- MOVE MODE --- */
+        /* 1. Pelvis (handle 4): direct 3D whole-body translation along X/Y/Z or camera plane */
+        if (handle_id == 4) {
             float mpp = 0.0018f;
-            for (int k = 0; k < 3; k++) {
-                e->robin_app.hips_pos_ov[k] = um_clampf(
-                    e->robin_app.hips_pos_ov[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.7f, 0.7f);
+            if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+                float ax[3];
+                get_world_axis_vec(e->mode, axis, ax);
+                float signed_px = project_drag_onto_axis(e, handle_id, axis, dx_px, dy_px);
+                for (int k = 0; k < 3; k++) {
+                    e->robin_app.hips_pos_ov[k] = um_clampf(
+                        e->robin_app.hips_pos_ov[k] + ax[k] * signed_px * mpp, -0.85f, 0.85f);
+                }
+            } else {
+                for (int k = 0; k < 3; k++) {
+                    e->robin_app.hips_pos_ov[k] = um_clampf(
+                        e->robin_app.hips_pos_ov[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.85f, 0.85f);
+                }
             }
             e->robin_app.has_bone_ov = 1;
             e->robin_app.repose = 1;
@@ -716,47 +865,58 @@ void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float no
             return;
         }
 
-        if (is_ik) {
-            const char *b_eff = ROBIN_HANDLE_BONES[handle_id];
-            const char *b_mid = (handle_id == 5) ? "Bip001 L Forearm" : (handle_id == 8) ? "Bip001 R Forearm"
-                              : (handle_id == 10) ? "Bip001 L Calf" : "Bip001 R Calf";
-            const char *b_top = (handle_id == 5) ? "Bip001 L UpperArm" : (handle_id == 8) ? "Bip001 R UpperArm"
-                              : (handle_id == 10) ? "Bip001 L Thigh" : "Bip001 R Thigh";
-            int ie = body_find_bone(&e->robin_pk, b_eff);
-            int im = body_find_bone(&e->robin_pk, b_mid);
-            int it = body_find_bone(&e->robin_pk, b_top);
-            if (ie < 0 || im < 0 || it < 0) return;
+        /* 2. Any other joint in MOVE mode: multi-bone CCD IK along X/Y/Z axis or free camera plane */
+        int ie = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
+        if (ie < 0) return;
 
-            float bew[16];
-            body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, bew);
-            float dcam[3] = { bew[12] - M[12], bew[13] - M[13], bew[14] - M[14] };
-            float cz = -(dcam[0]*M[8] + dcam[1]*M[9] + dcam[2]*M[10]);
-            if (cz < 0.05f) cz = 0.5f;
-            float tgt[3];
+        /* Build ancestor chain (up to 3 parent handles, stopping before Pelvis) */
+        int chain[3];
+        int n_chain = 0;
+        int cur = HANDLE_PARENT[handle_id];
+        while (cur >= 0 && cur != 4 && n_chain < 3) {
+            int cb = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[cur]);
+            if (cb >= 0) chain[n_chain++] = cb;
+            cur = HANDLE_PARENT[cur];
+        }
+        /* If direct child of Pelvis (e.g. Spine1 / Thighs), allow rotating self + parent */
+        if (n_chain == 0) {
+            int pb = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[4]);
+            if (pb >= 0) chain[n_chain++] = pb;
+        }
+        if (n_chain == 0) return;
+
+        float bew[16];
+        body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, bew);
+        float dcam[3] = { bew[12] - M[12], bew[13] - M[13], bew[14] - M[14] };
+        float cz = -(dcam[0]*M[8] + dcam[1]*M[9] + dcam[2]*M[10]);
+        if (cz < 0.05f) cz = 0.5f;
+
+        float tgt[3];
+        if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+            float ax[3];
+            get_world_axis_vec(e->mode, axis, ax);
+            float signed_px = project_drag_onto_axis(e, handle_id, axis, dx_px, dy_px);
+            float step_m = um_clampf(signed_px * 0.0018f * fmaxf(cz, 0.35f), -0.12f, 0.12f);
+            tgt[0] = bew[12] + ax[0] * step_m;
+            tgt[1] = bew[13] + ax[1] * step_m;
+            tgt[2] = bew[14] + ax[2] * step_m;
+        } else {
             unproject_robin_at_depth(&e->robin_app.view, asp, norm_x, norm_y, cz, tgt);
-
-            int chain[2] = { im, it };
-            for (int iter = 0; iter < 4; iter++) {
-                for (int c = 0; c < 2; c++) {
-                    float jw[16], ew[16];
-                    body_bone_world(&e->robin_pk, &e->robin_app.fr, chain[c], jw);
-                    body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, ew);
-                    float ax[3], ang = 0.0f;
-                    ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
-                    if (fabsf(ang) > 1e-4f) {
-                        live_app_add_bone_world_rot(&e->robin_app, chain[c], ax, ang);
-                        live_app_repose_now(&e->robin_app);
-                    }
-                }
-            }
-            return;
         }
 
-        int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
-        if (bi < 0) return;
-        float sens = 0.0085f;
-        if (fabsf(dx_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_u, dx_px * sens);
-        if (fabsf(dy_px) > 0.05f) live_app_add_bone_world_rot(&e->robin_app, bi, cam_r, dy_px * sens);
+        for (int iter = 0; iter < 5; iter++) {
+            for (int c = 0; c < n_chain; c++) {
+                float jw[16], ew[16];
+                body_bone_world(&e->robin_pk, &e->robin_app.fr, chain[c], jw);
+                body_bone_world(&e->robin_pk, &e->robin_app.fr, ie, ew);
+                float ax[3], ang = 0.0f;
+                ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
+                if (fabsf(ang) > 1e-4f) {
+                    live_app_add_bone_world_rot(&e->robin_app, chain[c], ax, ang);
+                    live_app_repose_now(&e->robin_app);
+                }
+            }
+        }
         return;
     }
 
@@ -767,55 +927,96 @@ void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float no
         float cam_u[3] = { view[1], view[5], view[9] };
         float cam_f[3] = { -view[2], -view[6], -view[10] };
 
-        if (handle_id == 2) {
-            float mpp = 0.0018f;
-            for (int k = 0; k < 3; k++) {
-                e->uni_anim.manual_hips_pos[k] = um_clampf(
-                    e->uni_anim.manual_hips_pos[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.7f, 0.7f);
+        if (tool_mode == ANYDOLL_TOOL_ROTATE) {
+            int slot = UNI_HANDLE_SLOTS[handle_id];
+            float sens = 0.0090f;
+            if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+                float ax[3];
+                get_world_axis_vec(e->mode, axis, ax);
+                float signed_px = (axis == ANYDOLL_AXIS_X) ? dy_px : (axis == ANYDOLL_AXIS_Y ? dx_px : (dx_px - dy_px) * 0.7f);
+                if (fabsf(signed_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, ax, signed_px * sens);
+            } else {
+                if (fabsf(dx_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_u, dx_px * sens);
+                if (fabsf(dy_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_r, dy_px * sens);
             }
             return;
         }
 
-        if (is_ik) {
-            int s_eff = UNI_HANDLE_SLOTS[handle_id];
-            int s_mid = (handle_id == 5) ? UNI_H_L_LOWER_ARM : (handle_id == 8) ? UNI_H_R_LOWER_ARM
-                      : (handle_id == 10) ? UNI_H_L_LOWER_LEG : UNI_H_R_LOWER_LEG;
-            int s_top = (handle_id == 5) ? UNI_H_L_UPPER_ARM : (handle_id == 8) ? UNI_H_R_UPPER_ARM
-                      : (handle_id == 10) ? UNI_H_L_UPPER_LEG : UNI_H_R_UPPER_LEG;
-            int ie = e->uni_model.human_bone[s_eff];
-            int im = e->uni_model.human_bone[s_mid];
-            int it = e->uni_model.human_bone[s_top];
-            if (ie < 0 || im < 0 || it < 0) return;
-
-            const float *bew = e->uni_anim.bone_world + (size_t)ie * 16;
-            float dcam[3] = { bew[12] - eye[0], bew[13] - eye[1], bew[14] - eye[2] };
-            float cz = dcam[0]*cam_f[0] + dcam[1]*cam_f[1] + dcam[2]*cam_f[2];
-            if (cz < 0.05f) cz = 0.5f;
-            float tgt[3];
-            unproject_uni_at_depth(eye, view, e->uni_cam.fov_deg, asp, norm_x, norm_y, cz, tgt);
-
-            int slots[2] = { s_mid, s_top };
-            int bones[2] = { im, it };
-            for (int iter = 0; iter < 4; iter++) {
-                for (int c = 0; c < 2; c++) {
-                    const float *jw = e->uni_anim.bone_world + (size_t)bones[c] * 16;
-                    const float *ew = e->uni_anim.bone_world + (size_t)ie * 16;
-                    float ax[3], ang = 0.0f;
-                    ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
-                    if (fabsf(ang) > 1e-4f) {
-                        uni_anim_add_world_rot(&e->uni_anim, slots[c], ax, ang);
-                        uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
-                    }
+        if (handle_id == 4) {
+            float mpp = 0.0018f;
+            if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+                float ax[3];
+                get_world_axis_vec(e->mode, axis, ax);
+                float signed_px = project_drag_onto_axis(e, handle_id, axis, dx_px, dy_px);
+                for (int k = 0; k < 3; k++) {
+                    e->uni_anim.manual_hips_pos[k] = um_clampf(
+                        e->uni_anim.manual_hips_pos[k] + ax[k] * signed_px * mpp, -0.85f, 0.85f);
+                }
+            } else {
+                for (int k = 0; k < 3; k++) {
+                    e->uni_anim.manual_hips_pos[k] = um_clampf(
+                        e->uni_anim.manual_hips_pos[k] + (cam_r[k] * dx_px - cam_u[k] * dy_px) * mpp, -0.85f, 0.85f);
                 }
             }
             return;
         }
 
-        int slot = UNI_HANDLE_SLOTS[handle_id];
-        float sens = 0.0085f;
-        if (fabsf(dx_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_u, dx_px * sens);
-        if (fabsf(dy_px) > 0.05f) uni_anim_add_world_rot(&e->uni_anim, slot, cam_r, dy_px * sens);
+        int s_eff = UNI_HANDLE_SLOTS[handle_id];
+        int ie = e->uni_model.human_bone[s_eff];
+        if (ie < 0) return;
+
+        int slots[3], bones[3];
+        int n_chain = 0;
+        int cur = HANDLE_PARENT[handle_id];
+        while (cur >= 0 && cur != 4 && n_chain < 3) {
+            int cs = UNI_HANDLE_SLOTS[cur];
+            int cb = e->uni_model.human_bone[cs];
+            if (cb >= 0) { slots[n_chain] = cs; bones[n_chain] = cb; n_chain++; }
+            cur = HANDLE_PARENT[cur];
+        }
+        if (n_chain == 0) {
+            int pb = e->uni_model.human_bone[UNI_H_HIPS];
+            if (pb >= 0) { slots[0] = UNI_H_HIPS; bones[0] = pb; n_chain = 1; }
+        }
+        if (n_chain == 0) return;
+
+        const float *bew = e->uni_anim.bone_world + (size_t)ie * 16;
+        float dcam[3] = { bew[12] - eye[0], bew[13] - eye[1], bew[14] - eye[2] };
+        float cz = dcam[0]*cam_f[0] + dcam[1]*cam_f[1] + dcam[2]*cam_f[2];
+        if (cz < 0.05f) cz = 0.5f;
+
+        float tgt[3];
+        if (axis >= ANYDOLL_AXIS_X && axis <= ANYDOLL_AXIS_Z) {
+            float ax[3];
+            get_world_axis_vec(e->mode, axis, ax);
+            float signed_px = project_drag_onto_axis(e, handle_id, axis, dx_px, dy_px);
+            float step_m = um_clampf(signed_px * 0.0018f * fmaxf(cz, 0.35f), -0.12f, 0.12f);
+            tgt[0] = bew[12] + ax[0] * step_m;
+            tgt[1] = bew[13] + ax[1] * step_m;
+            tgt[2] = bew[14] + ax[2] * step_m;
+        } else {
+            unproject_uni_at_depth(eye, view, e->uni_cam.fov_deg, asp, norm_x, norm_y, cz, tgt);
+        }
+
+        for (int iter = 0; iter < 5; iter++) {
+            for (int c = 0; c < n_chain; c++) {
+                const float *jw = e->uni_anim.bone_world + (size_t)bones[c] * 16;
+                const float *ew = e->uni_anim.bone_world + (size_t)ie * 16;
+                float ax[3], ang = 0.0f;
+                ccd_step_vec(jw + 12, ew + 12, tgt, ax, &ang);
+                if (fabsf(ang) > 1e-4f) {
+                    uni_anim_add_world_rot(&e->uni_anim, slots[c], ax, ang);
+                    uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
+                }
+            }
+        }
     }
+}
+
+void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float norm_y, float dx_px, float dy_px) {
+    int default_move = (handle_id == 4 || handle_id == 8 || handle_id == 12 || handle_id == 15 || handle_id == 19);
+    anydoll_transform_handle(e, handle_id, default_move ? ANYDOLL_TOOL_MOVE : ANYDOLL_TOOL_ROTATE,
+                             ANYDOLL_AXIS_FREE, norm_x, norm_y, dx_px, dy_px);
 }
 
 void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad) {

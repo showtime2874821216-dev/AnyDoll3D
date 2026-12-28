@@ -81,6 +81,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private TextView statusPill, feedbackPill, poseHintLabel;
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
+    private TextView poseMoveBtn, poseRotateBtn;
     private LinearLayout topBar, modeRow, poseMicroBar, studioSheet, sheetBody, bottomBar;
     private TextView sheetTitle;
 
@@ -95,7 +96,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private long downTimeMs, lastTapMs;
     private boolean movedMuch;
     private int draggingHandle = -1;
-    private int lastSelectedHandle = 0;
+    private int draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+    private int lastSelectedHandle = 4; /* Default: Pelvis / Root */
+    private int poseToolMode = PoseGizmoOverlay.TOOL_MOVE;
+    private int lastNodeTapHandle = -1;
+    private long lastNodeTapMs = 0L;
 
     private final Runnable hideFeedbackTask = () -> {
         if (feedbackPill != null) feedbackPill.setVisibility(View.GONE);
@@ -106,6 +111,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         public void run() {
             if (interactMode == MODE_POSE && hudVisible && renderer != null && gizmoOverlay != null) {
                 gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 uiHandler.postDelayed(this, 33L);
             }
         }
@@ -245,6 +251,41 @@ public final class MainActivity extends Activity implements SensorEventListener 
         setContentView(root);
     }
 
+    private void updatePoseHint() {
+        if (poseHintLabel == null) return;
+        String nodeName = (lastSelectedHandle >= 0 && lastSelectedHandle < PoseGizmoOverlay.HANDLE_COUNT)
+                ? PoseGizmoOverlay.HANDLE_NAMES[lastSelectedHandle] : "重心/骨盆";
+        if (poseToolMode == PoseGizmoOverlay.TOOL_MOVE) {
+            poseHintLabel.setText("✥ 移动模式 · 已选【" + nodeName + "】｜拖红X/绿Y/蓝Z轴精调，双击节点切旋转");
+        } else {
+            poseHintLabel.setText("⟳ 旋转模式 · 已选【" + nodeName + "】｜拖X/Y/Z轴或圆环旋转，双击节点切移动");
+        }
+    }
+
+    private void setPoseToolMode(int mode, boolean toast) {
+        poseToolMode = (mode == PoseGizmoOverlay.TOOL_ROTATE)
+                ? PoseGizmoOverlay.TOOL_ROTATE : PoseGizmoOverlay.TOOL_MOVE;
+        if (gizmoOverlay != null) gizmoOverlay.setToolMode(poseToolMode);
+        if (poseMoveBtn != null) {
+            boolean m = (poseToolMode == PoseGizmoOverlay.TOOL_MOVE);
+            poseMoveBtn.setBackground(pillBg(m ? 0xFFD97706 : 0xFF1C2942, m ? 0xFFFFE082 : 0x4466C2FF, dp(14)));
+            poseMoveBtn.setTextColor(m ? 0xFFFFFFFF : 0xFFB8CCE8);
+        }
+        if (poseRotateBtn != null) {
+            boolean r = (poseToolMode == PoseGizmoOverlay.TOOL_ROTATE);
+            poseRotateBtn.setBackground(pillBg(r ? 0xFFDB2777 : 0xFF1C2942, r ? 0xFFFFB3D9 : 0x4466C2FF, dp(14)));
+            poseRotateBtn.setTextColor(r ? 0xFFFFFFFF : 0xFFB8CCE8);
+        }
+        updatePoseHint();
+        if (toast) {
+            String nodeName = (lastSelectedHandle >= 0 && lastSelectedHandle < PoseGizmoOverlay.HANDLE_COUNT)
+                    ? PoseGizmoOverlay.HANDLE_NAMES[lastSelectedHandle] : "节点";
+            showFeedback(poseToolMode == PoseGizmoOverlay.TOOL_MOVE
+                    ? ("✥ 已切换【移动】工具 · " + nodeName)
+                    : ("⟳ 已切换【旋转】工具 · " + nodeName));
+        }
+    }
+
     private LinearLayout buildPoseMicroBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -252,7 +293,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
         bar.setBackground(pillBg(0xD80D1528, 0x66FF9F1C, dp(16)));
 
         poseHintLabel = new TextView(this);
-        poseHintLabel.setText("✋ 直接按住人物身上任意圆点拖动（金圈=手脚IK跟随，双指可随时缩放视角）");
         poseHintLabel.setTextColor(0xFFFFE082);
         poseHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         bar.addView(poseHintLabel);
@@ -263,37 +303,34 @@ public final class MainActivity extends Activity implements SensorEventListener 
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(6), 0, 0);
 
-        posePauseBtn = makeChip("⏸ 冻结动画摆拍", 0xFF2B204A, 0xFFEAD9FF);
+        poseMoveBtn = makeChip("✥ 移动工具", 0xFFD97706, 0xFFFFFFFF);
+        poseMoveBtn.setOnClickListener(v -> setPoseToolMode(PoseGizmoOverlay.TOOL_MOVE, true));
+        addRightMargin(row, poseMoveBtn, dp(6));
+
+        poseRotateBtn = makeChip("⟳ 旋转工具", 0xFF1C2942, 0xFFB8CCE8);
+        poseRotateBtn.setOnClickListener(v -> setPoseToolMode(PoseGizmoOverlay.TOOL_ROTATE, true));
+        addRightMargin(row, poseRotateBtn, dp(6));
+
+        posePauseBtn = makeChip("⏸ 冻结动画", 0xFF2B204A, 0xFFEAD9FF);
         posePauseBtn.setOnClickListener(v -> {
             animPaused = !animPaused;
             renderer.setPaused(animPaused);
-            posePauseBtn.setText(animPaused ? "▶ 恢复动态" : "⏸ 冻结动画摆拍");
+            posePauseBtn.setText(animPaused ? "▶ 恢复动态" : "⏸ 冻结动画");
         });
         addRightMargin(row, posePauseBtn, dp(6));
-
-        TextView twistL = makeChip("↺ 关节左扭", 0xFF1C2942, 0xFFEAF2FF);
-        twistL.setOnClickListener(v -> {
-            renderer.twistHandle(lastSelectedHandle, -0.22f);
-            showFeedback("↺ 已微调 " + PoseGizmoOverlay.HANDLE_NAMES[lastSelectedHandle]);
-        });
-        addRightMargin(row, twistL, dp(6));
-
-        TextView twistR = makeChip("↻ 关节右扭", 0xFF1C2942, 0xFFEAF2FF);
-        twistR.setOnClickListener(v -> {
-            renderer.twistHandle(lastSelectedHandle, 0.22f);
-            showFeedback("↻ 已微调 " + PoseGizmoOverlay.HANDLE_NAMES[lastSelectedHandle]);
-        });
-        addRightMargin(row, twistR, dp(6));
 
         TextView resetPose = makeChip("↺ 还原姿势", 0xFF6B213A, 0xFFFFD6E0);
         resetPose.setOnClickListener(v -> {
             renderer.clearDirectPose();
+            gizmoOverlay.updateHandles(renderer.getPoseHandles());
+            gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
             showFeedback("↺ 已还原角色自然姿态");
         });
         addRightMargin(row, resetPose, dp(6));
 
         hs.addView(row);
         bar.addView(hs);
+        setPoseToolMode(poseToolMode, false);
         return bar;
     }
 
@@ -785,19 +822,38 @@ public final class MainActivity extends Activity implements SensorEventListener 
             downTimeMs = System.currentTimeMillis();
             movedMuch = false;
             draggingHandle = -1;
+            draggingAxis = PoseGizmoOverlay.AXIS_FREE;
 
             if (interactMode == MODE_POSE) {
-                int hit = gizmoOverlay.hitTestHandle(downX, downY, 34f);
-                if (hit >= 0) {
-                    draggingHandle = hit;
-                    lastSelectedHandle = hit;
-                    gizmoOverlay.setActiveHandle(hit);
-                    poseHintLabel.setText("✋ 正在拖动: " + PoseGizmoOverlay.HANDLE_NAMES[hit] + " (松手即固定)");
+                /* Priority 1: Check 3D XYZ Gizmo axes on currently selected node */
+                int hitAxis = gizmoOverlay.hitTestGizmoAxis(downX, downY);
+                if (hitAxis != PoseGizmoOverlay.AXIS_FREE) {
+                    draggingHandle = lastSelectedHandle;
+                    draggingAxis = hitAxis;
+                    gizmoOverlay.setDragState(true, hitAxis);
+                    String axName = (hitAxis == PoseGizmoOverlay.AXIS_X) ? "X轴(红)"
+                            : (hitAxis == PoseGizmoOverlay.AXIS_Y ? "Y轴(绿)" : "Z轴(蓝)");
+                    String modeStr = (poseToolMode == PoseGizmoOverlay.TOOL_MOVE) ? "移动" : "旋转";
+                    poseHintLabel.setText("🎯 正在沿 " + axName + " " + modeStr + "【"
+                            + PoseGizmoOverlay.HANDLE_NAMES[lastSelectedHandle] + "】");
+                } else {
+                    /* Priority 2: Check all 21 anatomical joint nodes */
+                    int hit = gizmoOverlay.hitTestHandle(downX, downY, 26f);
+                    if (hit >= 0) {
+                        draggingHandle = hit;
+                        draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+                        lastSelectedHandle = hit;
+                        gizmoOverlay.setSelectedHandle(hit);
+                        gizmoOverlay.setDragState(true, PoseGizmoOverlay.AXIS_FREE);
+                        gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(hit));
+                        updatePoseHint();
+                    }
                 }
             }
         } else if (act == MotionEvent.ACTION_POINTER_DOWN && cnt >= 2) {
             draggingHandle = -1;
-            gizmoOverlay.setActiveHandle(-1);
+            draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+            gizmoOverlay.setDragState(false, PoseGizmoOverlay.AXIS_FREE);
             prevPinchDist = pinchDist(e);
             prevX = 0.5f * (e.getX(0) + e.getX(1));
             prevY = 0.5f * (e.getY(0) + e.getY(1));
@@ -811,9 +867,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 float ny = e.getY() / vh;
 
                 if (interactMode == MODE_POSE && draggingHandle >= 0) {
-                    /* Direct 3D On-Model Dragging & 2-Bone CCD IK! */
-                    renderer.dragHandle(draggingHandle, nx, ny, dx, dy);
+                    /* Direct 3D On-Model Dual-Mode Move/Rotate + XYZ Axis Constrained Transform */
+                    renderer.transformHandle(draggingHandle, poseToolMode, draggingAxis, nx, ny, dx, dy);
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                    gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 } else if (interactMode == MODE_INTERACT) {
                     /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */
                     int hit = renderer.grabDrag(nx, ny, dx, dy);
@@ -839,9 +896,30 @@ public final class MainActivity extends Activity implements SensorEventListener 
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
             if (interactMode == MODE_INTERACT) renderer.setLook(0f, 0f);
             if (draggingHandle >= 0) {
+                int releasedHandle = draggingHandle;
+                int releasedAxis = draggingAxis;
                 draggingHandle = -1;
-                gizmoOverlay.setActiveHandle(-1);
-                poseHintLabel.setText("✋ 直接按住人物身上任意圆点拖动（金圈=手脚IK跟随，双指可随时缩放视角）");
+                draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+                gizmoOverlay.setDragState(false, PoseGizmoOverlay.AXIS_FREE);
+
+                /* Double-tap on a node center toggles between Move and Rotate tool! */
+                long durUp = System.currentTimeMillis() - downTimeMs;
+                if (!movedMuch && durUp < 280L && releasedAxis == PoseGizmoOverlay.AXIS_FREE) {
+                    long now = System.currentTimeMillis();
+                    if (lastNodeTapHandle == releasedHandle && (now - lastNodeTapMs) < 360L) {
+                        int nextMode = (poseToolMode == PoseGizmoOverlay.TOOL_MOVE)
+                                ? PoseGizmoOverlay.TOOL_ROTATE : PoseGizmoOverlay.TOOL_MOVE;
+                        setPoseToolMode(nextMode, true);
+                        lastNodeTapHandle = -1;
+                        lastNodeTapMs = 0L;
+                    } else {
+                        lastNodeTapHandle = releasedHandle;
+                        lastNodeTapMs = now;
+                        updatePoseHint();
+                    }
+                } else {
+                    updatePoseHint();
+                }
                 return true;
             }
             long dur = System.currentTimeMillis() - downTimeMs;

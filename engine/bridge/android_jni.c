@@ -351,6 +351,27 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetPoseHandles(JNIEnv *env
     return arr;
 }
 
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetGizmoAxes(JNIEnv *env, jclass cls, jlong h, jint hid) {
+    (void)cls;
+    float buf[10];
+    int ok = anydoll_get_gizmo_axes(eng(h), hid, buf);
+    jfloatArray arr = (*env)->NewFloatArray(env, 10);
+    if (arr) {
+        if (!ok) memset(buf, 0, sizeof(buf));
+        (*env)->SetFloatArrayRegion(env, arr, 0, 10, buf);
+    }
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTransformHandle(JNIEnv *env, jclass cls, jlong h,
+                                                                      jint hid, jint toolMode, jint axis,
+                                                                      jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
+    (void)env; (void)cls;
+    anydoll_transform_handle(eng(h), hid, toolMode, axis, nx, ny, dx, dy);
+}
+
 JNIEXPORT void JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeDragHandle(JNIEnv *env, jclass cls, jlong h,
                                                                  jint hid, jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
