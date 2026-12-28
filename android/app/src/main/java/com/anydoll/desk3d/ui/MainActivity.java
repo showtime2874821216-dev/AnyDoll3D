@@ -943,9 +943,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 long now = System.currentTimeMillis();
                 if (interactMode == MODE_CAMERA) {
                     /* Finger-follow eye tracking: single tap makes character look right at your finger! */
-                    float lx = ((e.getX() / vw) * 2f - 1f) * 0.72f;
-                    float ly = -((e.getY() / vh) * 2f - 1f) * 0.52f;
+                    float tapNx = e.getX() / vw;
+                    float tapNy = e.getY() / vh;
+                    float lx = (tapNx * 2f - 1f) * 0.72f;
+                    float ly = -(tapNy * 2f - 1f) * 0.52f;
                     renderer.setLook(lx, ly);
+                    if (!eyeTrackEnabled && gizmoOverlay != null) {
+                        gizmoOverlay.setGazeIndicator(true, true, tapNx, tapNy, "👁 看这里", 1400L);
+                    }
                     if (now - lastTapMs < 320L) {
                         renderer.preset(0);
                         options.hasCustomCam = false;
@@ -1020,9 +1025,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void applyRootFullWallpaper() {
         syncCurrentCameraToPrefs();
         showFeedback("⚡ 正在通过 Root 直连系统壁纸服务设置全桌面+锁屏动态壁纸...");
-        ioExec.execute(() -> {
+        renderer.requestCaptureBitmap(snap -> ioExec.execute(() -> {
             RootWallpaperApplier.Result res = RootWallpaperApplier.applyFullHomeAndLock(
-                    getApplicationContext(), null, false);
+                    getApplicationContext(), snap, false);
+            if (snap != null && !snap.isRecycled()) snap.recycle();
             runOnUiThread(() -> {
                 showFeedback(res.summary);
                 Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
@@ -1032,7 +1038,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     showRootApplyLog(res.detailLog);
                 }
             });
-        });
+        }));
     }
 
     private void sync3dFrameToLockBackdrop() {
@@ -1542,6 +1548,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             eyeTrackEnabled = false;
             if (eyeTracker != null) eyeTracker.stop();
             if (renderer != null) renderer.setLook(0f, 0f);
+            if (gizmoOverlay != null) gizmoOverlay.setGazeIndicator(false, false, 0.5f, 0.5f, "", 0L);
             showFeedback("👁 已关闭前摄眼动头动追踪");
             return;
         }
@@ -1559,13 +1566,33 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     renderer.setLook(yaw, pitch);
                 }
             });
+            eyeTracker.setStatusListener((modeTag, faceFound, nx, ny, yaw, pitch) -> runOnUiThread(() -> {
+                if (!eyeTrackEnabled) return;
+                if (gizmoOverlay != null) {
+                    String tag = faceFound
+                            ? ("👁 追踪锁定(" + modeTag + ")")
+                            : ("👁 寻找人脸(" + modeTag + ")...");
+                    gizmoOverlay.setGazeIndicator(true, faceFound, nx, ny, tag, 0L);
+                }
+                if (statusPill != null) {
+                    if (faceFound) {
+                        int yDeg = Math.round((float) Math.toDegrees(yaw));
+                        int pDeg = Math.round((float) Math.toDegrees(pitch));
+                        statusPill.setText("👁 前摄追踪中(" + modeTag + ") · 水平 " + yDeg + "° 俯仰 " + pDeg + "°");
+                    } else if (modeTag.startsWith("ERR") || modeTag.endsWith("ERR") || "FAIL".equals(modeTag)) {
+                        statusPill.setText("⚠ 前摄追踪异常: " + modeTag);
+                    } else {
+                        statusPill.setText("👁 前摄追踪已开启 · 正在检测人脸...");
+                    }
+                }
+            }));
         }
         if (eyeTracker.start()) {
             eyeTrackEnabled = true;
-            showFeedback("👁 已开启前摄眼动头动追踪（眼神与头部实时跟随）");
+            showFeedback("👁 已开启前摄眼动头动追踪（硬件ISP + 软件双引擎）");
         } else {
             eyeTrackEnabled = false;
-            showFeedback("⚠ 当前设备前摄不支持硬件人脸追踪");
+            showFeedback("⚠ 无法打开前置摄像头，请检查相机权限");
         }
     }
 

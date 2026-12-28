@@ -1,7 +1,9 @@
 package com.anydoll.desk3d.wallpaper;
 
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.PowerManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -92,21 +94,41 @@ public final class DollWallpaperService extends WallpaperService {
             super.onSurfaceDestroyed(holder);
         }
 
+        private boolean isScreenAwakeOnKeyguard() {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                return pm != null && pm.isInteractive() && km != null && km.isKeyguardLocked();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
         @Override
         public void onVisibilityChanged(boolean visible) {
+            /* On Honor MagicOS PIN/Face bouncer, SystemUI may briefly report visible=false while blurring the live surface.
+             * Keep rendering smoothly while the screen is awake on keyguard so the unlock backdrop stays dynamically alive! */
+            boolean effectiveVisible = visible || isScreenAwakeOnKeyguard();
             if (thread != null) {
-                if (visible) thread.requestReloadConfig();
-                thread.setVisible(visible);
+                if (effectiveVisible) thread.requestReloadConfig();
+                thread.setVisible(effectiveVisible);
             }
-            if (visible) startSensorsIfEnabled();
+            if (effectiveVisible) startSensorsIfEnabled();
             else stopSensors();
         }
 
         @Override
         public android.os.Bundle onCommand(String action, int x, int y, int z, android.os.Bundle extras, boolean resultRequested) {
-            if (thread != null && action != null &&
-                    (action.contains("wakingup") || action.contains("keyguard") || action.contains("unlock"))) {
-                thread.setVisible(true);
+            if (thread != null && action != null) {
+                String low = action.toLowerCase();
+                if (low.contains("goingtosleep") || low.contains("sleep")) {
+                    thread.setVisible(false);
+                    stopSensors();
+                } else if (low.contains("wakingup") || low.contains("keyguard") || low.contains("unlock")
+                        || low.contains("bouncer") || low.contains("screen_on") || low.contains("dream")) {
+                    thread.setVisible(true);
+                    startSensorsIfEnabled();
+                }
             }
             return super.onCommand(action, x, y, z, extras, resultRequested);
         }

@@ -100,6 +100,13 @@ public final class RootWallpaperApplier {
         /* MagicOS SystemUI keeps drawing FLAG_LOCK ImageWallpaper while this key stays static_wallpaper. */
         script.append("settings put secure lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
         script.append("settings put system lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
+        /* Refresh existing static lockscreen files in-place (preserving inode/owner/SELinux label) so
+         * OEM apps like Honor Clock/Alarm that read static lock bitmap also display Robin without breaking live lock! */
+        if (!snapPath.isEmpty()) {
+            script.append("for f in /data/system/users/0/wallpaper_lock /data/system/users/0/wallpaper_lock_orig; do\n");
+            script.append("  if [ -f "$f" ]; then cat '").append(snapPath.replace("'", "'\''")).append("' > "$f" 2>/dev/null && echo "ALARM_BG_SYNC=$f"; fi\n");
+            script.append("done\n");
+        }
         script.append("echo \"LOCK_TYPE_SEC=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"LOCK_TYPE_SYS=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"---DUMPSYS---\"\n");

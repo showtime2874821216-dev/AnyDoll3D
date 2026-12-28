@@ -68,6 +68,19 @@ public final class PoseGizmoOverlay extends View {
 
     private float rippleX = -1f, rippleY = -1f;
     private long rippleStartMs = 0L;
+
+    /* Live eye/face gaze tracking reticle & trajectory trail */
+    private static final int GAZE_TRAIL_MAX = 14;
+    private boolean gazeActive = false;
+    private boolean gazeLocked = false;
+    private float gazeNormX = 0.5f, gazeNormY = 0.5f;
+    private String gazeLabel = "";
+    private long gazeExpireMs = 0L;
+    private final float[] gazeTrailX = new float[GAZE_TRAIL_MAX];
+    private final float[] gazeTrailY = new float[GAZE_TRAIL_MAX];
+    private int gazeTrailCount = 0;
+    private final Paint gazePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
     private final float density;
 
     public PoseGizmoOverlay(Context ctx) {
@@ -152,6 +165,31 @@ public final class PoseGizmoOverlay extends View {
         this.rippleX = px;
         this.rippleY = py;
         this.rippleStartMs = System.currentTimeMillis();
+        invalidate();
+    }
+
+    /** Updates the live gaze reticle & motion trail (durationMs <= 0 means persistent while eye-tracking is on). */
+    public void setGazeIndicator(boolean active, boolean locked, float normX, float normY, String label, long durationMs) {
+        this.gazeActive = active;
+        this.gazeLocked = locked;
+        this.gazeNormX = Math.max(0.02f, Math.min(0.98f, normX));
+        this.gazeNormY = Math.max(0.02f, Math.min(0.98f, normY));
+        this.gazeLabel = (label != null) ? label : "";
+        this.gazeExpireMs = (durationMs > 0L) ? (System.currentTimeMillis() + durationMs) : 0L;
+        if (!active) {
+            gazeTrailCount = 0;
+        } else if (locked) {
+            if (gazeTrailCount < GAZE_TRAIL_MAX) {
+                gazeTrailX[gazeTrailCount] = this.gazeNormX;
+                gazeTrailY[gazeTrailCount] = this.gazeNormY;
+                gazeTrailCount++;
+            } else {
+                System.arraycopy(gazeTrailX, 1, gazeTrailX, 0, GAZE_TRAIL_MAX - 1);
+                System.arraycopy(gazeTrailY, 1, gazeTrailY, 0, GAZE_TRAIL_MAX - 1);
+                gazeTrailX[GAZE_TRAIL_MAX - 1] = this.gazeNormX;
+                gazeTrailY[GAZE_TRAIL_MAX - 1] = this.gazeNormY;
+            }
+        }
         invalidate();
     }
 
@@ -348,6 +386,43 @@ public final class PoseGizmoOverlay extends View {
                 /* Selected Node Name & Mode Tag above gizmo */
                 String tag = HANDLE_NAMES[selectedHandle] + (toolMode == TOOL_MOVE ? " · 移动" : " · 旋转");
                 canvas.drawText(tag, ox, oy - 24f * density, textPaint);
+            }
+        }
+
+        /* Live gaze tracking reticle & trajectory trail */
+        if (gazeActive) {
+            long nowMs = System.currentTimeMillis();
+            if (gazeExpireMs > 0L && nowMs > gazeExpireMs) {
+                gazeActive = false;
+                gazeTrailCount = 0;
+            } else {
+                if (gazeTrailCount >= 2) {
+                    gazePaint.setStyle(Paint.Style.STROKE);
+                    gazePaint.setStrokeCap(Paint.Cap.ROUND);
+                    for (int i = 1; i < gazeTrailCount; i++) {
+                        float frac = i / (float) gazeTrailCount;
+                        int a = Math.round(frac * 150f);
+                        gazePaint.setColor((a << 24) | 0x0038BDF8);
+                        gazePaint.setStrokeWidth((1.5f + frac * 2.2f) * density);
+                        canvas.drawLine(gazeTrailX[i - 1] * w, gazeTrailY[i - 1] * h,
+                                gazeTrailX[i] * w, gazeTrailY[i] * h, gazePaint);
+                    }
+                }
+                float gx = gazeNormX * w;
+                float gy = gazeNormY * h;
+                int baseCol = gazeLocked ? 0xFF38BDF8 : 0xFFFBBF24;
+                gazePaint.setStyle(Paint.Style.STROKE);
+                gazePaint.setStrokeWidth(2.2f * density);
+                gazePaint.setColor((0xCC << 24) | (baseCol & 0x00FFFFFF));
+                float rOuter = (gazeLocked ? 14f : 11f) * density;
+                canvas.drawCircle(gx, gy, rOuter, gazePaint);
+                gazePaint.setStyle(Paint.Style.FILL);
+                gazePaint.setColor(baseCol);
+                canvas.drawCircle(gx, gy, 4.2f * density, gazePaint);
+                if (!gazeLabel.isEmpty()) {
+                    canvas.drawText(gazeLabel, gx, gy - 19f * density, textPaint);
+                }
+                if (gazeExpireMs > 0L) postInvalidateOnAnimation();
             }
         }
 

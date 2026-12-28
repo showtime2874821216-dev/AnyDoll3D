@@ -194,8 +194,9 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                     bw[8]*cam_r[0] + bw[9]*cam_r[1] + bw[10]*cam_r[2]
                 };
                 float qy[4], qp[4];
-                q_from_axis_ang(qy, ax_y, -a->cur_look_yaw * gaze_w[gi]);
-                q_from_axis_ang(qp, ax_p,  a->cur_look_pitch * gaze_w[gi]);
+                /* Character faces +cam_z: +angle around +cam_u turns screen-right; -angle around +cam_r pitches screen-up */
+                q_from_axis_ang(qy, ax_y,  a->cur_look_yaw * gaze_w[gi]);
+                q_from_axis_ang(qp, ax_p, -a->cur_look_pitch * gaze_w[gi]);
                 float *cq = a->fr.chan + 10 * gb + 3;
                 q_mul4(cq, cq, qy);
                 q_mul4(cq, cq, qp);
@@ -219,8 +220,8 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                     bw[8]*cam_r[0] + bw[9]*cam_r[1] + bw[10]*cam_r[2]
                 };
                 float qy[4], qp[4];
-                q_from_axis_ang(qy, ax_y, -a->cur_look_yaw * 0.28f);
-                q_from_axis_ang(qp, ax_p,  a->cur_look_pitch * 0.22f);
+                q_from_axis_ang(qy, ax_y,  a->cur_look_yaw * 0.28f);
+                q_from_axis_ang(qp, ax_p, -a->cur_look_pitch * 0.22f);
                 float *cq = a->fr.chan + 10 * eb + 3;
                 q_mul4(cq, cq, qy);
                 q_mul4(cq, cq, qp);
