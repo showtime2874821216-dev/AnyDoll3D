@@ -621,7 +621,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                         options.hideClothes = options.hideOuter && options.hideSkirt;
                         ModelLibraryManager.saveOptions(this, options);
                     }
-                    if (pname != null && pname.contains("裙内打底")) {
+                    if (pname != null && pname.contains("内搭打底")) {
                         options.innerBare = !nextVis;
                         if (options.innerBare) {
                             options.hideShoes = true;
@@ -1228,8 +1228,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             showFeedback("当前模型没有可切换图层");
             return;
         }
+        boolean isRobinPack = (n > 4 && renderer.getPartName(n - 5) != null && renderer.getPartName(n - 5).contains("鞋")
+                && renderer.getPartName(n - 1) != null && renderer.getPartName(n - 1).contains("内搭打底"));
         int hidden = 0;
-        for (int i = 0; i < n; i++) {
+        int loopLimit = isRobinPack ? (n - 5) : n;
+        for (int i = 0; i < loopLimit; i++) {
             String name = renderer.getPartName(i);
             if (name == null) name = "";
             String low = name.toLowerCase();
@@ -1288,7 +1291,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             showFeedback("已切换裸体素体：原版头/饰件/双手手套完整保留（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
-            if (renderer.getPartCount() > 4) renderer.setPartVisible(renderer.getPartCount() - 5, false);
+            options.innerBare = false;
+            if (renderer.getPartCount() > 4) {
+                renderer.setPartVisible(renderer.getPartCount() - 1, true);
+                renderer.setPartVisible(renderer.getPartCount() - 5, false);
+            }
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
         } else if ("outer".equals(preset)) {

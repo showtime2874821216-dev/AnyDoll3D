@@ -1264,7 +1264,7 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
         if ((uint32_t)idx == e->robin_pk.n_materials + 3)
             return "裙子 (关闭可脱裙露腰腹与大腿)";
         if ((uint32_t)idx == e->robin_pk.n_materials + 4)
-            return "裙内打底 (关闭脱鞋保留裙装，仅内部裸体)";
+            return "内搭打底 (关闭仅内部裸体)";
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
         return e->uni_model.materials[idx].name;
