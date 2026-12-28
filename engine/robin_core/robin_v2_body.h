@@ -238,25 +238,30 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         /* Watertight wrist/forearm conformity inside native gloves (脱外套 & 全脱):
          * - Right wrist (x < -0.345): tucks bare wrist tip cleanly inside pearl bracelet & white glove.
          * - Left forearm (x > 0.305): tucks bare forearm cleanly inside lace glove & purple star cuff. */
-        if (!lower_only && vy > 0.850f && vy < 1.060f) {
-            if (vx < -0.345f) {
-                float t_in  = bb_smoothstep(-0.345f, -0.366f, vx);
-                float t_tip = bb_smoothstep(-0.358f, -0.384f, vx);
-                float cy = 0.916f, cz = -0.023f;
-                float s = 1.0f - (0.16f * t_in + 0.24f * t_tip);
-                vy = cy + (vy - cy) * s + 0.005f * t_tip;
-                vz = cz + (vz - cz) * s;
-                vx += 0.010f * t_tip;
-                vow *= (1.0f - bb_smoothstep(-0.345f, -0.360f, vx));
-            } else if (vx > 0.296f) {
-                float t_cuff = bb_smoothstep(0.300f, 0.320f, vx);
-                float t_glv  = bb_smoothstep(0.316f, 0.338f, vx);
-                float cy = 1.002f - (vx - 0.305f) * 1.28f;
-                float cz = -0.028f + (vx - 0.305f) * 0.07f;
-                float s = 1.0f - (0.24f * t_cuff + 0.34f * t_glv);
+        if (!lower_only && vy > 0.850f && vy < 1.095f) {
+            if (vx < -0.268f) {
+                /* Right forearm: enters native right forearm lace sleeve at x=-0.275 cleanly */
+                float ax = -vx;
+                float t_entry = bb_smoothstep(0.270f, 0.292f, ax);
+                float t_glv   = bb_smoothstep(0.290f, 0.325f, ax);
+                float cy = 1.002f - (ax - 0.305f) * 1.28f;
+                float cz = -0.028f + (ax - 0.305f) * 0.07f;
+                float s = 1.0f - (0.20f * t_entry + 0.38f * t_glv);
                 vy = cy + (vy - cy) * s;
                 vz = cz + (vz - cz) * s;
-                vow *= (1.0f - bb_smoothstep(0.298f, 0.312f, vx));
+                vow *= (1.0f - bb_smoothstep(0.270f, 0.288f, ax));
+            } else if (vx > 0.276f) {
+                /* Left forearm: smoothly matches native arm diameter before purple cuff (x=0.310)
+                 * and tucks cleanly inside purple cuff & white lace glove with zero corner notch. */
+                float t_pre  = bb_smoothstep(0.278f, 0.306f, vx);
+                float t_cuff = bb_smoothstep(0.296f, 0.314f, vx);
+                float t_glv  = bb_smoothstep(0.312f, 0.335f, vx);
+                float cy = 1.002f - (vx - 0.305f) * 1.28f;
+                float cz = -0.028f + (vx - 0.305f) * 0.07f;
+                float s = 1.0f - (0.10f * t_pre + 0.22f * t_cuff + 0.28f * t_glv);
+                vy = cy + (vy - cy) * s;
+                vz = cz + (vz - cz) * s;
+                vow *= (1.0f - bb_smoothstep(0.295f, 0.310f, vx));
             }
         }
 
