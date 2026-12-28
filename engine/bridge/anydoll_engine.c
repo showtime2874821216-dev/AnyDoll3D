@@ -859,15 +859,15 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         float dmag = sqrtf(drag_w[0]*drag_w[0] + drag_w[1]*drag_w[1] + drag_w[2]*drag_w[2]);
         if (dmag < 0.3f) return 0;
         for (int k = 0; k < 3; k++) drag_w[k] /= dmag;
-        float strength = um_clampf(dmag * 0.0052f, 0.004f, 0.075f);
+        float strength = um_clampf(dmag * 0.0045f, 0.003f, 0.060f);
         float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.40f;
-        float rad = 0.16f * zoom_boost;
+        float rad = 0.135f * zoom_boost;
         float r2 = rad * rad;
-        float inv2s2 = 1.0f / (2.0f * (rad * 0.46f) * (rad * 0.46f));
+        float inv2s2 = 1.0f / (2.0f * (rad * 0.42f) * (rad * 0.42f));
 
         /* Pass 1: Check 11 anatomical soft-body/muscle centers first for direct tactile push/jiggle */
         int best_soft = -1;
-        float best_soft_d2 = r2 * 0.65f;
+        float best_soft_d2 = r2 * 0.72f;
         for (int si = 0; si < ROBIN_PHYS_SOFT_COUNT; si++) {
             const RobinSoftNode *sn = &e->robin_app.phys.soft[si];
             if (sn->anchor_bone < 0) continue;
@@ -885,16 +885,17 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
             }
         }
 
-        /* Pass 2: Check XPBD chains (Hair/Wings, Skirt/Cloth) & Head */
+        /* Pass 2: Check XPBD chains (Hair/Wings, Skirt/Cloth) & Head (exclude Elbow/Shake/Twist!) */
         int best_grp = 0;
         float best_d2 = r2;
         for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
             const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
             int grp = 0;
             if (ci_has(bn, "Hair") || ci_has(bn, "Wing") || ci_has(bn, "Bang") || ci_has(bn, "Halo")) grp = 1;
-            else if (!e->robin_skirt_hidden && (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
-                     ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
-                     ci_has(bn, "Bow") || ci_has(bn, "Belt"))) grp = 2;
+            else if (!e->robin_skirt_hidden && !ci_has(bn, "Elbow") && !ci_has(bn, "Shake") && !ci_has(bn, "Twist") &&
+                     (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
+                      ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
+                      ci_has(bn, "Bow") || ci_has(bn, "Belt"))) grp = 2;
             else if (strcmp(bn, "Bip001 Head") == 0) grp = 3;
             if (grp == 0) continue;
 
@@ -914,30 +915,32 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         /* If touching a soft-body/muscle region directly (breasts, glutes, belly, thighs, calves, arms) */
         if (best_soft >= 0 && (best_grp == 0 || best_soft_d2 < best_d2 * 1.15f)) {
             float imp[3] = {
-                drag_w[0] * strength * 16.0f,
-                drag_w[1] * strength * 16.0f,
-                drag_w[2] * strength * 16.0f
+                drag_w[0] * strength * 11.0f,
+                drag_w[1] * strength * 11.0f,
+                drag_w[2] * strength * 11.0f
             };
             live_app_phys_impulse_soft(&e->robin_app, best_soft, imp);
             return 1;
         }
         if (best_grp == 0) return 0;
 
-        /* Pass 3: Inject real 3D physical velocity/torque impulse into XPBD chains or Head */
+        /* Pass 3: Inject realistic localized 3D velocity/torque impulse into XPBD chains or Head */
         int hit = 0;
         if (best_grp == 3) {
             float up[3] = { 0.0f, 0.0f, 1.0f }, ax[3];
             rphys_v3cross(ax, up, drag_w);
-            live_app_phys_impulse_head(&e->robin_app, ax, strength * 18.0f);
+            live_app_phys_impulse_head(&e->robin_app, ax, strength * 14.0f);
             return 1;
         }
+        float gain = (best_grp == 2) ? 6.5f : 11.5f;
         for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
             const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
             int grp = 0;
             if (ci_has(bn, "Hair") || ci_has(bn, "Wing") || ci_has(bn, "Bang") || ci_has(bn, "Halo")) grp = 1;
-            else if (!e->robin_skirt_hidden && (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
-                     ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
-                     ci_has(bn, "Bow") || ci_has(bn, "Belt"))) grp = 2;
+            else if (!e->robin_skirt_hidden && !ci_has(bn, "Elbow") && !ci_has(bn, "Shake") && !ci_has(bn, "Twist") &&
+                     (ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
+                      ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
+                      ci_has(bn, "Bow") || ci_has(bn, "Belt"))) grp = 2;
             if (grp != best_grp) continue;
 
             float bw[16];
@@ -949,9 +952,9 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
             if (d2 < r2) {
                 float w = expf(-d2 * inv2s2);
                 float imp[3] = {
-                    drag_w[0] * strength * w * 22.0f,
-                    drag_w[1] * strength * w * 22.0f,
-                    drag_w[2] * strength * w * 22.0f
+                    drag_w[0] * strength * w * gain,
+                    drag_w[1] * strength * w * gain,
+                    drag_w[2] * strength * w * gain
                 };
                 live_app_phys_impulse_chain(&e->robin_app, (int)b, imp);
                 hit = 1;
@@ -1131,26 +1134,26 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
 
             switch (best_zone) {
             case UNI_ZONE_HEAD:
-                live_app_phys_impulse_head(&e->robin_app, cam_f, sign * 2.8f);
-                live_app_phys_impulse_head(&e->robin_app, cam_r, 2.0f);
-                anydoll_grab_drag(e, norm_x, norm_y, sign * 18.0f, 12.0f);
+                live_app_phys_impulse_head(&e->robin_app, cam_f, sign * 2.2f);
+                live_app_phys_impulse_head(&e->robin_app, cam_r, 1.6f);
+                anydoll_grab_drag(e, norm_x, norm_y, sign * 8.0f, 6.0f);
                 live_app_mood(&e->robin_app, 1); /* warm happy */
                 motion_blink(e->robin_app.m);
                 break;
             case UNI_ZONE_FACE:
-                live_app_phys_impulse_head(&e->robin_app, cam_u, -sign * 3.4f);
+                live_app_phys_impulse_head(&e->robin_app, cam_u, -sign * 2.8f);
                 live_app_mood(&e->robin_app, 2); /* shy/cheerful */
                 motion_blink(e->robin_app.m);
                 break;
             case UNI_ZONE_HAND: {
-                float arm_imp[3] = { cam_f[0] * 0.7f, cam_f[1] * 0.7f, cam_f[2] * 0.7f + 0.35f };
+                float arm_imp[3] = { cam_f[0] * 0.55f, cam_f[1] * 0.55f, cam_f[2] * 0.55f + 0.25f };
                 live_app_phys_impulse_soft(&e->robin_app, sign > 0 ? RPHYS_ARM_L : RPHYS_ARM_R, arm_imp);
                 live_app_mood(&e->robin_app, 1);
                 break;
             }
             case UNI_ZONE_TORSO: {
                 if (hit_soft < 0) {
-                    float chest_imp[3] = { cam_f[0] * 0.95f, cam_f[1] * 0.95f, cam_f[2] * 0.95f + 0.22f };
+                    float chest_imp[3] = { cam_f[0] * 0.85f, cam_f[1] * 0.85f, cam_f[2] * 0.85f + 0.18f };
                     live_app_phys_impulse_soft(&e->robin_app, RPHYS_BREAST_L, chest_imp);
                     live_app_phys_impulse_soft(&e->robin_app, RPHYS_BREAST_R, chest_imp);
                 }
@@ -1159,11 +1162,38 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
             }
             case UNI_ZONE_LEGS: {
                 if (hit_soft < 0) {
-                    float glute_imp[3] = { cam_f[0] * 0.85f, cam_f[1] * 0.85f, cam_f[2] * 0.85f + 0.20f };
+                    float glute_imp[3] = { cam_f[0] * 0.72f, cam_f[1] * 0.72f, cam_f[2] * 0.72f + 0.14f };
                     live_app_phys_impulse_soft(&e->robin_app, sign > 0 ? RPHYS_GLUTE_L : RPHYS_GLUTE_R, glute_imp);
                     live_app_phys_impulse_soft(&e->robin_app, sign > 0 ? RPHYS_THIGH_L : RPHYS_THIGH_R, glute_imp);
                 }
-                anydoll_grab_drag(e, norm_x, norm_y, sign * 28.0f, -18.0f);
+                /* Real physical finger-poke on dress: localized inward normal press into body capsule,
+                 * NOT a wide sideways tsunami drag! Settles smoothly under gravity & weft tension. */
+                if (!e->robin_skirt_hidden) {
+                    float poke_r = 0.085f * zoom_boost;
+                    float poke_r2 = poke_r * poke_r;
+                    float poke_inv2s2 = 1.0f / (2.0f * (poke_r * 0.48f) * (poke_r * 0.48f));
+                    for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
+                        const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
+                        if (ci_has(bn, "Elbow") || ci_has(bn, "Shake") || ci_has(bn, "Twist")) continue;
+                        if (!(ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Sleeve") ||
+                              ci_has(bn, "Dress") || ci_has(bn, "Cloth") || ci_has(bn, "Tail") ||
+                              ci_has(bn, "Bow") || ci_has(bn, "Belt"))) continue;
+                        float bw[16], sx, sy;
+                        body_bone_world(&e->robin_pk, &e->robin_app.fr, (int)b, bw);
+                        if (!project_robin_point(&e->robin_app.view, asp, bw + 12, &sx, &sy)) continue;
+                        float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+                        float d2 = ddx*ddx + ddy*ddy;
+                        if (d2 < poke_r2) {
+                            float w = expf(-d2 * poke_inv2s2);
+                            float poke[3] = {
+                                (cam_f[0] * 0.45f + cam_r[0] * sign * 0.06f - cam_u[0] * 0.05f) * w,
+                                (cam_f[1] * 0.45f + cam_r[1] * sign * 0.06f - cam_u[1] * 0.05f) * w,
+                                (cam_f[2] * 0.45f + cam_r[2] * sign * 0.06f - cam_u[2] * 0.05f) * w
+                            };
+                            live_app_phys_impulse_chain(&e->robin_app, (int)b, poke);
+                        }
+                    }
+                }
                 live_app_mood(&e->robin_app, 5);
                 break;
             }
@@ -1181,9 +1211,9 @@ void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         const float *M = e->robin_app.view.cam;
-        float sc = 0.018f;
-        float sx = um_clampf(dx_px * sc, -2.2f, 2.2f);
-        float sy = um_clampf(-dy_px * sc, -2.2f, 2.2f);
+        float sc = 0.011f;
+        float sx = um_clampf(dx_px * sc, -1.35f, 1.35f);
+        float sy = um_clampf(-dy_px * sc, -1.35f, 1.35f);
         float vel_w[3] = {
             M[0] * sx + M[4] * sy,
             M[1] * sx + M[5] * sy,

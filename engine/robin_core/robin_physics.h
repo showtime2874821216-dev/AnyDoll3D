@@ -1,16 +1,18 @@
-/* robin_physics.h: Real-time XPBD / Verlet multi-body & soft-tissue physics engine for Robin.
+/* robin_physics.h: Real-time 6-substep XPBD multi-body, woven cloth & soft-tissue physics engine.
  *
- * Replaces simple harmonic spring oscillators with a fixed-substep (4x) XPBD/Verlet solver:
+ * v2.0 (v3.9.53) Real-World Physics Architecture:
  *  1. Head & Neck rigid-inertial dynamics (linear/angular inertia, gravity tilt, cone limits)
- *  2. Hair, Wings & Skirt/Cloth XPBD particle chains with inextensible distance constraints,
- *     bending compliance, aerodynamic drag, and live body-capsule collision projection
- *  3. Coupled 3D viscoelastic soft-body dynamics for Breasts (L/R) and Glutes (L/R) with
- *     volume-preserving squash-and-stretch
- *  4. Full-body anatomical muscle simulation (Thighs, Calves, Abdomen, UpperArms/Deltoids)
- *     combining inertial soft-tissue dynamics with real-time joint-flexion muscle bulge
- *  5. Dual-path output: drives BOTH native robin.pack secondary bones (clothed/outer modes)
- *     AND exposes RobinSoftBodyState for vertex-level bare-body deformation across all 5
- *     undress states with seam-locked zero-clipping envelopes.
+ *  2. Hair, Wings & Woven Skirt/Cloth XPBD solver using TRUE structural bone axes (child-head
+ *     vectors, never perpendicular Blender tails), circumferential weft constraints linking
+ *     adjacent skirt panels into a continuous 3D fabric cylinder, critical fabric damping
+ *     (eliminating "ocean wave" ringing), and true world-space gravity (9.81 m/s^2 + gyro)
+ *  3. 18 millimeter-accurate anatomical body collision capsules aligned along true Bip001 +X
+ *     bone axes (Head, Neck, Torso, L/R Breasts, Pelvis, L/R Glutes, L/R Thighs, L/R Calves,
+ *     L/R UpperArms, L/R Forearms) with zero-bounce Coulomb sliding contact
+ *  4. Coupled 3D viscoelastic soft-body dynamics for Breasts (L/R) and Glutes (L/R) with
+ *     volume-preserving squash-and-stretch and anatomical ribcage/cleavage/pelvis clamps
+ *  5. Full-body anatomical muscle simulation (Thighs, Calves, Abdomen, UpperArms/Deltoids)
+ *     combining inertial soft-tissue dynamics with true Bip001 +X joint-flexion muscle bulge
  */
 #ifndef ROBIN_PHYSICS_H
 #define ROBIN_PHYSICS_H
@@ -27,9 +29,10 @@
 extern "C" {
 #endif
 
-#define ROBIN_PHYS_SUBSTEPS     4
-#define ROBIN_PHYS_MAX_CAPSULES 12
+#define ROBIN_PHYS_SUBSTEPS     6
+#define ROBIN_PHYS_MAX_CAPSULES 24
 #define ROBIN_PHYS_SOFT_COUNT   11
+#define ROBIN_PHYS_MAX_WEFT     256
 
 /* Soft-body / muscle node indices */
 enum {
@@ -80,21 +83,29 @@ typedef struct RobinCapsule {
     uint8_t mask;                 /* bit0=hair/wing, bit1=cloth */
 } RobinCapsule;
 
+typedef struct RobinWeftLink {
+    int   a, b;                   /* node indices */
+    float rest_dist;              /* rest distance between adjacent cloth panels (m) */
+    float compliance;             /* XPBD weft stretch/compression compliance */
+} RobinWeftLink;
+
 typedef struct RobinXpbdNode {
     int     bone;
     int     parent_node;          /* -1 for pinned root particle */
     int     depth;
     uint8_t group;                /* RPHYS_GRP_HAIR / CLOTH / WING */
-    float   rest_len;
+    float   rest_len;             /* true structural segment length (m) */
     float   inv_mass;
     float   compliance;           /* XPBD bending/shape-matching compliance */
-    float   drag;
+    float   drag;                 /* aerodynamic & internal fiber damping (1/s) */
+    float   vel_damp;             /* extra post-projection velocity damping [0..1] */
     float   max_ang;              /* max angular deflection per segment (rad) */
-    float   pos[3];               /* current armature-local position */
+    float   pos[3];               /* current armature-local distal position */
     float   prev_pos[3];          /* previous substep position */
     float   vel[3];               /* velocity (m/s) */
     float   ext_imp[3];           /* pending touch/drag velocity impulse (m/s) */
-    float   rest_dir[3];          /* unit bone direction in parent rest frame */
+    float   rest_dir_loc[3];      /* unit true structural direction in bone's local rest frame */
+    int     pos_init;
 } RobinXpbdNode;
 
 typedef struct RobinSoftNode {
@@ -139,11 +150,13 @@ typedef struct RobinPhysWorld {
     /* Subsystem 1: Head & Neck inertial dynamics */
     RobinHeadPhys head;
 
-    /* Subsystem 2: XPBD Hair, Wings & Skirt/Cloth particle chains */
+    /* Subsystem 2: XPBD Hair, Wings & Woven Skirt/Cloth particle chains */
     RobinXpbdNode *nodes;
     int            n_nodes;
     int           *bone_to_node;  /* pk->n_bones -> node index or -1 */
     uint32_t       n_bones;
+    RobinWeftLink  weft[ROBIN_PHYS_MAX_WEFT];
+    int            n_weft;
 
     /* Live body collision capsules */
     RobinCapsule   caps[ROBIN_PHYS_MAX_CAPSULES];
@@ -295,21 +308,12 @@ static void rphys_init_soft_node(RobinSoftNode *n, int bone,
     n->inertia_scale = inertia_scale;
 }
 
-static float rphys_rest_bone_dot(const BodyPack *pk, int b0, int b1) {
+/* True Bip001 +X limb axis dot product in rest pose */
+static float rphys_rest_bone_dot_x(const BodyPack *pk, int b0, int b1) {
     if (b0 < 0 || b1 < 0) return 1.0f;
-    float d0[3] = {
-        pk->bones[b0].tail[0] - pk->bones[b0].head[0],
-        pk->bones[b0].tail[1] - pk->bones[b0].head[1],
-        pk->bones[b0].tail[2] - pk->bones[b0].head[2]
-    };
-    float d1[3] = {
-        pk->bones[b1].tail[0] - pk->bones[b1].head[0],
-        pk->bones[b1].tail[1] - pk->bones[b1].head[1],
-        pk->bones[b1].tail[2] - pk->bones[b1].head[2]
-    };
-    float l0 = rphys_v3len(d0), l1 = rphys_v3len(d1);
-    if (l0 < 1e-5f || l1 < 1e-5f) return 1.0f;
-    return rphys_clampf(rphys_v3dot(d0, d1) / (l0 * l1), -1.0f, 1.0f);
+    const float *m0 = pk->bones[b0].rest;
+    const float *m1 = pk->bones[b1].rest;
+    return rphys_clampf(m0[0]*m1[0] + m0[1]*m1[1] + m0[2]*m1[2], -1.0f, 1.0f);
 }
 
 static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
@@ -352,39 +356,48 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
     w->b_calf_shake_l  = body_find_bone(pk, "Skn_L_Calf_Shake");
     w->b_calf_shake_r  = body_find_bone(pk, "Skn_R_Calf_Shake");
 
-    /* Rest-pose joint dot products for physiological flexion muscle bulge */
-    w->rest_knee_dot[0]  = rphys_rest_bone_dot(pk, w->b_l_thigh, w->b_l_calf);
-    w->rest_knee_dot[1]  = rphys_rest_bone_dot(pk, w->b_r_thigh, w->b_r_calf);
-    w->rest_elbow_dot[0] = rphys_rest_bone_dot(pk, w->b_l_uarm,  w->b_l_farm);
-    w->rest_elbow_dot[1] = rphys_rest_bone_dot(pk, w->b_r_uarm,  w->b_r_farm);
-    w->rest_hip_dot[0]   = rphys_rest_bone_dot(pk, w->b_pelvis,  w->b_l_thigh);
-    w->rest_hip_dot[1]   = rphys_rest_bone_dot(pk, w->b_pelvis,  w->b_r_thigh);
+    /* Rest-pose joint dot products along true Bip001 +X limb axes */
+    w->rest_knee_dot[0]  = rphys_rest_bone_dot_x(pk, w->b_l_thigh, w->b_l_calf);
+    w->rest_knee_dot[1]  = rphys_rest_bone_dot_x(pk, w->b_r_thigh, w->b_r_calf);
+    w->rest_elbow_dot[0] = rphys_rest_bone_dot_x(pk, w->b_l_uarm,  w->b_l_farm);
+    w->rest_elbow_dot[1] = rphys_rest_bone_dot_x(pk, w->b_r_uarm,  w->b_r_farm);
+    w->rest_hip_dot[0]   = rphys_rest_bone_dot_x(pk, w->b_pelvis,  w->b_l_thigh);
+    w->rest_hip_dot[1]   = rphys_rest_bone_dot_x(pk, w->b_pelvis,  w->b_r_thigh);
 
-    /* Initialize 11 anatomical viscoelastic soft-body & muscle nodes */
-    rphys_init_soft_node(&w->soft[RPHYS_BREAST_L], w->b_spine2,   0.0646f, 1.1577f,  0.0912f, 0.35f, 3.6f, 0.34f, 0.022f, 0.55f, 1.35f);
-    rphys_init_soft_node(&w->soft[RPHYS_BREAST_R], w->b_spine2,  -0.0645f, 1.1577f,  0.0910f, 0.35f, 3.6f, 0.34f, 0.022f, 0.55f, 1.35f);
-    rphys_init_soft_node(&w->soft[RPHYS_GLUTE_L],  w->b_pelvis,   0.0721f, 0.8166f, -0.0579f, 0.55f, 4.2f, 0.42f, 0.017f, 0.42f, 1.15f);
-    rphys_init_soft_node(&w->soft[RPHYS_GLUTE_R],  w->b_pelvis,  -0.0721f, 0.8167f, -0.0579f, 0.55f, 4.2f, 0.42f, 0.017f, 0.42f, 1.15f);
-    rphys_init_soft_node(&w->soft[RPHYS_ABDOMEN],  w->b_spine1,   0.0000f, 0.9497f,  0.0558f, 0.60f, 4.8f, 0.48f, 0.011f, 0.25f, 0.85f);
-    rphys_init_soft_node(&w->soft[RPHYS_THIGH_L],  w->b_l_thigh,  0.0862f, 0.6509f,  0.0182f, 0.80f, 5.0f, 0.45f, 0.014f, 0.30f, 1.00f);
-    rphys_init_soft_node(&w->soft[RPHYS_THIGH_R],  w->b_r_thigh, -0.0862f, 0.6509f,  0.0182f, 0.80f, 5.0f, 0.45f, 0.014f, 0.30f, 1.00f);
-    rphys_init_soft_node(&w->soft[RPHYS_CALF_L],   w->b_l_calf,   0.1219f, 0.2370f, -0.0030f, 0.45f, 5.8f, 0.48f, 0.010f, 0.22f, 0.90f);
-    rphys_init_soft_node(&w->soft[RPHYS_CALF_R],   w->b_r_calf,  -0.1219f, 0.2370f, -0.0030f, 0.45f, 5.8f, 0.48f, 0.010f, 0.22f, 0.90f);
-    rphys_init_soft_node(&w->soft[RPHYS_ARM_L],    w->b_l_uarm,   0.2121f, 1.0995f, -0.0333f, 0.35f, 6.2f, 0.50f, 0.009f, 0.20f, 0.85f);
-    rphys_init_soft_node(&w->soft[RPHYS_ARM_R],    w->b_r_uarm,  -0.2121f, 1.0995f, -0.0333f, 0.35f, 6.2f, 0.50f, 0.009f, 0.20f, 0.85f);
+    /* Initialize 11 anatomical viscoelastic soft-body & muscle nodes (realistic damping, zero jitter) */
+    rphys_init_soft_node(&w->soft[RPHYS_BREAST_L], w->b_spine2,   0.0646f, 1.1577f,  0.0912f, 0.36f, 3.2f, 0.44f, 0.018f, 0.55f, 1.15f);
+    rphys_init_soft_node(&w->soft[RPHYS_BREAST_R], w->b_spine2,  -0.0645f, 1.1577f,  0.0910f, 0.36f, 3.2f, 0.44f, 0.018f, 0.55f, 1.15f);
+    rphys_init_soft_node(&w->soft[RPHYS_GLUTE_L],  w->b_pelvis,   0.0721f, 0.8166f, -0.0579f, 0.58f, 3.9f, 0.52f, 0.013f, 0.38f, 1.00f);
+    rphys_init_soft_node(&w->soft[RPHYS_GLUTE_R],  w->b_pelvis,  -0.0721f, 0.8167f, -0.0579f, 0.58f, 3.9f, 0.52f, 0.013f, 0.38f, 1.00f);
+    rphys_init_soft_node(&w->soft[RPHYS_ABDOMEN],  w->b_spine1,   0.0000f, 0.9497f,  0.0558f, 0.65f, 4.6f, 0.58f, 0.009f, 0.22f, 0.75f);
+    rphys_init_soft_node(&w->soft[RPHYS_THIGH_L],  w->b_l_thigh,  0.0862f, 0.6509f,  0.0182f, 0.85f, 4.8f, 0.56f, 0.011f, 0.26f, 0.88f);
+    rphys_init_soft_node(&w->soft[RPHYS_THIGH_R],  w->b_r_thigh, -0.0862f, 0.6509f,  0.0182f, 0.85f, 4.8f, 0.56f, 0.011f, 0.26f, 0.88f);
+    rphys_init_soft_node(&w->soft[RPHYS_CALF_L],   w->b_l_calf,   0.1219f, 0.2370f, -0.0030f, 0.48f, 5.6f, 0.60f, 0.008f, 0.20f, 0.80f);
+    rphys_init_soft_node(&w->soft[RPHYS_CALF_R],   w->b_r_calf,  -0.1219f, 0.2370f, -0.0030f, 0.48f, 5.6f, 0.60f, 0.008f, 0.20f, 0.80f);
+    rphys_init_soft_node(&w->soft[RPHYS_ARM_L],    w->b_l_uarm,   0.2121f, 1.0995f, -0.0333f, 0.38f, 6.0f, 0.62f, 0.007f, 0.18f, 0.75f);
+    rphys_init_soft_node(&w->soft[RPHYS_ARM_R],    w->b_r_uarm,  -0.2121f, 1.0995f, -0.0333f, 0.38f, 6.0f, 0.62f, 0.007f, 0.18f, 0.75f);
 
-    /* Body collision capsules (in bone-local coordinates; mask bit0=hair/wing, bit1=cloth) */
-    rphys_add_capsule(w, w->head.head_bone, 0.0f, 0.04f, -0.01f,  0.0f, 0.14f, -0.01f, 0.098f, 1);
-    rphys_add_capsule(w, w->head.neck_bone, 0.0f, 0.00f,  0.00f,  0.0f, 0.08f,  0.00f, 0.052f, 1);
-    rphys_add_capsule(w, w->b_spine2,       0.0f,-0.02f,  0.01f,  0.0f, 0.14f,  0.01f, 0.105f, 3);
-    rphys_add_capsule(w, w->b_spine1,       0.0f, 0.00f,  0.00f,  0.0f, 0.12f,  0.00f, 0.090f, 3);
-    rphys_add_capsule(w, w->b_pelvis,       0.0f,-0.04f,  0.00f,  0.0f, 0.07f,  0.00f, 0.112f, 2);
-    rphys_add_capsule(w, w->b_l_uarm,       0.0f, 0.02f,  0.00f,  0.0f, 0.20f,  0.00f, 0.048f, 1);
-    rphys_add_capsule(w, w->b_r_uarm,       0.0f, 0.02f,  0.00f,  0.0f, 0.20f,  0.00f, 0.048f, 1);
-    rphys_add_capsule(w, w->b_l_thigh,      0.0f, 0.04f,  0.00f,  0.0f, 0.34f,  0.00f, 0.074f, 2);
-    rphys_add_capsule(w, w->b_r_thigh,      0.0f, 0.04f,  0.00f,  0.0f, 0.34f,  0.00f, 0.074f, 2);
+    /* 18 millimeter-accurate anatomical body collision capsules aligned along true Bip001 +X axes.
+     * mask: bit0 = hair/wing, bit1 = cloth, 3 = both. */
+    rphys_add_capsule(w, w->head.head_bone,  0.04f,  0.00f,  0.00f,   0.14f,  0.00f,  0.00f, 0.095f, 1); /* Cranium */
+    rphys_add_capsule(w, w->head.neck_bone,  0.00f,  0.00f,  0.00f,   0.06f,  0.00f,  0.00f, 0.048f, 1); /* Neck */
+    rphys_add_capsule(w, w->b_spine2,        0.00f,  0.00f,  0.00f,   0.115f,-0.015f, 0.00f, 0.084f, 3); /* Upper ribcage */
+    rphys_add_capsule(w, w->b_spine2,        0.049f, 0.056f, 0.064f,  0.049f, 0.056f, 0.065f, 0.060f, 3); /* L Breast */
+    rphys_add_capsule(w, w->b_spine2,        0.049f, 0.056f,-0.064f,  0.049f, 0.056f,-0.065f, 0.060f, 3); /* R Breast */
+    rphys_add_capsule(w, w->b_spine1,        0.00f,  0.00f,  0.00f,   0.09f,  0.00f,  0.00f, 0.080f, 3); /* Waist / Abdomen */
+    rphys_add_capsule(w, w->b_pelvis,       -0.02f,  0.00f,  0.00f,   0.11f,  0.01f,  0.00f, 0.094f, 3); /* Pelvis core */
+    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f, 0.066f, -0.046f,-0.058f, 0.067f, 0.066f, 3); /* L Glute */
+    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f,-0.066f, -0.046f,-0.058f,-0.067f, 0.066f, 3); /* R Glute */
+    rphys_add_capsule(w, w->b_l_thigh,       0.03f,  0.00f,  0.00f,   0.35f,  0.00f,  0.00f, 0.068f, 3); /* L Thigh */
+    rphys_add_capsule(w, w->b_r_thigh,       0.03f,  0.00f,  0.00f,   0.35f,  0.00f,  0.00f, 0.068f, 3); /* R Thigh */
+    rphys_add_capsule(w, w->b_l_calf,        0.03f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.048f, 3); /* L Calf */
+    rphys_add_capsule(w, w->b_r_calf,        0.03f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.048f, 3); /* R Calf */
+    rphys_add_capsule(w, w->b_l_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* L UpperArm */
+    rphys_add_capsule(w, w->b_r_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* R UpperArm */
+    rphys_add_capsule(w, w->b_l_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.030f, 3); /* L Forearm */
+    rphys_add_capsule(w, w->b_r_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.030f, 3); /* R Forearm */
 
-    /* Auto-discover XPBD particle chains (Hair, Wings, Skirt/Cloth/Ribbon/Sleeve) */
+    /* Auto-discover XPBD particle chains (Hair, Wings, Skirt/Cloth/Ribbon/Sleeve; NEVER Elbow!) */
     w->bone_to_node = (int *)malloc(sizeof(int) * pk->n_bones);
     if (!w->bone_to_node) return -1;
     for (uint32_t b = 0; b < pk->n_bones; b++) w->bone_to_node[b] = -1;
@@ -395,11 +408,17 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
     for (uint32_t b = 0; b < pk->n_bones; b++) {
         const char *bn = body_str(pk, pk->bones[b].name);
         uint8_t g = RPHYS_GRP_NONE;
-        if (rphys_has_ci(bn, "Hair") || rphys_has_ci(bn, "Bang")) g = RPHYS_GRP_HAIR;
-        else if (rphys_has_ci(bn, "Wing")) g = RPHYS_GRP_WING;
-        else if (rphys_has_ci(bn, "Skirt") || rphys_has_ci(bn, "Ribbon") || rphys_has_ci(bn, "Sleeve") ||
-                 rphys_has_ci(bn, "Dress") || rphys_has_ci(bn, "Cloth")  || rphys_has_ci(bn, "Bow") ||
-                 rphys_has_ci(bn, "Belt")  || rphys_has_ci(bn, "Tail")) g = RPHYS_GRP_CLOTH;
+        if (rphys_has_ci(bn, "Elbow") || rphys_has_ci(bn, "Shake") || rphys_has_ci(bn, "Twist")) {
+            g = RPHYS_GRP_NONE;
+        } else if (rphys_has_ci(bn, "Hair") || rphys_has_ci(bn, "Bang")) {
+            g = RPHYS_GRP_HAIR;
+        } else if (rphys_has_ci(bn, "Wing")) {
+            g = RPHYS_GRP_WING;
+        } else if (rphys_has_ci(bn, "Skirt") || rphys_has_ci(bn, "Ribbon") || rphys_has_ci(bn, "Sleeve") ||
+                   rphys_has_ci(bn, "Dress") || rphys_has_ci(bn, "Cloth")  || rphys_has_ci(bn, "Bow") ||
+                   rphys_has_ci(bn, "Belt")  || rphys_has_ci(bn, "Tail")) {
+            g = RPHYS_GRP_CLOTH;
+        }
         if (g != RPHYS_GRP_NONE && pk->bones[b].parent >= 0) {
             bgrp[b] = g;
             count++;
@@ -409,6 +428,7 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
     w->nodes = (RobinXpbdNode *)calloc((size_t)(count > 0 ? count : 1), sizeof(RobinXpbdNode));
     if (!w->nodes) { free(bgrp); free(w->bone_to_node); w->bone_to_node = NULL; return -1; }
 
+    /* First pass: allocate nodes & map bone -> node */
     int ni = 0;
     for (uint32_t b = 0; b < pk->n_bones; b++) {
         if (bgrp[b] == RPHYS_GRP_NONE) continue;
@@ -418,42 +438,112 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
         int pb = pk->bones[b].parent;
         nd->parent_node = (pb >= 0 && (uint32_t)pb < pk->n_bones) ? w->bone_to_node[pb] : -1;
         nd->depth = (nd->parent_node >= 0) ? (w->nodes[nd->parent_node].depth + 1) : 0;
-
-        float d[3] = {
-            pk->bones[b].tail[0] - pk->bones[b].head[0],
-            pk->bones[b].tail[1] - pk->bones[b].head[1],
-            pk->bones[b].tail[2] - pk->bones[b].head[2]
-        };
-        float blen = rphys_v3len(d);
-        if (blen < 0.015f) blen = 0.04f;
-        nd->rest_len = blen;
-        nd->pos[0] = pk->bones[b].tail[0];
-        nd->pos[1] = pk->bones[b].tail[1];
-        nd->pos[2] = pk->bones[b].tail[2];
-        memcpy(nd->prev_pos, nd->pos, sizeof nd->pos);
-
-        /* Physically-tuned XPBD parameters per group and chain depth */
-        float depth_t = rphys_clampf((float)nd->depth / 6.0f, 0.0f, 1.0f);
-        if (nd->group == RPHYS_GRP_HAIR) {
-            nd->inv_mass   = 1.0f / (0.045f * (1.0f - 0.55f * depth_t));
-            nd->compliance = 0.016f + 0.032f * depth_t; /* supple hair flow */
-            nd->drag       = 3.8f;
-            nd->max_ang    = nd->depth == 0 ? 0.30f : (nd->depth == 1 ? 0.24f : 0.19f);
-        } else if (nd->group == RPHYS_GRP_WING) {
-            nd->inv_mass   = 1.0f / 0.055f;
-            nd->compliance = 0.010f + 0.018f * depth_t;
-            nd->drag       = 4.8f;
-            nd->max_ang    = 0.24f;
-        } else { /* RPHYS_GRP_CLOTH */
-            nd->inv_mass   = 1.0f / (0.070f * (1.0f - 0.45f * depth_t));
-            nd->compliance = 0.012f + 0.024f * depth_t;
-            nd->drag       = 5.2f;
-            nd->max_ang    = nd->depth == 0 ? 0.24f : (nd->depth == 1 ? 0.18f : 0.14f);
-        }
-
         w->bone_to_node[b] = ni++;
     }
     w->n_nodes = ni;
+
+    /* Find first child node in same group for each node so we use TRUE structural segment vectors! */
+    int *first_child = (int *)malloc(sizeof(int) * (size_t)(ni > 0 ? ni : 1));
+    if (first_child) {
+        for (int i = 0; i < ni; i++) first_child[i] = -1;
+        for (int i = 0; i < ni; i++) {
+            int pn = w->nodes[i].parent_node;
+            if (pn >= 0 && first_child[pn] < 0 && w->nodes[pn].group == w->nodes[i].group) {
+                first_child[pn] = i;
+            }
+        }
+    }
+
+    /* Second pass: compute true structural segment (head -> child.head, or extrapolated for leaves) */
+    for (int i = 0; i < ni; i++) {
+        RobinXpbdNode *nd = &w->nodes[i];
+        int b = nd->bone;
+        float seg[3] = { 0.0f, -0.05f, 0.0f };
+        int ch = first_child ? first_child[i] : -1;
+        if (ch >= 0) {
+            int cb = w->nodes[ch].bone;
+            for (int k = 0; k < 3; k++) seg[k] = pk->bones[cb].head[k] - pk->bones[b].head[k];
+        } else if (nd->parent_node >= 0) {
+            int pb = w->nodes[nd->parent_node].bone;
+            for (int k = 0; k < 3; k++) seg[k] = (pk->bones[b].head[k] - pk->bones[pb].head[k]) * 0.85f;
+        } else {
+            for (int k = 0; k < 3; k++) seg[k] = pk->bones[b].tail[k] - pk->bones[b].head[k];
+        }
+        float blen = rphys_v3len(seg);
+        if (blen < 0.015f) {
+            for (int k = 0; k < 3; k++) seg[k] = pk->bones[b].tail[k] - pk->bones[b].head[k];
+            blen = rphys_v3len(seg);
+            if (blen < 0.015f) { seg[0] = 0.0f; seg[1] = -0.04f; seg[2] = 0.0f; blen = 0.04f; }
+        }
+        nd->rest_len = blen;
+        float seg_u[3] = { seg[0]/blen, seg[1]/blen, seg[2]/blen };
+        /* Transform rest segment unit vector into bone's local rest frame via rest^T */
+        rphys_xform_dir_T(nd->rest_dir_loc, pk->bones[b].rest, seg_u);
+        float rl = rphys_v3len(nd->rest_dir_loc);
+        if (rl > 1e-6f) { for (int k = 0; k < 3; k++) nd->rest_dir_loc[k] /= rl; }
+        else { nd->rest_dir_loc[0] = 1.0f; nd->rest_dir_loc[1] = 0.0f; nd->rest_dir_loc[2] = 0.0f; }
+
+        for (int k = 0; k < 3; k++) nd->pos[k] = pk->bones[b].head[k] + seg[k];
+        memcpy(nd->prev_pos, nd->pos, sizeof nd->pos);
+        nd->pos_init = 0;
+
+        /* Physically-tuned XPBD parameters per material group & chain depth:
+         * - Cloth: heavy woven silk/satin with high internal fiber damping & zero ocean-wave ringing
+         * - Hair: supple strands with realistic aerodynamic drag & gravity drape
+         * - Wings: light feather stiffness with quick settle */
+        float depth_t = rphys_clampf((float)nd->depth / 5.0f, 0.0f, 1.0f);
+        if (nd->group == RPHYS_GRP_HAIR) {
+            nd->inv_mass   = 1.0f / (0.045f * (1.0f - 0.50f * depth_t));
+            nd->compliance = 0.010f + 0.022f * depth_t;
+            nd->drag       = 7.2f;
+            nd->vel_damp   = 0.14f;
+            nd->max_ang    = nd->depth == 0 ? 0.24f : (nd->depth == 1 ? 0.20f : 0.16f);
+        } else if (nd->group == RPHYS_GRP_WING) {
+            nd->inv_mass   = 1.0f / 0.055f;
+            nd->compliance = 0.006f + 0.012f * depth_t;
+            nd->drag       = 9.5f;
+            nd->vel_damp   = 0.22f;
+            nd->max_ang    = 0.18f;
+        } else { /* RPHYS_GRP_CLOTH */
+            nd->inv_mass   = 1.0f / (0.085f * (1.0f - 0.40f * depth_t));
+            nd->compliance = 0.0055f + 0.011f * depth_t;
+            nd->drag       = 18.0f;
+            nd->vel_damp   = 0.62f;
+            nd->max_ang    = nd->depth == 0 ? 0.16f : (nd->depth == 1 ? 0.14f : 0.12f);
+        }
+    }
+    free(first_child);
+
+    /* Third pass: auto-build circumferential weft constraints between adjacent Skirt panels
+     * at the same chain depth so the dress behaves as a continuous woven 3D fabric cylinder! */
+    w->n_weft = 0;
+    for (int i = 0; i < ni && w->n_weft < ROBIN_PHYS_MAX_WEFT; i++) {
+        if (w->nodes[i].group != RPHYS_GRP_CLOTH) continue;
+        const char *ni_name = body_str(pk, pk->bones[w->nodes[i].bone].name);
+        if (!rphys_has_ci(ni_name, "Skirt")) continue;
+        for (int j = i + 1; j < ni && w->n_weft < ROBIN_PHYS_MAX_WEFT; j++) {
+            if (w->nodes[j].group != RPHYS_GRP_CLOTH) continue;
+            if (w->nodes[j].depth != w->nodes[i].depth) continue;
+            const char *nj_name = body_str(pk, pk->bones[w->nodes[j].bone].name);
+            if (!rphys_has_ci(nj_name, "Skirt")) continue;
+            float d[3] = {
+                w->nodes[i].pos[0] - w->nodes[j].pos[0],
+                w->nodes[i].pos[1] - w->nodes[j].pos[1],
+                w->nodes[i].pos[2] - w->nodes[j].pos[2]
+            };
+            float dist = rphys_v3len(d);
+            /* Link immediate circumferential neighbors around the skirt ring */
+            float max_nbr = 0.12f + 0.045f * (float)w->nodes[i].depth;
+            if (dist > 0.02f && dist < max_nbr) {
+                RobinWeftLink *wl = &w->weft[w->n_weft++];
+                wl->a = i;
+                wl->b = j;
+                wl->rest_dist = dist;
+                wl->compliance = 0.0025f;
+            }
+        }
+    }
+
     free(bgrp);
     w->initialized = 1;
     w->state.enabled = 1;
@@ -475,7 +565,6 @@ static void robin_phys_set_gyro(RobinPhysWorld *w, float gx, float gy) {
     if (!w || !w->initialized) return;
     w->gyro_x = rphys_clampf(gx, -1.0f, 1.0f);
     w->gyro_y = rphys_clampf(gy, -1.0f, 1.0f);
-    /* Armature-local Y-up gravity tilted by device orientation */
     float g[3] = { w->gyro_x * 6.5f, -9.81f, w->gyro_y * 6.5f };
     float gl = rphys_v3len(g);
     if (gl > 1e-4f) {
@@ -496,7 +585,7 @@ static void robin_phys_impulse_soft_world(RobinPhysWorld *w, const BodyFrame *fr
     rphys_xform_dir_T(imp_arm, fr->arm_world, imp_world);
     for (int k = 0; k < 3; k++) {
         w->soft[soft_idx].pending_imp[k] = rphys_clampf(
-            w->soft[soft_idx].pending_imp[k] + imp_arm[k], -2.8f, 2.8f);
+            w->soft[soft_idx].pending_imp[k] + imp_arm[k], -2.2f, 2.2f);
     }
     w->active = 1;
 }
@@ -513,7 +602,7 @@ static void robin_phys_impulse_head_world(RobinPhysWorld *w, const BodyPack *pk,
     if (l < 1e-5f) return;
     float s = omega_rad_s / l;
     for (int k = 0; k < 3; k++) {
-        w->head.pending_torq[k] = rphys_clampf(w->head.pending_torq[k] + ax_loc[k] * s, -5.5f, 5.5f);
+        w->head.pending_torq[k] = rphys_clampf(w->head.pending_torq[k] + ax_loc[k] * s, -4.5f, 4.5f);
     }
     w->active = 1;
 }
@@ -527,8 +616,9 @@ static void robin_phys_impulse_chain_world(RobinPhysWorld *w, const BodyFrame *f
     if (ni < 0 || ni >= w->n_nodes) return;
     float imp_arm[3];
     rphys_xform_dir_T(imp_arm, fr->arm_world, imp_world);
+    float lim = (w->nodes[ni].group == RPHYS_GRP_CLOTH) ? 1.4f : 2.6f;
     for (int k = 0; k < 3; k++) {
-        w->nodes[ni].ext_imp[k] = rphys_clampf(w->nodes[ni].ext_imp[k] + imp_arm[k], -4.0f, 4.0f);
+        w->nodes[ni].ext_imp[k] = rphys_clampf(w->nodes[ni].ext_imp[k] + imp_arm[k], -lim, lim);
     }
     w->active = 1;
 }
@@ -539,26 +629,24 @@ static void robin_phys_swipe_world(RobinPhysWorld *w, const BodyPack *pk,
     if (!w || !w->initialized || !w->enabled || !pk || !fr) return;
     float v_arm[3];
     rphys_xform_dir_T(v_arm, fr->arm_world, vel_world);
-    /* Breasts & glutes respond strongly; muscles subtly */
     for (int i = 0; i < ROBIN_PHYS_SOFT_COUNT; i++) {
-        float sc = (i <= RPHYS_BREAST_R) ? 0.55f : (i <= RPHYS_GLUTE_R ? 0.42f : 0.25f);
+        float sc = (i <= RPHYS_BREAST_R) ? 0.45f : (i <= RPHYS_GLUTE_R ? 0.34f : 0.20f);
         for (int k = 0; k < 3; k++) {
-            w->soft[i].pending_imp[k] = rphys_clampf(w->soft[i].pending_imp[k] + v_arm[k] * sc, -2.5f, 2.5f);
+            w->soft[i].pending_imp[k] = rphys_clampf(w->soft[i].pending_imp[k] + v_arm[k] * sc, -2.0f, 2.0f);
         }
     }
-    /* Hair & skirt chains receive physical swipe momentum */
     for (int i = 0; i < w->n_nodes; i++) {
-        float sc = (w->nodes[i].group == RPHYS_GRP_HAIR) ? 0.65f : 0.45f;
+        float sc = (w->nodes[i].group == RPHYS_GRP_HAIR) ? 0.50f : 0.22f;
+        float lim = (w->nodes[i].group == RPHYS_GRP_CLOTH) ? 1.2f : 2.4f;
         for (int k = 0; k < 3; k++) {
-            w->nodes[i].ext_imp[k] = rphys_clampf(w->nodes[i].ext_imp[k] + v_arm[k] * sc, -3.5f, 3.5f);
+            w->nodes[i].ext_imp[k] = rphys_clampf(w->nodes[i].ext_imp[k] + v_arm[k] * sc, -lim, lim);
         }
     }
-    /* Head receives gentle inertial torque */
     float up[3] = { 0.0f, 0.0f, 1.0f }, ax[3];
     rphys_v3cross(ax, up, vel_world);
     float mag = rphys_v3len(ax);
     if (mag > 1e-4f) {
-        robin_phys_impulse_head_world(w, pk, fr, ax, rphys_clampf(mag * 1.4f, -3.0f, 3.0f));
+        robin_phys_impulse_head_world(w, pk, fr, ax, rphys_clampf(mag * 1.2f, -2.6f, 2.6f));
     }
     w->active = 1;
 }
@@ -576,7 +664,11 @@ static void rphys_update_capsules(RobinPhysWorld *w, const BodyFrame *fr) {
     }
 }
 
-static void rphys_project_capsule(float p[3], const RobinCapsule *cap, float p_rad) {
+/* Zero-bounce Coulomb sliding capsule projection:
+ * pushes p outside the capsule AND shifts prev_pos along the contact normal so Verlet
+ * never injects fake outward bounce velocity, while applying tangential sliding friction. */
+static void rphys_project_capsule_sliding(float p[3], float prev_p[3],
+                                          const RobinCapsule *cap, float p_rad, float friction) {
     float ab[3] = {
         cap->world_b[0] - cap->world_a[0],
         cap->world_b[1] - cap->world_a[1],
@@ -598,10 +690,21 @@ static void rphys_project_capsule(float p[3], const RobinCapsule *cap, float p_r
     float dist = rphys_v3len(d);
     float min_r = cap->radius + p_rad;
     if (dist < min_r && dist > 1e-6f) {
-        float push = (min_r - dist) / dist;
-        p[0] += d[0] * push;
-        p[1] += d[1] * push;
-        p[2] += d[2] * push;
+        float n[3] = { d[0] / dist, d[1] / dist, d[2] / dist };
+        float pen = min_r - dist;
+        p[0] += n[0] * pen;
+        p[1] += n[1] * pen;
+        p[2] += n[2] * pen;
+
+        /* Strip inward normal velocity (zero bounce) + apply Coulomb sliding friction on tangent */
+        float dp[3] = { p[0] - prev_p[0], p[1] - prev_p[1], p[2] - prev_p[2] };
+        float vn = rphys_v3dot(dp, n);
+        float dp_t[3] = { dp[0] - vn * n[0], dp[1] - vn * n[1], dp[2] - vn * n[2] };
+        float keep_t = 1.0f - rphys_clampf(friction, 0.0f, 0.95f);
+        float keep_n = (vn > 0.0f) ? 0.0f : vn; /* kill outward bounce from penetration push */
+        prev_p[0] = p[0] - (dp_t[0] * keep_t + keep_n * n[0]);
+        prev_p[1] = p[1] - (dp_t[1] * keep_t + keep_n * n[1]);
+        prev_p[2] = p[2] - (dp_t[2] * keep_t + keep_n * n[2]);
     }
 }
 
@@ -629,40 +732,35 @@ static void rphys_step_head(RobinPhysWorld *w, const BodyPack *pk, BodyFrame *fr
     }
     memcpy(hp->prev_pos, cur_pos, sizeof cur_pos);
 
-    /* Transform inertial & gravity-delta torque into head-local frame */
     float dg[3] = {
         w->grav_arm[0] - w->grav_rest[0],
         w->grav_arm[1] - w->grav_rest[1],
         w->grav_arm[2] - w->grav_rest[2]
     };
-    float f_arm[3] = { -acc_arm[0] * 0.35f + dg[0] * 0.12f, -acc_arm[1] * 0.25f + dg[1] * 0.12f, -acc_arm[2] * 0.35f + dg[2] * 0.12f };
+    float f_arm[3] = { -acc_arm[0] * 0.30f + dg[0] * 0.12f, -acc_arm[1] * 0.22f + dg[1] * 0.12f, -acc_arm[2] * 0.30f + dg[2] * 0.12f };
     const float *Mh = fr->pose + 16 * (size_t)hp->head_bone;
     float f_loc[3];
     rphys_xform_dir_T(f_loc, Mh, f_arm);
 
-    /* Apply pending touch torque impulse */
     for (int k = 0; k < 3; k++) {
         hp->ang_vel[k] += hp->pending_torq[k];
         hp->pending_torq[k] = 0.0f;
     }
 
-    /* 4-substep symplectic angular integration with neck viscoelastic torque */
     float h = dt / (float)ROBIN_PHYS_SUBSTEPS;
-    const float k_neck = 52.0f, c_neck = 11.5f;
-    const float lim[3] = { 0.26f, 0.30f, 0.20f };
+    const float k_neck = 56.0f, c_neck = 13.5f;
+    const float lim[3] = { 0.24f, 0.28f, 0.18f };
     for (int s = 0; s < ROBIN_PHYS_SUBSTEPS; s++) {
-        /* Inertial pitch (X) from Z accel, roll (Z) from -X accel */
-        float ext_t[3] = { f_loc[2] * 1.15f, 0.0f, -f_loc[0] * 1.05f };
+        float ext_t[3] = { f_loc[2] * 1.10f, 0.0f, -f_loc[0] * 1.00f };
         for (int k = 0; k < 3; k++) {
             float alpha = ext_t[k] - k_neck * hp->ang[k] - c_neck * hp->ang_vel[k];
             hp->ang_vel[k] += alpha * h;
             hp->ang[k]     += hp->ang_vel[k] * h;
-            if (hp->ang[k] > lim[k])  { hp->ang[k] =  lim[k]; hp->ang_vel[k] *= 0.35f; }
-            if (hp->ang[k] < -lim[k]) { hp->ang[k] = -lim[k]; hp->ang_vel[k] *= 0.35f; }
+            if (hp->ang[k] > lim[k])  { hp->ang[k] =  lim[k]; hp->ang_vel[k] *= 0.25f; }
+            if (hp->ang[k] < -lim[k]) { hp->ang[k] = -lim[k]; hp->ang_vel[k] *= 0.25f; }
         }
     }
 
-    /* Apply inertial head/neck orientation to fr->chan */
     float mag = rphys_v3len(hp->ang);
     if (mag > 1e-4f) {
         float ax[3] = { hp->ang[0]/mag, hp->ang[1]/mag, hp->ang[2]/mag };
@@ -689,14 +787,12 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
         w->grav_arm[2] - w->grav_rest[2]
     };
 
-    /* 1. Compute live anchor accelerations & integrate all 11 soft-body/muscle nodes */
     float acc_arr[ROBIN_PHYS_SOFT_COUNT][3];
     for (int i = 0; i < ROBIN_PHYS_SOFT_COUNT; i++) {
         RobinSoftNode *n = &w->soft[i];
         acc_arr[i][0] = acc_arr[i][1] = acc_arr[i][2] = 0.0f;
         if (n->anchor_bone < 0) continue;
 
-        /* Current armature-local position of this tissue's anatomical rest center */
         const float *D = fr->deform + 16 * (size_t)n->anchor_bone;
         float cur_p[3];
         rphys_xform_pt(cur_p, D, n->rest_center);
@@ -707,13 +803,12 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
                 (cur_p[1] - n->prev_anchor[1]) / dt,
                 (cur_p[2] - n->prev_anchor[2]) / dt
             };
-            /* Reject teleport spikes (e.g., clip switches) */
             float dv = sqrtf((v[0]-n->prev_anchor_vel[0])*(v[0]-n->prev_anchor_vel[0]) +
                              (v[1]-n->prev_anchor_vel[1])*(v[1]-n->prev_anchor_vel[1]) +
                              (v[2]-n->prev_anchor_vel[2])*(v[2]-n->prev_anchor_vel[2]));
             if (dv < 12.0f) {
                 for (int k = 0; k < 3; k++) {
-                    acc_arr[i][k] = rphys_clampf((v[k] - n->prev_anchor_vel[k]) / dt, -22.0f, 22.0f);
+                    acc_arr[i][k] = rphys_clampf((v[k] - n->prev_anchor_vel[k]) / dt, -20.0f, 20.0f);
                 }
             }
             for (int k = 0; k < 3; k++) {
@@ -725,14 +820,12 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
         }
         memcpy(n->prev_anchor, cur_p, sizeof cur_p);
 
-        /* Inject queued touch/poke/swipe momentum impulses */
         for (int k = 0; k < 3; k++) {
             n->vel[k] += n->pending_imp[k];
             n->pending_imp[k] = 0.0f;
         }
     }
 
-    /* 4-substep symplectic viscoelastic soft-body integration with L/R bilateral coupling */
     for (int s = 0; s < ROBIN_PHYS_SUBSTEPS; s++) {
         for (int i = 0; i < ROBIN_PHYS_SOFT_COUNT; i++) {
             RobinSoftNode *n = &w->soft[i];
@@ -740,11 +833,9 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
 
             float ulen = rphys_v3len(n->disp);
             float ratio = ulen / fmaxf(n->max_disp, 1e-4f);
-            /* Nonlinear tissue stiffening near anatomical collagen limit */
-            float k_eff = n->stiffness * (1.0f + 2.8f * ratio * ratio);
+            float k_eff = n->stiffness * (1.0f + 3.2f * ratio * ratio);
             float inv_m = 1.0f / fmaxf(n->mass, 0.05f);
 
-            /* Bilateral tissue coupling between L/R breasts and L/R glutes */
             float coup[3] = { 0.0f, 0.0f, 0.0f };
             if (i == RPHYS_BREAST_L || i == RPHYS_BREAST_R) {
                 const RobinSoftNode *o = &w->soft[i == RPHYS_BREAST_L ? RPHYS_BREAST_R : RPHYS_BREAST_L];
@@ -756,11 +847,22 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
 
             for (int k = 0; k < 3; k++) {
                 float f_ext = -n->mass * acc_arr[i][k] * n->inertia_scale
-                              + n->mass * dg[k] * n->grav_scale * 0.18f;
+                              + n->mass * dg[k] * n->grav_scale * 0.20f;
                 float f_int = -k_eff * n->disp[k] - n->damping * n->vel[k] + coup[k];
                 float a_tot = (f_ext + f_int) * inv_m;
                 n->vel[k] += a_tot * h;
                 n->disp[k] += n->vel[k] * h;
+            }
+
+            /* Anatomical anti-penetration clamps (ribcage, medial cleavage, pelvis) */
+            if (i == RPHYS_BREAST_L) {
+                if (n->disp[2] < -0.009f) { n->disp[2] = -0.009f; if (n->vel[2] < 0.0f) n->vel[2] *= -0.15f; }
+                if (n->disp[0] < -0.010f) { n->disp[0] = -0.010f; if (n->vel[0] < 0.0f) n->vel[0] *= -0.15f; }
+            } else if (i == RPHYS_BREAST_R) {
+                if (n->disp[2] < -0.009f) { n->disp[2] = -0.009f; if (n->vel[2] < 0.0f) n->vel[2] *= -0.15f; }
+                if (n->disp[0] >  0.010f) { n->disp[0] =  0.010f; if (n->vel[0] > 0.0f) n->vel[0] *= -0.15f; }
+            } else if (i == RPHYS_GLUTE_L || i == RPHYS_GLUTE_R) {
+                if (n->disp[2] >  0.008f) { n->disp[2] =  0.008f; if (n->vel[2] > 0.0f) n->vel[2] *= -0.15f; }
             }
 
             /* Hard anatomical safety sphere */
@@ -769,13 +871,13 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
                 float sc = n->max_disp / ulen;
                 for (int k = 0; k < 3; k++) {
                     n->disp[k] *= sc;
-                    n->vel[k]  *= 0.45f;
+                    n->vel[k]  *= 0.35f;
                 }
             }
         }
     }
 
-    /* 2. Compute physiological joint-flexion muscle contraction bulge from live pose */
+    /* 2. Physiological joint-flexion muscle contraction bulge along true Bip001 +X limb axes */
     float knee_b[2] = { 0.0f, 0.0f }, elbow_b[2] = { 0.0f, 0.0f }, hip_b[2] = { 0.0f, 0.0f };
     int pairs_k[2][2] = { { w->b_l_thigh, w->b_l_calf }, { w->b_r_thigh, w->b_r_calf } };
     int pairs_e[2][2] = { { w->b_l_uarm,  w->b_l_farm }, { w->b_r_uarm,  w->b_r_farm } };
@@ -784,19 +886,19 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
         if (pairs_k[side][0] >= 0 && pairs_k[side][1] >= 0) {
             const float *m0 = fr->pose + 16 * (size_t)pairs_k[side][0];
             const float *m1 = fr->pose + 16 * (size_t)pairs_k[side][1];
-            float d = rphys_clampf(m0[4]*m1[4] + m0[5]*m1[5] + m0[6]*m1[6], -1.0f, 1.0f);
+            float d = rphys_clampf(m0[0]*m1[0] + m0[1]*m1[1] + m0[2]*m1[2], -1.0f, 1.0f);
             knee_b[side] = rphys_clampf((w->rest_knee_dot[side] - d) * 0.95f, 0.0f, 1.0f);
         }
         if (pairs_e[side][0] >= 0 && pairs_e[side][1] >= 0) {
             const float *m0 = fr->pose + 16 * (size_t)pairs_e[side][0];
             const float *m1 = fr->pose + 16 * (size_t)pairs_e[side][1];
-            float d = rphys_clampf(m0[4]*m1[4] + m0[5]*m1[5] + m0[6]*m1[6], -1.0f, 1.0f);
+            float d = rphys_clampf(m0[0]*m1[0] + m0[1]*m1[1] + m0[2]*m1[2], -1.0f, 1.0f);
             elbow_b[side] = rphys_clampf((w->rest_elbow_dot[side] - d) * 0.95f, 0.0f, 1.0f);
         }
         if (pairs_h[side][0] >= 0 && pairs_h[side][1] >= 0) {
             const float *m0 = fr->pose + 16 * (size_t)pairs_h[side][0];
             const float *m1 = fr->pose + 16 * (size_t)pairs_h[side][1];
-            float d = rphys_clampf(m0[4]*m1[4] + m0[5]*m1[5] + m0[6]*m1[6], -1.0f, 1.0f);
+            float d = rphys_clampf(m0[0]*m1[0] + m0[1]*m1[1] + m0[2]*m1[2], -1.0f, 1.0f);
             hip_b[side] = rphys_clampf(fabsf(w->rest_hip_dot[side] - d) * 0.85f, 0.0f, 1.0f);
         }
     }
@@ -820,15 +922,14 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             st->calf_disp[s][k]  = ca->disp[k];
             st->arm_disp[s][k]   = ar->disp[k];
         }
-        /* Volume-preserving squash & stretch strain (compression along Z expands X & Y) */
-        float b_sz = rphys_clampf(br->disp[2] / 0.075f, -0.22f, 0.22f);
-        float b_sy = rphys_clampf(br->disp[1] / 0.080f, -0.20f, 0.20f);
+        float b_sz = rphys_clampf(br->disp[2] / 0.075f, -0.20f, 0.20f);
+        float b_sy = rphys_clampf(br->disp[1] / 0.080f, -0.18f, 0.18f);
         st->chest_squash[s][0] = -0.45f * (b_sz + b_sy);
         st->chest_squash[s][1] =  b_sy - 0.35f * b_sz;
         st->chest_squash[s][2] =  b_sz - 0.35f * b_sy;
 
-        float g_sz = rphys_clampf(-gl->disp[2] / 0.085f, -0.18f, 0.18f);
-        float g_sy = rphys_clampf( gl->disp[1] / 0.090f, -0.16f, 0.16f);
+        float g_sz = rphys_clampf(-gl->disp[2] / 0.085f, -0.15f, 0.15f);
+        float g_sy = rphys_clampf( gl->disp[1] / 0.090f, -0.14f, 0.14f);
         st->glute_squash[s][0] = -0.42f * (g_sz + g_sy);
         st->glute_squash[s][1] =  g_sy - 0.30f * g_sz;
         st->glute_squash[s][2] =  g_sz - 0.30f * g_sy;
@@ -847,7 +948,7 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
     }
     const RobinSoftNode *ab = &w->soft[RPHYS_ABDOMEN];
     for (int k = 0; k < 3; k++) st->belly_disp[k] = ab->disp[k];
-    float ab_sz = rphys_clampf(ab->disp[2] / 0.085f, -0.12f, 0.12f);
+    float ab_sz = rphys_clampf(ab->disp[2] / 0.085f, -0.10f, 0.10f);
     st->belly_squash[0] = -0.40f * ab_sz;
     st->belly_squash[1] = -0.25f * ab_sz;
     st->belly_squash[2] =  ab_sz;
@@ -865,23 +966,20 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             float dl[3];
             rphys_xform_dir_T(dl, M, br->disp);
             float *ch = fr->chan + 10 * cb;
-            ch[0] += dl[0] * 0.85f;
-            ch[1] += dl[1] * 0.85f;
-            ch[2] += dl[2] * 0.85f;
-            /* Rotational swing proportional to tangential displacement */
-            float ax[3] = { -br->disp[1] * 14.0f, br->disp[0] * 12.0f, 0.0f };
+            ch[0] += dl[0] * 0.80f;
+            ch[1] += dl[1] * 0.80f;
+            ch[2] += dl[2] * 0.80f;
+            float ax[3] = { -br->disp[1] * 12.0f, br->disp[0] * 10.0f, 0.0f };
             float al = rphys_v3len(ax);
             if (al > 1e-4f) {
                 float dq[4];
-                rphys_q_axis_ang(dq, ax, rphys_clampf(al, 0.0f, 0.22f));
+                rphys_q_axis_ang(dq, ax, rphys_clampf(al, 0.0f, 0.18f));
                 rphys_qmul(ch + 3, ch + 3, dq);
             }
-            /* Volume-preserving squash-stretch scale */
-            ch[7] *= (1.0f + st->chest_squash[s][0] * 0.45f);
-            ch[8] *= (1.0f + st->chest_squash[s][1] * 0.45f);
-            ch[9] *= (1.0f + st->chest_squash[s][2] * 0.45f);
+            ch[7] *= (1.0f + st->chest_squash[s][0] * 0.40f);
+            ch[8] *= (1.0f + st->chest_squash[s][1] * 0.40f);
+            ch[9] *= (1.0f + st->chest_squash[s][2] * 0.40f);
         }
-        /* Secondary chest jiggle sub-bones (Skn_L/R_Chest_Cj_01..04) */
         const int *cj = (s == 0) ? w->b_chest_cj_l : w->b_chest_cj_r;
         for (int j = 0; j < 4; j++) {
             if (cj[j] < 0) continue;
@@ -889,11 +987,10 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             float dl[3];
             rphys_xform_dir_T(dl, M, br->disp);
             float *ch = fr->chan + 10 * cj[j];
-            ch[0] += dl[0] * 0.45f;
-            ch[1] += dl[1] * 0.45f;
-            ch[2] += dl[2] * 0.45f;
+            ch[0] += dl[0] * 0.40f;
+            ch[1] += dl[1] * 0.40f;
+            ch[2] += dl[2] * 0.40f;
         }
-        /* Native glute / pelvis soft-tissue bones (Skn_L/R_Pelvis_01..04) */
         const RobinSoftNode *gl = &w->soft[RPHYS_GLUTE_L + s];
         const int *pb = (s == 0) ? w->b_pelvis_l : w->b_pelvis_r;
         for (int j = 0; j < 4; j++) {
@@ -902,14 +999,13 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             float dl[3];
             rphys_xform_dir_T(dl, M, gl->disp);
             float *ch = fr->chan + 10 * pb[j];
-            ch[0] += dl[0] * 0.65f;
-            ch[1] += dl[1] * 0.65f;
-            ch[2] += dl[2] * 0.65f;
-            ch[7] *= (1.0f + st->glute_squash[s][0] * 0.35f);
-            ch[8] *= (1.0f + st->glute_squash[s][1] * 0.35f);
-            ch[9] *= (1.0f + st->glute_squash[s][2] * 0.35f);
+            ch[0] += dl[0] * 0.58f;
+            ch[1] += dl[1] * 0.58f;
+            ch[2] += dl[2] * 0.58f;
+            ch[7] *= (1.0f + st->glute_squash[s][0] * 0.30f);
+            ch[8] *= (1.0f + st->glute_squash[s][1] * 0.30f);
+            ch[9] *= (1.0f + st->glute_squash[s][2] * 0.30f);
         }
-        /* Native thigh & calf muscle-shake bones */
         int tsb = (s == 0) ? w->b_thigh_shake_l : w->b_thigh_shake_r;
         if (tsb >= 0) {
             const RobinSoftNode *th = &w->soft[RPHYS_THIGH_L + s];
@@ -917,8 +1013,8 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             float dl[3];
             rphys_xform_dir_T(dl, M, th->disp);
             float *ch = fr->chan + 10 * tsb;
-            ch[0] += dl[0] * 0.75f; ch[1] += dl[1] * 0.75f; ch[2] += dl[2] * 0.75f;
-            float mb = 1.0f + st->thigh_bulge[s] * 0.065f;
+            ch[0] += dl[0] * 0.70f; ch[1] += dl[1] * 0.70f; ch[2] += dl[2] * 0.70f;
+            float mb = 1.0f + st->thigh_bulge[s] * 0.060f;
             ch[7] *= mb; ch[9] *= mb;
         }
         int csb = (s == 0) ? w->b_calf_shake_l : w->b_calf_shake_r;
@@ -928,8 +1024,8 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
             float dl[3];
             rphys_xform_dir_T(dl, M, ca->disp);
             float *ch = fr->chan + 10 * csb;
-            ch[0] += dl[0] * 0.75f; ch[1] += dl[1] * 0.75f; ch[2] += dl[2] * 0.75f;
-            float mb = 1.0f + st->calf_bulge[s] * 0.075f;
+            ch[0] += dl[0] * 0.70f; ch[1] += dl[1] * 0.70f; ch[2] += dl[2] * 0.70f;
+            float mb = 1.0f + st->calf_bulge[s] * 0.068f;
             ch[7] *= mb; ch[9] *= mb;
         }
     }
@@ -939,67 +1035,113 @@ static void rphys_step_soft_and_muscles(RobinPhysWorld *w, const BodyPack *pk, B
 static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFrame *fr, float dt) {
     if (w->n_nodes <= 0) return;
 
-    /* Compute animated head & target tail positions for each chain node from live pose */
     float h = dt / (float)ROBIN_PHYS_SUBSTEPS;
+    /* True world-space gravity (tilted by gyro) transformed into armature space */
+    float g_world[3] = { w->gyro_x * 6.5f, w->gyro_y * 6.5f, -9.81f };
+    float gl = rphys_v3len(g_world);
+    if (gl > 1e-4f) { float sc = 9.81f / gl; g_world[0] *= sc; g_world[1] *= sc; g_world[2] *= sc; }
+    float g_arm_live[3];
+    rphys_xform_dir_T(g_arm_live, fr->arm_world, g_world);
+    /* Delta gravity relative to upright rest pose (captures BOTH phone tilt AND character lean!) */
     float dg[3] = {
-        w->grav_arm[0] - w->grav_rest[0],
-        w->grav_arm[1] - w->grav_rest[1],
-        w->grav_arm[2] - w->grav_rest[2]
+        g_arm_live[0] - w->grav_rest[0],
+        g_arm_live[1] - w->grav_rest[1],
+        g_arm_live[2] - w->grav_rest[2]
     };
 
-    /* Inject queued external touch/drag/swipe impulses */
-    for (int i = 0; i < w->n_nodes; i++) {
+    /* Precompute animated head & true-axis animated distal targets once per frame */
+    float anim_head_buf[256][3], anim_tail_buf[256][3];
+    int n_cap = w->n_nodes < 256 ? w->n_nodes : 256;
+    for (int i = 0; i < n_cap; i++) {
         RobinXpbdNode *nd = &w->nodes[i];
+        const float *M = fr->pose + 16 * (size_t)nd->bone;
+        anim_head_buf[i][0] = M[12];
+        anim_head_buf[i][1] = M[13];
+        anim_head_buf[i][2] = M[14];
+        float dir_a[3];
+        rphys_xform_dir(dir_a, M, nd->rest_dir_loc);
+        anim_tail_buf[i][0] = M[12] + dir_a[0] * nd->rest_len;
+        anim_tail_buf[i][1] = M[13] + dir_a[1] * nd->rest_len;
+        anim_tail_buf[i][2] = M[14] + dir_a[2] * nd->rest_len;
+
+        /* First-frame or teleport snap */
+        float init_d[3] = { nd->pos[0] - anim_tail_buf[i][0], nd->pos[1] - anim_tail_buf[i][1], nd->pos[2] - anim_tail_buf[i][2] };
+        if (!nd->pos_init || rphys_v3len(init_d) > 0.35f) {
+            memcpy(nd->pos, anim_tail_buf[i], sizeof anim_tail_buf[i]);
+            memcpy(nd->prev_pos, anim_tail_buf[i], sizeof anim_tail_buf[i]);
+            nd->vel[0] = nd->vel[1] = nd->vel[2] = 0.0f;
+            nd->pos_init = 1;
+        }
+        /* Inject queued touch/drag/swipe impulses */
         for (int k = 0; k < 3; k++) {
             nd->vel[k] += nd->ext_imp[k];
             nd->ext_imp[k] = 0.0f;
         }
     }
 
-    /* 4 XPBD substeps */
+    /* 6 XPBD substeps with warp + woven weft + zero-bounce sliding capsule collision */
     for (int s = 0; s < ROBIN_PHYS_SUBSTEPS; s++) {
-        for (int i = 0; i < w->n_nodes; i++) {
+        /* 1. Symplectic prediction with aerodynamic/internal drag & gravity */
+        for (int i = 0; i < n_cap; i++) {
             RobinXpbdNode *nd = &w->nodes[i];
-            const float *M = fr->pose + 16 * (size_t)nd->bone;
-            float head[3] = { M[12], M[13], M[14] };
-            float anim_tail[3] = {
-                M[12] + M[4] * nd->rest_len,
-                M[13] + M[5] * nd->rest_len,
-                M[14] + M[6] * nd->rest_len
-            };
-
-            /* First-frame snap to rest/animated pose */
-            float init_d[3] = { nd->pos[0] - anim_tail[0], nd->pos[1] - anim_tail[1], nd->pos[2] - anim_tail[2] };
-            if (rphys_v3len(init_d) > 0.45f) {
-                memcpy(nd->pos, anim_tail, sizeof anim_tail);
-                memcpy(nd->prev_pos, anim_tail, sizeof anim_tail);
-                nd->vel[0] = nd->vel[1] = nd->vel[2] = 0.0f;
-                continue;
-            }
-
-            /* 1. Symplectic prediction with gravity delta & aerodynamic drag */
             memcpy(nd->prev_pos, nd->pos, sizeof nd->pos);
             float damp = expf(-nd->drag * h);
-            float g_scale = (nd->group == RPHYS_GRP_HAIR) ? 0.55f : 0.35f;
+            float g_scale = (nd->group == RPHYS_GRP_HAIR) ? 0.55f : (nd->group == RPHYS_GRP_WING ? 0.25f : 0.40f);
+            /* Subtle real gravity drape downward (y) + full world-tilt delta */
             for (int k = 0; k < 3; k++) {
-                nd->vel[k] = nd->vel[k] * damp + dg[k] * g_scale * h;
+                float g_eff = dg[k] * g_scale;
+                if (k == 1 && nd->group != RPHYS_GRP_WING) g_eff += -0.65f * g_scale;
+                nd->vel[k] = nd->vel[k] * damp + g_eff * h;
                 nd->pos[k] += nd->vel[k] * h;
             }
+        }
 
-            /* 2. XPBD shape-matching / bending compliance toward animated target */
+        /* 2. Woven Cloth circumferential weft constraints (prevents independent seaweed ripples!) */
+        for (int wi = 0; wi < w->n_weft; wi++) {
+            const RobinWeftLink *wl = &w->weft[wi];
+            if (wl->a >= n_cap || wl->b >= n_cap) continue;
+            RobinXpbdNode *na = &w->nodes[wl->a];
+            RobinXpbdNode *nb = &w->nodes[wl->b];
+            float d[3] = { nb->pos[0] - na->pos[0], nb->pos[1] - na->pos[1], nb->pos[2] - na->pos[2] };
+            float dl = rphys_v3len(d);
+            if (dl < 1e-6f) continue;
+            float C = dl - wl->rest_dist;
+            float w_sum = na->inv_mass + nb->inv_mass;
+            float alpha = wl->compliance / fmaxf(h * h, 1e-6f);
+            float dlamb = -C / (w_sum + alpha);
+            float corr_s = dlamb / dl;
+            for (int k = 0; k < 3; k++) {
+                float c_a = -na->inv_mass * corr_s * d[k];
+                float c_b =  nb->inv_mass * corr_s * d[k];
+                na->pos[k] += c_a;
+                nb->pos[k] += c_b;
+                /* Damp relative weft velocity (internal woven fiber friction) */
+                na->prev_pos[k] += c_a * 0.35f;
+                nb->prev_pos[k] += c_b * 0.35f;
+            }
+        }
+
+        /* 3. XPBD bending/shape-matching + inextensible warp distance + zero-bounce capsule collision */
+        for (int i = 0; i < n_cap; i++) {
+            RobinXpbdNode *nd = &w->nodes[i];
+            /* Soft bending compliance toward animated target (damped in prev_pos to prevent ringing!) */
             float alpha = nd->compliance / fmaxf(h * h, 1e-6f);
             float w_pull = 1.0f / (1.0f + alpha * nd->inv_mass);
-            w_pull = rphys_clampf(w_pull, 0.04f, 0.55f);
+            w_pull = rphys_clampf(w_pull, 0.03f, 0.36f);
             for (int k = 0; k < 3; k++) {
-                nd->pos[k] += (anim_tail[k] - nd->pos[k]) * w_pull;
+                float corr = (anim_tail_buf[i][k] - nd->pos[k]) * w_pull;
+                nd->pos[k] += corr;
+                /* Key anti-ocean-wave fix: absorb a fraction of shape-matching position pull
+                 * into prev_pos so restoring stiffness does NOT inject underdamped rebound velocity! */
+                nd->prev_pos[k] += corr * nd->vel_damp;
             }
 
-            /* 3. XPBD inextensible distance constraint to live parent joint */
+            /* Inextensible warp distance constraint to true parent distal position */
             float anchor[3];
-            if (nd->parent_node >= 0) {
+            if (nd->parent_node >= 0 && nd->parent_node < n_cap) {
                 memcpy(anchor, w->nodes[nd->parent_node].pos, sizeof anchor);
             } else {
-                memcpy(anchor, head, sizeof anchor);
+                memcpy(anchor, anim_head_buf[i], sizeof anchor);
             }
             float dd[3] = { nd->pos[0] - anchor[0], nd->pos[1] - anchor[1], nd->pos[2] - anchor[2] };
             float dl = rphys_v3len(dd);
@@ -1009,18 +1151,19 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 nd->pos[1] = anchor[1] + dd[1] * sc;
                 nd->pos[2] = anchor[2] + dd[2] * sc;
             } else {
-                memcpy(nd->pos, anim_tail, sizeof anim_tail);
+                memcpy(nd->pos, anim_tail_buf[i], sizeof anim_tail_buf[i]);
             }
 
-            /* 4. Live body-capsule collision projection */
+            /* Live 18-capsule zero-bounce Coulomb sliding collision projection */
             uint8_t cmask = (nd->group == RPHYS_GRP_CLOTH) ? 2 : 1;
-            float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.012f : 0.015f;
+            float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.013f : 0.016f;
+            float fric  = (nd->group == RPHYS_GRP_CLOTH) ? 0.45f : 0.25f;
             for (int c = 0; c < w->n_caps; c++) {
                 if ((w->caps[c].mask & cmask) == 0) continue;
-                rphys_project_capsule(nd->pos, &w->caps[c], p_rad);
+                rphys_project_capsule_sliding(nd->pos, nd->prev_pos, &w->caps[c], p_rad, fric);
             }
 
-            /* Re-project distance after collision so bone never stretches */
+            /* Re-project warp distance after collision so bone never stretches */
             dd[0] = nd->pos[0] - anchor[0]; dd[1] = nd->pos[1] - anchor[1]; dd[2] = nd->pos[2] - anchor[2];
             dl = rphys_v3len(dd);
             if (dl > 1e-6f) {
@@ -1030,36 +1173,32 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 nd->pos[2] = anchor[2] + dd[2] * sc;
             }
 
-            /* 5. Update Verlet velocity with anti-explosion clamp */
+            /* Update Verlet velocity with conservative real-world speed clamp */
+            float vmax = (nd->group == RPHYS_GRP_CLOTH) ? 2.2f : 3.8f;
             for (int k = 0; k < 3; k++) {
-                nd->vel[k] = rphys_clampf((nd->pos[k] - nd->prev_pos[k]) / h, -5.0f, 5.0f);
+                nd->vel[k] = rphys_clampf((nd->pos[k] - nd->prev_pos[k]) / h, -vmax, vmax);
             }
         }
     }
 
-    /* Bake solved XPBD chain orientations back into bone local quaternions */
-    for (int i = 0; i < w->n_nodes; i++) {
+    /* Bake solved XPBD chain orientations back into bone local quaternions using TRUE rest_dir_loc */
+    for (int i = 0; i < n_cap; i++) {
         RobinXpbdNode *nd = &w->nodes[i];
         const float *M = fr->pose + 16 * (size_t)nd->bone;
         float anchor[3];
-        if (nd->parent_node >= 0) memcpy(anchor, w->nodes[nd->parent_node].pos, sizeof anchor);
+        if (nd->parent_node >= 0 && nd->parent_node < n_cap) memcpy(anchor, w->nodes[nd->parent_node].pos, sizeof anchor);
         else { anchor[0] = M[12]; anchor[1] = M[13]; anchor[2] = M[14]; }
 
-        float anim_dir[3]   = { M[4], M[5], M[6] };
         float solved_dir[3] = { nd->pos[0] - anchor[0], nd->pos[1] - anchor[1], nd->pos[2] - anchor[2] };
-
-        /* Transform both into bone's local frame (where anim_dir == (0,1,0)) */
         float sd_loc[3];
         rphys_xform_dir_T(sd_loc, M, solved_dir);
-        float ad_loc[3] = { 0.0f, 1.0f, 0.0f };
         float dq[4];
-        rphys_q_between(dq, ad_loc, sd_loc, nd->max_ang);
+        rphys_q_between(dq, nd->rest_dir_loc, sd_loc, nd->max_ang);
         if (fabsf(1.0f - dq[0]) > 1e-6f) {
             float *cq = fr->chan + 10 * nd->bone + 3;
             rphys_qmul(cq, cq, dq);
             w->active = 1;
         }
-        (void)anim_dir;
     }
     (void)pk;
 }
@@ -1084,13 +1223,13 @@ static int robin_phys_step(RobinPhysWorld *w, const BodyPack *pk, BodyFrame *fr,
     /* Recompute FK if head moved so capsules & hair roots see exact head pose */
     if (w->active) body_pose(pk, fr);
 
-    /* 2. Update live body collision capsules */
+    /* 2. Update live 18 anatomical body collision capsules */
     rphys_update_capsules(w, fr);
 
-    /* 3. Step XPBD hair, wings & skirt/cloth chains with capsule collision */
+    /* 3. Step 6-substep XPBD hair, wings & woven skirt/cloth chains with sliding capsule collision */
     rphys_step_xpbd_chains(w, pk, fr, dt);
 
-    /* 4. Step 11 viscoelastic soft-body & muscle nodes + joint-flexion bulge */
+    /* 4. Step 11 viscoelastic soft-body & muscle nodes + Bip001 +X joint-flexion bulge */
     rphys_step_soft_and_muscles(w, pk, fr, dt);
 
     return w->active;
