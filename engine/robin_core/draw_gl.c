@@ -699,7 +699,7 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                         float vy = d->body.verts[ids[k]].pos[1];
                         if (vy > tri_max_y) tri_max_y = vy;
                         tri_cx += vx;
-                        if (want_lower && (vy >= 1.285f || (vy >= 0.850f && fabsf(vx) >= 0.148f))) { ok = 0; break; }
+                        if (want_lower && (vy >= 1.090f || (vy >= 0.850f && fabsf(vx) >= 0.175f))) { ok = 0; break; }
                     }
                     if (ok && want_no_feet) {
                         float ankle_y = (tri_cx < 0.0f) ? 0.168f : 0.068f;
