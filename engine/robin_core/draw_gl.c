@@ -157,7 +157,8 @@ struct DrawGL {
     BareBodyMesh body;
     RobinSoftBodyState soft_body;
     GLuint vao_body, vb_body, ib_body, vao_body_lower, ib_body_lower;
-    uint32_t n_body_lower_idx;
+    GLuint vao_body_no_feet, ib_body_no_feet, vao_body_lower_no_feet, ib_body_lower_no_feet;
+    uint32_t n_body_lower_idx, n_body_no_feet_idx, n_body_lower_no_feet_idx;
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
@@ -678,32 +679,50 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
         glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
         glBindVertexArray(0);
-        /* Lower-body-only VAO (y < 0.960 m) for inner_bare mode: zero upper-chest triangles above waist */
-        uint32_t *low_ib = (uint32_t *)malloc((size_t)d->body.n_indices * sizeof(uint32_t));
-        if (low_ib) {
-            uint32_t nl = 0;
-            for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
-                uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t + 1], i2 = d->body.indices[t + 2];
-                if (d->body.verts[i0].pos[1] < 0.960f && d->body.verts[i1].pos[1] < 0.960f && d->body.verts[i2].pos[1] < 0.960f) {
-                    low_ib[nl++] = i0; low_ib[nl++] = i1; low_ib[nl++] = i2;
+        /* Filtered bare-body VAOs:
+         * - lower: y < 1.050 m and |x| < 0.20 m (covers waist behind bodice with zero gap, excludes hanging bare forearms)
+         * - no_feet: omits flat bare feet below ankle straps (y >= 0.145 right / y >= 0.170 left) when high heels are ON
+         */
+        uint32_t *tmp_ib = (uint32_t *)malloc((size_t)d->body.n_indices * sizeof(uint32_t));
+        if (tmp_ib) {
+            for (int variant = 0; variant < 3; variant++) {
+                int want_lower   = (variant == 0 || variant == 2);
+                int want_no_feet = (variant == 1 || variant == 2);
+                uint32_t nc = 0;
+                for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
+                    uint32_t ids[3] = { d->body.indices[t], d->body.indices[t + 1], d->body.indices[t + 2] };
+                    int ok = 1;
+                    for (int k = 0; k < 3; k++) {
+                        float vx = d->body.verts[ids[k]].pos[0];
+                        float vy = d->body.verts[ids[k]].pos[1];
+                        if (want_lower && (vy >= 1.050f || fabsf(vx) >= 0.200f)) { ok = 0; break; }
+                        if (want_no_feet) {
+                            float ankle_y = (vx < 0.0f) ? 0.160f : 0.180f;
+                            if (vy < ankle_y) { ok = 0; break; }
+                        }
+                    }
+                    if (ok) { tmp_ib[nc++] = ids[0]; tmp_ib[nc++] = ids[1]; tmp_ib[nc++] = ids[2]; }
+                }
+                if (nc > 0) {
+                    GLuint *out_vao = (variant == 0) ? &d->vao_body_lower : (variant == 1 ? &d->vao_body_no_feet : &d->vao_body_lower_no_feet);
+                    GLuint *out_ib  = (variant == 0) ? &d->ib_body_lower  : (variant == 1 ? &d->ib_body_no_feet  : &d->ib_body_lower_no_feet);
+                    uint32_t *out_n = (variant == 0) ? &d->n_body_lower_idx : (variant == 1 ? &d->n_body_no_feet_idx : &d->n_body_lower_no_feet_idx);
+                    *out_n = nc;
+                    *out_ib = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)nc * sizeof(uint32_t)), tmp_ib, GL_STATIC_DRAW);
+                    glGenVertexArrays(1, out_vao);
+                    glBindVertexArray(*out_vao);
+                    glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, *out_ib);
+                    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
+                    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
+                    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 52, (const void *)24);
+                    glEnableVertexAttribArray(3); glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 52, (const void *)36);
+                    glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
+                    glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
+                    glBindVertexArray(0);
                 }
             }
-            if (nl > 0) {
-                d->n_body_lower_idx = nl;
-                d->ib_body_lower = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)nl * sizeof(uint32_t)), low_ib, GL_STATIC_DRAW);
-                glGenVertexArrays(1, &d->vao_body_lower);
-                glBindVertexArray(d->vao_body_lower);
-                glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_body_lower);
-                glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
-                glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
-                glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 52, (const void *)24);
-                glEnableVertexAttribArray(3); glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, 52, (const void *)36);
-                glEnableVertexAttribArray(4); glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 52, (const void *)44);
-                glEnableVertexAttribArray(5); glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, 52, (const void *)48);
-                glBindVertexArray(0);
-            }
-            free(low_ib);
+            free(tmp_ib);
         } glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
@@ -944,6 +963,10 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_body) glDeleteVertexArrays(1, &d->vao_body);
     if (d->vao_body_lower) glDeleteVertexArrays(1, &d->vao_body_lower);
     if (d->ib_body_lower) glDeleteBuffers(1, &d->ib_body_lower);
+    if (d->vao_body_no_feet) glDeleteVertexArrays(1, &d->vao_body_no_feet);
+    if (d->ib_body_no_feet) glDeleteBuffers(1, &d->ib_body_no_feet);
+    if (d->vao_body_lower_no_feet) glDeleteVertexArrays(1, &d->vao_body_lower_no_feet);
+    if (d->ib_body_lower_no_feet) glDeleteBuffers(1, &d->ib_body_lower_no_feet);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
@@ -1164,8 +1187,16 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     int draw_body = (hide_clothes && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     int draw_feet = (!draw_body && d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
     int use_lower_body = (draw_body && !d->outer_hidden && d->vao_body_lower && d->n_body_lower_idx > 0);
-    GLuint   body_vao  = use_lower_body ? d->vao_body_lower  : d->vao_body;
-    uint32_t body_nidx = use_lower_body ? d->n_body_lower_idx : d->body.n_indices;
+    int omit_bare_feet = (draw_body && !d->shoes_hidden && !d->inner_bare);
+    GLuint   body_vao  = d->vao_body;
+    uint32_t body_nidx = d->body.n_indices;
+    if (use_lower_body && omit_bare_feet && d->vao_body_lower_no_feet && d->n_body_lower_no_feet_idx > 0) {
+        body_vao = d->vao_body_lower_no_feet; body_nidx = d->n_body_lower_no_feet_idx;
+    } else if (use_lower_body) {
+        body_vao = d->vao_body_lower; body_nidx = d->n_body_lower_idx;
+    } else if (omit_bare_feet && d->vao_body_no_feet && d->n_body_no_feet_idx > 0) {
+        body_vao = d->vao_body_no_feet; body_nidx = d->n_body_no_feet_idx;
+    }
 
     if (draw_feet && !d->feet_vb_valid) {
         bare_feet_skin(&d->feet, pk, fr, d->dyn_cpu);
