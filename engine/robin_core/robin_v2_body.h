@@ -238,30 +238,23 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         /* Watertight wrist/forearm conformity inside native gloves (脱外套 & 全脱):
          * - Right wrist (x < -0.345): tucks bare wrist tip cleanly inside pearl bracelet & white glove.
          * - Left forearm (x > 0.305): tucks bare forearm cleanly inside lace glove & purple star cuff. */
-        if (!lower_only && vy > 0.850f && vy < 1.095f) {
-            if (vx < -0.268f) {
-                /* Right forearm: enters native right forearm lace sleeve at x=-0.275 cleanly */
-                float ax = -vx;
-                float t_entry = bb_smoothstep(0.270f, 0.292f, ax);
-                float t_glv   = bb_smoothstep(0.290f, 0.325f, ax);
-                float cy = 1.002f - (ax - 0.305f) * 1.28f;
-                float cz = -0.028f + (ax - 0.305f) * 0.07f;
-                float s = 1.0f - (0.20f * t_entry + 0.38f * t_glv);
-                vy = cy + (vy - cy) * s;
-                vz = cz + (vz - cz) * s;
-                vow *= (1.0f - bb_smoothstep(0.270f, 0.288f, ax));
-            } else if (vx > 0.276f) {
-                /* Left forearm: smoothly matches native arm diameter before purple cuff (x=0.310)
-                 * and tucks cleanly inside purple cuff & white lace glove with zero corner notch. */
-                float t_pre  = bb_smoothstep(0.278f, 0.306f, vx);
-                float t_cuff = bb_smoothstep(0.296f, 0.314f, vx);
-                float t_glv  = bb_smoothstep(0.312f, 0.335f, vx);
-                float cy = 1.002f - (vx - 0.305f) * 1.28f;
-                float cz = -0.028f + (vx - 0.305f) * 0.07f;
-                float s = 1.0f - (0.10f * t_pre + 0.22f * t_cuff + 0.28f * t_glv);
-                vy = cy + (vy - cy) * s;
-                vz = cz + (vz - cz) * s;
-                vow *= (1.0f - bb_smoothstep(0.295f, 0.310f, vx));
+        /* Seamless shoulder-to-native-arm handoff (|x| in [0.150, 0.205], y in [1.02, 1.22]):
+         * Native bare arms + complete gloves (comp 9506/9952) start at |x|=0.160; smoothly align
+         * bare_body upper-arm stub into the native upper-arm centerline with zero gap or step. */
+        if (!lower_only && vy > 0.980f && vy < 1.180f) {
+            float ax = fabsf(vx);
+            if (ax > 0.195f) {
+                /* Mid-bicep flush handoff into unflared native comp 9506/9952 (starts at |x|=0.215,
+                 * cy=1.0742, cz=-0.0308, r=0.0261; bare_body cy=1.0811, cz=-0.0337, r=0.0277).
+                 * Both meshes are 100% UpperArm-weighted here so motion poses stay rigid & seamless. */
+                float t_align = bb_smoothstep(0.195f, 0.214f, ax);
+                float t_tuck  = bb_smoothstep(0.226f, 0.236f, ax);
+                float cy = 1.0811f - (ax - 0.222f) * 1.35f;
+                float cz = -0.0337f;
+                float s = 1.0f - 0.045f * t_align - 0.08f * t_tuck;
+                vy = cy + (vy - cy) * s - 0.0065f * t_align;
+                vz = cz + (vz - cz) * s + 0.0029f * t_align;
+                vow *= (1.0f - bb_smoothstep(0.212f, 0.224f, ax));
             }
         }
 

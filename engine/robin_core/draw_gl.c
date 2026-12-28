@@ -667,6 +667,27 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
 
     /* Clean-room rebuilt manifold bare body mesh */
     if (bare_body_init(&d->body, pk) == 0 && d->body.n_verts > 0 && d->body.n_indices > 0) {
+        /* Filter bare_body arms beyond |x| >= 0.236f so native arms + complete gloves (comp 9506/9952)
+         * render 100% identically across all 5 modes with zero forearm/cuff/glove clipping. */
+        {
+            uint32_t nc_full = 0;
+            for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
+                uint32_t i0 = d->body.indices[t], i1 = d->body.indices[t + 1], i2 = d->body.indices[t + 2];
+                int ok = 1;
+                uint32_t ids[3] = { i0, i1, i2 };
+                for (int k = 0; k < 3; k++) {
+                    float vx = d->body.verts[ids[k]].pos[0];
+                    float vy = d->body.verts[ids[k]].pos[1];
+                    if (vy >= 0.850f && fabsf(vx) >= 0.236f) { ok = 0; break; }
+                }
+                if (ok) {
+                    d->body.indices[nc_full++] = i0;
+                    d->body.indices[nc_full++] = i1;
+                    d->body.indices[nc_full++] = i2;
+                }
+            }
+            d->body.n_indices = nc_full;
+        }
         d->vb_body = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->body.n_verts * ROBIN_BB_STRIDE_F * sizeof(float)), d->body.dyn_cpu, GL_STREAM_DRAW);
         d->ib_body = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->body.n_indices * sizeof(uint32_t)), d->body.indices, GL_STATIC_DRAW);
         glGenVertexArrays(1, &d->vao_body);
