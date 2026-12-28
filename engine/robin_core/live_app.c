@@ -164,6 +164,71 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
         }
     }
 
+    /* Smooth head + neck follow for finger-tap AND front-camera face/eye tracking (works on raw clips too!) */
+    {
+        float goal_y = (a->t < a->look_ov_until) ? a->look_yaw_ov   : 0.0f;
+        float goal_p = (a->t < a->look_ov_until) ? a->look_pitch_ov : 0.0f;
+        float k_l = 1.0f - expf((float)(-fmax(dt, 0.016) * 8.5));
+        a->cur_look_yaw   += (goal_y - a->cur_look_yaw)   * k_l;
+        a->cur_look_pitch += (goal_p - a->cur_look_pitch) * k_l;
+        if (fabsf(a->cur_look_yaw) > 1e-3f || fabsf(a->cur_look_pitch) > 1e-3f) {
+            const float *M = a->view.cam;
+            float cam_r[3] = { M[0], M[1], M[2] };
+            float cam_u[3] = { M[4], M[5], M[6] };
+            const char *gaze_bones[2] = { "Bip001 Neck", "Bip001 Head" };
+            const float gaze_w[2]     = { 0.28f,         0.52f };
+            for (int gi = 0; gi < 2; gi++) {
+                int gb = body_find_bone(a->pk, gaze_bones[gi]);
+                if (gb < 0) continue;
+                float bw[16];
+                body_bone_world(a->pk, &a->fr, gb, bw);
+                /* Local yaw axis (camera up) & pitch axis (camera right) */
+                float ax_y[3] = {
+                    bw[0]*cam_u[0] + bw[1]*cam_u[1] + bw[2]*cam_u[2],
+                    bw[4]*cam_u[0] + bw[5]*cam_u[1] + bw[6]*cam_u[2],
+                    bw[8]*cam_u[0] + bw[9]*cam_u[1] + bw[10]*cam_u[2]
+                };
+                float ax_p[3] = {
+                    bw[0]*cam_r[0] + bw[1]*cam_r[1] + bw[2]*cam_r[2],
+                    bw[4]*cam_r[0] + bw[5]*cam_r[1] + bw[6]*cam_r[2],
+                    bw[8]*cam_r[0] + bw[9]*cam_r[1] + bw[10]*cam_r[2]
+                };
+                float qy[4], qp[4];
+                q_from_axis_ang(qy, ax_y, -a->cur_look_yaw * gaze_w[gi]);
+                q_from_axis_ang(qp, ax_p,  a->cur_look_pitch * gaze_w[gi]);
+                float *cq = a->fr.chan + 10 * gb + 3;
+                q_mul4(cq, cq, qy);
+                q_mul4(cq, cq, qp);
+                touched = 1;
+            }
+            /* Also subtly turn left/right eye bones when present */
+            const char *eye_bones[2] = { "Eye_L", "Eye_R" };
+            for (int ei = 0; ei < 2; ei++) {
+                int eb = body_find_bone(a->pk, eye_bones[ei]);
+                if (eb < 0) continue;
+                float bw[16];
+                body_bone_world(a->pk, &a->fr, eb, bw);
+                float ax_y[3] = {
+                    bw[0]*cam_u[0] + bw[1]*cam_u[1] + bw[2]*cam_u[2],
+                    bw[4]*cam_u[0] + bw[5]*cam_u[1] + bw[6]*cam_u[2],
+                    bw[8]*cam_u[0] + bw[9]*cam_u[1] + bw[10]*cam_u[2]
+                };
+                float ax_p[3] = {
+                    bw[0]*cam_r[0] + bw[1]*cam_r[1] + bw[2]*cam_r[2],
+                    bw[4]*cam_r[0] + bw[5]*cam_r[1] + bw[6]*cam_r[2],
+                    bw[8]*cam_r[0] + bw[9]*cam_r[1] + bw[10]*cam_r[2]
+                };
+                float qy[4], qp[4];
+                q_from_axis_ang(qy, ax_y, -a->cur_look_yaw * 0.28f);
+                q_from_axis_ang(qp, ax_p,  a->cur_look_pitch * 0.22f);
+                float *cq = a->fr.chan + 10 * eb + 3;
+                q_mul4(cq, cq, qy);
+                q_mul4(cq, cq, qp);
+                touched = 1;
+            }
+        }
+    }
+
     if (touched) {
         body_pose(a->pk, &a->fr);
         live_place(a, &a->fr, 0);
@@ -522,9 +587,9 @@ void live_app_set_look(LiveApp *a, float yaw_rad, float pitch_rad) {
         a->look_yaw_ov = 0.0f;
         a->look_pitch_ov = 0.0f;
     } else {
-        a->look_yaw_ov = yaw_rad;
-        a->look_pitch_ov = pitch_rad;
-        a->look_ov_until = a->t + 2.5;
+        a->look_yaw_ov   = (yaw_rad   > 0.72f ? 0.72f : (yaw_rad   < -0.72f ? -0.72f : yaw_rad));
+        a->look_pitch_ov = (pitch_rad > 0.48f ? 0.48f : (pitch_rad < -0.48f ? -0.48f : pitch_rad));
+        a->look_ov_until = a->t + 2.8;
     }
     a->dirty = 1;
 }

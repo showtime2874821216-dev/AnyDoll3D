@@ -48,6 +48,7 @@ typedef struct LiveApp {
     float sole, top, ground, th, off[3];
     int in_place, look_cam, blinks, mouth_on;
     float look_yaw_ov, look_pitch_ov;
+    float cur_look_yaw, cur_look_pitch;
     double look_ov_until;
     uint32_t brng;
     double t, cam_t, next_blink, mouth_t0;

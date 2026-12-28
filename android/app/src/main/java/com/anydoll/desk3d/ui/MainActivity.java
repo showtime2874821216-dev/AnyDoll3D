@@ -35,6 +35,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.anydoll.desk3d.engine.DollGlRenderer;
+import com.anydoll.desk3d.engine.FrontCameraEyeTracker;
 import com.anydoll.desk3d.engine.NativeDollEngine;
 import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
@@ -76,6 +77,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private PoseGizmoOverlay gizmoOverlay;
     private SensorManager sensorManager;
     private Sensor gravitySensor;
+    private FrontCameraEyeTracker eyeTracker;
+    private boolean eyeTrackEnabled = false;
+    private static final int REQ_CAMERA_EYE_TRACK = 9001;
     private final ExecutorService ioExec = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
 
@@ -792,6 +796,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     },
                     "桌面双击: " + doubleTapName(options.wpDoubleTapAction), () -> options.wpDoubleTapAction = (options.wpDoubleTapAction + 1) % 3
             );
+            addSettingToggleRow(
+                    "👁 前摄眼动头动: " + (eyeTrackEnabled ? "开" : "关"), this::toggleEyeTracking,
+                    "👁 视线回正", () -> { if (renderer != null) renderer.setLook(0f, 0f); showFeedback("👁 眼神与头部已回正"); }
+            );
         }
     }
 
@@ -1171,6 +1179,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     @Override
     protected void onResume() {
+        if (eyeTrackEnabled && eyeTracker != null && !eyeTracker.isRunning()) {
+            eyeTracker.start();
+        }
         super.onResume();
         if (glView != null) glView.onResume();
         if (interactMode == MODE_POSE && hudVisible) uiHandler.post(gizmoRefreshTask);
@@ -1181,6 +1192,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     @Override
     protected void onPause() {
+        if (eyeTracker != null && eyeTracker.isRunning()) eyeTracker.stop();
         uiHandler.removeCallbacks(gizmoRefreshTask);
         if (sensorManager != null) sensorManager.unregisterListener(this);
         if (glView != null) glView.onPause();
@@ -1523,5 +1535,51 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 })
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    private void toggleEyeTracking() {
+        if (eyeTrackEnabled) {
+            eyeTrackEnabled = false;
+            if (eyeTracker != null) eyeTracker.stop();
+            if (renderer != null) renderer.setLook(0f, 0f);
+            showFeedback("👁 已关闭前摄眼动头动追踪");
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CAMERA_EYE_TRACK);
+            return;
+        }
+        startEyeTrackingInternal();
+    }
+
+    private void startEyeTrackingInternal() {
+        if (eyeTracker == null) {
+            eyeTracker = new FrontCameraEyeTracker(this, (yaw, pitch) -> {
+                if (renderer != null && eyeTrackEnabled) {
+                    renderer.setLook(yaw, pitch);
+                }
+            });
+        }
+        if (eyeTracker.start()) {
+            eyeTrackEnabled = true;
+            showFeedback("👁 已开启前摄眼动头动追踪（眼神与头部实时跟随）");
+        } else {
+            eyeTrackEnabled = false;
+            showFeedback("⚠ 当前设备前摄不支持硬件人脸追踪");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA_EYE_TRACK) {
+            if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                startEyeTrackingInternal();
+                refreshSheetContent();
+            } else {
+                eyeTrackEnabled = false;
+                showFeedback("⚠ 需要相机权限才能开启前摄眼动追踪");
+            }
+        }
     }
 }
