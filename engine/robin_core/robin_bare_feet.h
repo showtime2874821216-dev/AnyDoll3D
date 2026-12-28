@@ -89,7 +89,8 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         if (v->blush > 1.0f) v->blush = 1.0f;
 
         /* Watertight seam: match Robin's exact 0.502 outline width across calf/ankle, delicate 0.28 on toes */
-        v->ow = 0.502f + (0.380f - 0.502f) * v->blush;
+        float toe_ow = bf_smoothstep(0.065f, 0.098f, pz) * (1.0f - bf_smoothstep(0.028f, 0.052f, py));
+        v->ow = 0.502f + (0.140f - 0.502f) * toe_ow;
 
         int is_left = (px >= 0.0f);
         int bc = is_left ? b_lc : b_rc;

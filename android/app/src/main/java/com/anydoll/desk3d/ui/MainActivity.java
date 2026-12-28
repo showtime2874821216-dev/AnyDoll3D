@@ -541,6 +541,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             tip.setPadding(0, 0, 0, dp(6));
             sheetBody.addView(tip);
 
+            HorizontalScrollView undressHs = new HorizontalScrollView(this);
+            undressHs.setHorizontalScrollBarEnabled(false);
             LinearLayout undressRow = new LinearLayout(this);
             undressRow.setOrientation(LinearLayout.HORIZONTAL);
             TextView btnShoes = makeChip("脱鞋露足", 0xFF6B213A, 0xFFFFD6E0);
@@ -552,13 +554,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
             TextView btnSkirt = makeChip("脱裙子", 0xFF6B213A, 0xFFFFD6E0);
             btnSkirt.setOnClickListener(v -> applyUndressPreset("skirt"));
             addRightMargin(undressRow, btnSkirt, dp(4));
+            TextView btnInnerBare = makeChip("脱鞋+裙内裸", 0xFF7A1F4A, 0xFFFFD6E8);
+            btnInnerBare.setOnClickListener(v -> applyUndressPreset("inner_bare"));
+            addRightMargin(undressRow, btnInnerBare, dp(4));
             TextView btnFull = makeChip("全脱", 0xFF8B1A3A, 0xFFFFFFFF);
             btnFull.setOnClickListener(v -> applyUndressPreset("full"));
             addRightMargin(undressRow, btnFull, dp(4));
             TextView btnRestore = makeChip("还原服装", 0xFF1F6FEB, 0xFFFFFFFF);
             btnRestore.setOnClickListener(v -> restoreAllClothes());
             undressRow.addView(btnRestore);
-            addBottomMargin(sheetBody, undressRow, dp(8));
+            undressHs.addView(undressRow);
+            addBottomMargin(sheetBody, undressHs, dp(8));
 
             TextView rstAll = makeActionRowBtn("↺ 恢复全部图层显示", 0xFF1F6FEB);
             rstAll.setOnClickListener(v -> {
@@ -567,6 +573,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.hideClothes = false;
                 options.hideOuter = false;
                 options.hideSkirt = false;
+                options.innerBare = false;
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
@@ -612,6 +619,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     if (pname != null && pname.contains("裙子")) {
                         options.hideSkirt = !nextVis;
                         options.hideClothes = options.hideOuter && options.hideSkirt;
+                        ModelLibraryManager.saveOptions(this, options);
+                    }
+                    if (pname != null && pname.contains("裙内打底")) {
+                        options.innerBare = !nextVis;
+                        if (options.innerBare) {
+                            options.hideShoes = true;
+                            options.hideOuter = false;
+                            options.hideSkirt = false;
+                            options.hideClothes = false;
+                        }
                         ModelLibraryManager.saveOptions(this, options);
                     }
                     refreshSheetContent();
@@ -1259,33 +1276,49 @@ public final class MainActivity extends Activity implements SensorEventListener 
             options.hideClothes = true;
             options.hideOuter = true;
             options.hideSkirt = true;
-            if (renderer.getPartCount() > 3) {
+            options.innerBare = false;
+            if (renderer.getPartCount() > 4) {
+                renderer.setPartVisible(renderer.getPartCount() - 5, false);
                 renderer.setPartVisible(renderer.getPartCount() - 4, false);
                 renderer.setPartVisible(renderer.getPartCount() - 3, false);
                 renderer.setPartVisible(renderer.getPartCount() - 2, false);
-                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+                renderer.setPartVisible(renderer.getPartCount() - 1, true);
             }
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("已切换裸体素体：原版头/饰件/双手手套完整保留（同步至动态壁纸）");
         } else if ("shoes".equals(preset)) {
             options.hideShoes = true;
-            if (renderer.getPartCount() > 3) renderer.setPartVisible(renderer.getPartCount() - 4, false);
+            if (renderer.getPartCount() > 4) renderer.setPartVisible(renderer.getPartCount() - 5, false);
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("✓ 已脱鞋露出双足（同步至动态壁纸）");
         } else if ("outer".equals(preset)) {
             options.hideOuter = true;
-            if (renderer.getPartCount() > 3) {
-                renderer.setPartVisible(renderer.getPartCount() - 2, false);
+            if (renderer.getPartCount() > 4) {
+                renderer.setPartVisible(renderer.getPartCount() - 3, false);
             }
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("已隐藏外套图层（同步至动态壁纸）");
         } else if ("skirt".equals(preset)) {
             options.hideSkirt = true;
-            if (renderer.getPartCount() > 3) {
-                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+            if (renderer.getPartCount() > 4) {
+                renderer.setPartVisible(renderer.getPartCount() - 2, false);
             }
             ModelLibraryManager.saveOptions(this, options);
             showFeedback("已脱下裙摆，保留原版高腰裙腰遮住腰口（全脱才是完整素体）");
+        } else if ("inner_bare".equals(preset)) {
+            options.hideShoes = true;
+            options.hideClothes = false;
+            options.hideOuter = false;
+            options.hideSkirt = false;
+            options.innerBare = true;
+            if (renderer.getPartCount() > 4) {
+                renderer.setPartVisible(renderer.getPartCount() - 3, true);
+                renderer.setPartVisible(renderer.getPartCount() - 2, true);
+                renderer.setPartVisible(renderer.getPartCount() - 5, false);
+                renderer.setPartVisible(renderer.getPartCount() - 1, false);
+            }
+            ModelLibraryManager.saveOptions(this, options);
+            showFeedback("✓ 已切换脱鞋+裙内裸体（外衣与裙摆保留，同步至动态壁纸）");
         } else {
             showFeedback("已隐藏 " + hidden + " 层相关服装");
         }
@@ -1298,6 +1331,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         options.hideClothes = false;
         options.hideOuter = false;
         options.hideSkirt = false;
+        options.innerBare = false;
         ModelLibraryManager.saveOptions(this, options);
         showFeedback("已还原全部服装与鞋子");
         if (activeSheet == SHEET_PARTS) refreshSheetContent();

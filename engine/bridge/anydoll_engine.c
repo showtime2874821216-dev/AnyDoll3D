@@ -84,6 +84,7 @@ struct AnyDollEngine {
     int      robin_clothes_hidden;
     int      robin_outer_hidden;
     int      robin_skirt_hidden;
+    int      robin_inner_bare;
     RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
     int      n_robin_actions;
 
@@ -390,6 +391,7 @@ int anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char 
                                      e->width, e->height, init_tier, NULL, err, errlen);
         if (!e->robin_gl) return -1;
         draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+        draw_gl_set_inner_bare(e->robin_gl, e->robin_inner_bare);
         apply_robin_bg(e);
         apply_quality_internal(e);
         live_app_resize(&e->robin_app, (double)e->width / (double)e->height);
@@ -1243,7 +1245,7 @@ void anydoll_set_paused(AnyDollEngine *e, int paused) {
 
 int anydoll_part_count(const AnyDollEngine *e) {
     if (!e) return 0;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 4;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK) return (int)e->robin_pk.n_materials + 5;
     if (e->mode == ANYDOLL_MODE_UNIVERSAL)  return (int)e->uni_model.n_materials;
     return 0;
 }
@@ -1261,6 +1263,8 @@ const char *anydoll_part_name(const AnyDollEngine *e, int idx) {
             return "外套 (关闭可脱外套露上身素体)";
         if ((uint32_t)idx == e->robin_pk.n_materials + 3)
             return "裙子 (关闭可脱裙露腰腹与大腿)";
+        if ((uint32_t)idx == e->robin_pk.n_materials + 4)
+            return "裙内打底 (关闭脱鞋保留裙装，仅内部裸体)";
     }
     if (e->mode == ANYDOLL_MODE_UNIVERSAL && (uint32_t)idx < e->uni_model.n_materials)
         return e->uni_model.materials[idx].name;
@@ -1278,6 +1282,8 @@ int anydoll_part_visible(const AnyDollEngine *e, int idx) {
             return e->robin_gl ? draw_gl_outer_visible(e->robin_gl) : (e->robin_outer_hidden ? 0 : 1);
         if ((uint32_t)idx == e->robin_pk.n_materials + 3)
             return e->robin_gl ? draw_gl_skirt_visible(e->robin_gl) : (e->robin_skirt_hidden ? 0 : 1);
+        if ((uint32_t)idx == e->robin_pk.n_materials + 4)
+            return e->robin_gl ? (draw_gl_inner_bare(e->robin_gl) ? 0 : 1) : (e->robin_inner_bare ? 0 : 1);
         if (e->robin_gl) return draw_gl_mat_visible(e->robin_gl, idx);
         return 1;
     }
@@ -1299,7 +1305,11 @@ void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
             e->robin_outer_hidden = visible ? 0 : 1;
             e->robin_skirt_hidden = visible ? 0 : 1;
             if (!visible) e->robin_shoes_hidden = 1;
-            if (e->robin_gl) draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+            else e->robin_inner_bare = 0;
+            if (e->robin_gl) {
+                draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+                draw_gl_set_inner_bare(e->robin_gl, e->robin_inner_bare);
+            }
             e->robin_app.dirty = 1;
             return;
         }
@@ -1316,6 +1326,21 @@ void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
             e->robin_clothes_hidden = (e->robin_outer_hidden && e->robin_skirt_hidden) ? 1 : 0;
             if (e->robin_clothes_hidden) e->robin_shoes_hidden = 1;
             if (e->robin_gl) draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+            e->robin_app.dirty = 1;
+            return;
+        }
+        if ((uint32_t)idx == e->robin_pk.n_materials + 4) {
+            e->robin_inner_bare = visible ? 0 : 1;
+            if (e->robin_inner_bare) {
+                e->robin_shoes_hidden = 1;
+                e->robin_outer_hidden = 0;
+                e->robin_skirt_hidden = 0;
+                e->robin_clothes_hidden = 0;
+            }
+            if (e->robin_gl) {
+                draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
+                draw_gl_set_inner_bare(e->robin_gl, e->robin_inner_bare);
+            }
             e->robin_app.dirty = 1;
             return;
         }

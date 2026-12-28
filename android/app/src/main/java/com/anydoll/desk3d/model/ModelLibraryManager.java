@@ -156,6 +156,7 @@ public final class ModelLibraryManager {
         public boolean hideClothes = false;
         public boolean hideOuter = false;
         public boolean hideSkirt = false;
+        public boolean innerBare = false;
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -191,6 +192,7 @@ public final class ModelLibraryManager {
         o.hideClothes = p.getBoolean("hide_clothes", false);
         o.hideOuter = p.getBoolean("hide_outer", false);
         o.hideSkirt = p.getBoolean("hide_skirt", false);
+        o.innerBare = p.getBoolean("inner_bare", false);
         return o;
     }
 
@@ -223,6 +225,7 @@ public final class ModelLibraryManager {
                 .putBoolean("hide_clothes", o.hideClothes)
                 .putBoolean("hide_outer", o.hideOuter)
                 .putBoolean("hide_skirt", o.hideSkirt)
+                .putBoolean("inner_bare", o.innerBare)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

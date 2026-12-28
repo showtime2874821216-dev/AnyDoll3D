@@ -141,14 +141,16 @@ struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid, feet_vb_valid, body_vb_valid;
     float bg_rgba[4], render_scale, sharpen;
-    int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden;
+    int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden, inner_bare;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vao_bare[2], vao_nude[2], vb_static, vb_dyn;
     GLuint vao_no_outer[2], vao_no_outer_bare[2], vao_no_skirt[2], vao_no_skirt_bare[2];
+    GLuint vao_inner_bare[2];
     GLuint ib, ib_shell, ib_bare, ib_shell_bare, ib_nude, ib_shell_nude;
     GLuint ib_no_outer, ib_shell_no_outer, ib_no_outer_bare, ib_shell_no_outer_bare;
     GLuint ib_no_skirt, ib_shell_no_skirt, ib_no_skirt_bare, ib_shell_no_skirt_bare;
+    GLuint ib_inner_bare, ib_shell_inner_bare;
     GLuint ubo_frame, ubo_mats[ROBIN_MAX_MAT];
     BareFeetMesh feet;
     GLuint vao_feet, vb_feet, ib_feet;
@@ -610,6 +612,7 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         build_outfit_ibs(pk, &d->sc, sh_alloc, ib_cpu, sh_cpu, vt_ok, 1, 0, 0, &d->ib_no_outer_bare, &d->ib_shell_no_outer_bare);
         build_outfit_ibs(pk, &d->sc, sh_alloc, ib_cpu, sh_cpu, vt_ok, 0, 1, 1, &d->ib_no_skirt,      &d->ib_shell_no_skirt);
         build_outfit_ibs(pk, &d->sc, sh_alloc, ib_cpu, sh_cpu, vt_ok, 0, 1, 0, &d->ib_no_skirt_bare, &d->ib_shell_no_skirt_bare);
+        build_outfit_ibs(pk, &d->sc, sh_alloc, ib_cpu, sh_cpu, vt_ok, 1, 1, 0, &d->ib_inner_bare,    &d->ib_shell_inner_bare);
         free(vt_ok);
     }
 
@@ -636,6 +639,9 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         glGenVertexArrays(2, d->vao_no_skirt_bare);
         setup_mesh_vao(d->vao_no_skirt_bare[0], d->vb_static, d->vb_dyn, d->ib_no_skirt_bare);
         setup_mesh_vao(d->vao_no_skirt_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_no_skirt_bare);
+        glGenVertexArrays(2, d->vao_inner_bare);
+        setup_mesh_vao(d->vao_inner_bare[0], d->vb_static, d->vb_dyn, d->ib_inner_bare);
+        setup_mesh_vao(d->vao_inner_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_inner_bare);
     }
 
     /* High-poly welded watertight anime bare feet (stitched directly onto Robin's exact calf loops) */
@@ -895,14 +901,16 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
     GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve};
-    GLuint bufs[21] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
+    GLuint bufs[23] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
                        d->ib_nude, d->ib_shell_nude, d->vb_feet, d->ib_feet, d->vb_body, d->ib_body,
                        d->ib_no_outer, d->ib_shell_no_outer, d->ib_no_outer_bare, d->ib_shell_no_outer_bare,
-                       d->ib_no_skirt, d->ib_shell_no_skirt, d->ib_no_skirt_bare, d->ib_shell_no_skirt_bare};
-    glDeleteSamplers(5, samps); glDeleteBuffers(21, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
+                       d->ib_no_skirt, d->ib_shell_no_skirt, d->ib_no_skirt_bare, d->ib_shell_no_skirt_bare,
+                       d->ib_inner_bare, d->ib_shell_inner_bare};
+    glDeleteSamplers(5, samps); glDeleteBuffers(23, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
     glDeleteVertexArrays(3, d->vao); glDeleteVertexArrays(2, d->vao_bare); glDeleteVertexArrays(2, d->vao_nude);
     glDeleteVertexArrays(2, d->vao_no_outer); glDeleteVertexArrays(2, d->vao_no_outer_bare);
     glDeleteVertexArrays(2, d->vao_no_skirt); glDeleteVertexArrays(2, d->vao_no_skirt_bare);
+    glDeleteVertexArrays(2, d->vao_inner_bare);
     if (d->vao_feet) glDeleteVertexArrays(1, &d->vao_feet);
     if (d->vao_body) glDeleteVertexArrays(1, &d->vao_body);
     bare_feet_free(&d->feet);
@@ -1053,6 +1061,21 @@ void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skir
     if (d->clothes_hidden) d->shoes_hidden = 1;
     d->shadow_valid = 0;
 }
+
+void draw_gl_set_inner_bare(DrawGL *d, int inner_bare)
+{
+    if (!d) return;
+    d->inner_bare = inner_bare ? 1 : 0;
+    if (d->inner_bare) d->shoes_hidden = 1;
+    d->shadow_valid = 0;
+    d->feet_vb_valid = 0;
+    d->body_vb_valid = 0;
+}
+
+int draw_gl_inner_bare(const DrawGL *d)
+{
+    return d ? d->inner_bare : 0;
+}
 int draw_gl_outer_visible(const DrawGL *d)
 {
     return (!d || !d->outer_hidden) ? 1 : 0;
@@ -1096,7 +1119,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->has_vb = 1; d->shadow_valid = 0; d->feet_vb_valid = 0; d->body_vb_valid = 0;
     }
 
-    int hide_clothes = d->clothes_hidden || d->outer_hidden || d->skirt_hidden;
+    int hide_clothes = d->clothes_hidden || d->outer_hidden || d->skirt_hidden || d->inner_bare;
     int draw_body = (hide_clothes && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     int draw_feet = (!draw_body && d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
 
@@ -1136,7 +1159,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     GLuint main_vao  = d->vao[0];
     GLuint shell_vao = d->vao[1];
     if (draw_body) {
-        if (d->outer_hidden && !d->skirt_hidden && d->vao_no_outer[0]) {
+        if (!d->outer_hidden && !d->skirt_hidden && d->inner_bare && d->vao_inner_bare[0]) {
+            main_vao  = d->vao_inner_bare[0];
+            shell_vao = d->vao_inner_bare[1];
+        } else if (d->outer_hidden && !d->skirt_hidden && d->vao_no_outer[0]) {
             main_vao  = d->shoes_hidden ? d->vao_no_outer_bare[0] : d->vao_no_outer[0];
             shell_vao = d->shoes_hidden ? d->vao_no_outer_bare[1] : d->vao_no_outer[1];
         } else if (!d->outer_hidden && d->skirt_hidden && d->vao_no_skirt[0]) {

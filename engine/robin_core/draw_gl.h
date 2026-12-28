@@ -37,6 +37,8 @@ int  draw_gl_shoes_visible(const DrawGL *d);
 void draw_gl_set_clothes_visible(DrawGL *d, int visible);
 int  draw_gl_clothes_visible(const DrawGL *d);
 void draw_gl_set_outfit(DrawGL *d, int hide_shoes, int hide_outer, int hide_skirt);
+void draw_gl_set_inner_bare(DrawGL *d, int inner_bare);
+int  draw_gl_inner_bare(const DrawGL *d);
 int  draw_gl_outer_visible(const DrawGL *d);
 int  draw_gl_skirt_visible(const DrawGL *d);
 
