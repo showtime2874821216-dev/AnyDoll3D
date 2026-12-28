@@ -179,7 +179,7 @@ static void bare_body_free(BareBodyMesh *m)
 
 static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
                            const BodyFrame *fr, const RobinSoftBodyState *phys,
-                           int lower_only)
+                           int lower_only, int omit_bare_feet)
 {
     if (!m || !m->verts || !m->dyn_cpu || !fr || !fr->deform) return;
     const float *D = fr->deform;
@@ -194,7 +194,50 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         /* Apply pre-LBS volume-preserving squash-stretch & physiological muscle bulge in rest frame */
         float vx = v->pos[0], vy = v->pos[1], vz = v->pos[2];
         float vnx = v->nrm[0], vny = v->nrm[1], vnz = v->nrm[2];
+        float vow = v->ow;
         float post_dx = 0.0f, post_dy = 0.0f, post_dz = 0.0f;
+
+        /* Watertight under-bodice torso recess (when OUTER top is worn):
+         * Keeps the entire torso watertight up to y=1.285 (zero open belly or lower-back gap)
+         * while tucking the chest/breasts cleanly inside the opaque bodice even during motion. */
+        if (lower_only && vy > 1.010f) {
+            float t_up = bb_smoothstep(1.010f, 1.100f, vy);
+            float t_front = bb_smoothstep(-0.025f, 0.025f, vz);
+            float t_breast = bb_smoothstep(1.080f, 1.140f, vy) *
+                             (1.0f - bb_smoothstep(1.230f, 1.285f, vy)) *
+                             bb_smoothstep(0.015f, 0.065f, vz);
+            float t_back = bb_smoothstep(1.060f, 1.140f, vy) * (1.0f - t_front);
+            float shrink = t_up * t_front * 0.15f + t_breast * 0.14f + t_back * 0.06f;
+            float cz = -0.022f;
+            vx *= (1.0f - shrink);
+            vz = cz + (vz - cz) * (1.0f - shrink);
+            vow *= (1.0f - bb_smoothstep(1.015f, 1.055f, vy));
+        }
+
+        /* High-heel ankle conformity (when native shoes & ankle straps are worn):
+         * Smoothly aligns lower-calf vertices to the exact native ankle cross-section and
+         * tucks inside the purple ankle straps with zero seam, zero step, and zero strap clipping. */
+        if (omit_bare_feet && vy < 0.265f) {
+            if (vx < 0.0f && vy < 0.240f) {
+                /* Right ankle: native strap y=[0.155, 0.178], native leg starts y=0.172 */
+                float t = 1.0f - bb_smoothstep(0.168f, 0.235f, vy);
+                float t_strap = 1.0f - bb_smoothstep(0.168f, 0.192f, vy);
+                float cx = -0.1235f, cz = 0.0032f;
+                float s = 1.0f - (0.04f * t + 0.06f * t_strap);
+                vx = cx + (vx - cx) * s;
+                vz = cz + (vz - cz) * s + 0.0028f * t;
+                vow *= bb_smoothstep(0.168f, 0.186f, vy);
+            } else if (vx > 0.0f && vy < 0.265f) {
+                /* Left ankle: native cross-strap y=[0.127, 0.199], native upper-ankle skin y=[0.148, 0.205] */
+                float t = 1.0f - bb_smoothstep(0.204f, 0.260f, vy);
+                float t_rim = 1.0f - bb_smoothstep(0.192f, 0.216f, vy);
+                float cx = 0.1215f, cz = -0.0040f;
+                float s = 1.0f - (0.03f * t + 0.08f * t_rim);
+                vx = cx + (vx - cx) * s;
+                vz = cz + (vz - cz) * s;
+                vow *= bb_smoothstep(0.202f, 0.220f, vy);
+            }
+        }
 
         if (use_phys) {
             if (!lower_only) {
@@ -300,7 +343,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         o[3] = nx; o[4] = ny; o[5] = nz;
         o[6] = nx; o[7] = ny; o[8] = nz;
         o[9] = v->uv[0]; o[10] = v->uv[1];
-        o[11] = v->blush; o[12] = v->ow;
+        o[11] = v->blush; o[12] = vow;
     }
 }
 

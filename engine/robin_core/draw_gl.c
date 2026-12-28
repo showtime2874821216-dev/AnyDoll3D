@@ -140,6 +140,7 @@ enum {
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid, feet_vb_valid, body_vb_valid;
+    int last_body_mode;
     float bg_rgba[4], render_scale, sharpen;
     int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden, inner_bare;
     float last_light[3], *dyn_cpu;
@@ -692,14 +693,17 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 for (uint32_t t = 0; t + 2 < d->body.n_indices; t += 3) {
                     uint32_t ids[3] = { d->body.indices[t], d->body.indices[t + 1], d->body.indices[t + 2] };
                     int ok = 1;
+                    float tri_max_y = -1e9f, tri_cx = 0.0f;
                     for (int k = 0; k < 3; k++) {
                         float vx = d->body.verts[ids[k]].pos[0];
                         float vy = d->body.verts[ids[k]].pos[1];
-                        if (want_lower && (vy >= 1.050f || fabsf(vx) >= 0.200f)) { ok = 0; break; }
-                        if (want_no_feet) {
-                            float ankle_y = (vx < 0.0f) ? 0.160f : 0.180f;
-                            if (vy < ankle_y) { ok = 0; break; }
-                        }
+                        if (vy > tri_max_y) tri_max_y = vy;
+                        tri_cx += vx;
+                        if (want_lower && (vy >= 1.285f || (vy >= 0.850f && fabsf(vx) >= 0.148f))) { ok = 0; break; }
+                    }
+                    if (ok && want_no_feet) {
+                        float ankle_y = (tri_cx < 0.0f) ? 0.168f : 0.200f;
+                        if (tri_max_y < ankle_y) ok = 0;
                     }
                     if (ok) { tmp_ib[nc++] = ids[0]; tmp_ib[nc++] = ids[1]; tmp_ib[nc++] = ids[2]; }
                 }
@@ -1207,8 +1211,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->feet_vb_valid = 1;
     }
-    if (draw_body && (!d->body_vb_valid || d->soft_body.active)) {
-        bare_body_skin(&d->body, pk, fr, &d->soft_body, use_lower_body);
+    if (draw_body && (!d->body_vb_valid || d->soft_body.active || d->last_body_mode != (use_lower_body | (omit_bare_feet << 1)))) {
+        d->last_body_mode = (use_lower_body | (omit_bare_feet << 1));
+        bare_body_skin(&d->body, pk, fr, &d->soft_body, use_lower_body, omit_bare_feet);
         GLsizeiptr bsz = (GLsizeiptr)((size_t)d->body.n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBufferData(GL_ARRAY_BUFFER, bsz, NULL, GL_STREAM_DRAW);
