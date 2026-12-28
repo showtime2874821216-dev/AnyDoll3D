@@ -678,7 +678,7 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 for (int k = 0; k < 3; k++) {
                     float vx = d->body.verts[ids[k]].pos[0];
                     float vy = d->body.verts[ids[k]].pos[1];
-                    if (vy >= 0.850f && fabsf(vx) >= 0.236f) { ok = 0; break; }
+                    if (vy >= 0.850f && (vx >= 0.322f || vx <= -0.236f)) { ok = 0; break; }
                 }
                 if (ok) {
                     d->body.indices[nc_full++] = i0;

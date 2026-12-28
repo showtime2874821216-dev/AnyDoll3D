@@ -241,20 +241,29 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         /* Seamless shoulder-to-native-arm handoff (|x| in [0.150, 0.205], y in [1.02, 1.22]):
          * Native bare arms + complete gloves (comp 9506/9952) start at |x|=0.160; smoothly align
          * bare_body upper-arm stub into the native upper-arm centerline with zero gap or step. */
-        if (!lower_only && vy > 0.980f && vy < 1.180f) {
-            float ax = fabsf(vx);
-            if (ax > 0.195f) {
-                /* Mid-bicep flush handoff into unflared native comp 9506/9952 (starts at |x|=0.215,
-                 * cy=1.0742, cz=-0.0308, r=0.0261; bare_body cy=1.0811, cz=-0.0337, r=0.0277).
-                 * Both meshes are 100% UpperArm-weighted here so motion poses stay rigid & seamless. */
-                float t_align = bb_smoothstep(0.195f, 0.214f, ax);
-                float t_tuck  = bb_smoothstep(0.226f, 0.236f, ax);
-                float cy = 1.0811f - (ax - 0.222f) * 1.35f;
-                float cz = -0.0337f;
-                float s = 1.0f - 0.045f * t_align - 0.08f * t_tuck;
-                vy = cy + (vy - cy) * s - 0.0065f * t_align;
-                vz = cz + (vz - cz) * s + 0.0029f * t_align;
-                vow *= (1.0f - bb_smoothstep(0.212f, 0.224f, ax));
+        if (!lower_only && vy > 0.880f && vy < 1.180f) {
+            if (vx > 0.305f) {
+                /* Left arm: continuous bare_body from shoulder & elbow all the way into the solid
+                 * purple star cuff (comp 10190 at x=[0.310, 0.320]); gently tuck wrist tip inside cuff. */
+                float t = bb_smoothstep(0.305f, 0.322f, vx);
+                float cy = 0.990f - (vx - 0.312f) * 1.25f;
+                float cz = -0.029f;
+                float s = 1.0f - 0.14f * t;
+                vy = cy + (vy - cy) * s;
+                vz = cz + (vz - cz) * s;
+                vow *= (1.0f - t);
+            } else if (vx < -0.195f) {
+                /* Right arm: exact flush handoff into native comp 9506 (at |x|=[0.22,0.23],
+                 * BB_r=0.0279 == NAT_r=0.0279, dcy=-0.0028, dcz=+0.0030). No pre-seam shrink! */
+                float ax = -vx;
+                float t_align = bb_smoothstep(0.195f, 0.220f, ax);
+                float t_tuck  = bb_smoothstep(0.228f, 0.236f, ax);
+                float cy = 1.0797f - (ax - 0.225f) * 1.10f;
+                float cz = -0.0341f;
+                float s = 1.0f - 0.08f * t_tuck;
+                vy = cy + (vy - cy) * s - 0.0028f * t_align;
+                vz = cz + (vz - cz) * s + 0.0030f * t_align;
+                vow *= (1.0f - bb_smoothstep(0.220f, 0.232f, ax));
             }
         }
 
