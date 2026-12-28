@@ -125,7 +125,7 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
 
         /* Precompute anatomical soft-tissue & muscle masks (seam-locked at neck/wrists/feet) */
         float seam_lock = (1.0f - bb_smoothstep(1.225f, 1.250f, py))
-                        * (1.0f - bb_smoothstep(0.275f, 0.305f, ax))
+                        * (1.0f - bb_smoothstep(0.215f, 0.240f, ax))
                         * bb_smoothstep(0.115f, 0.155f, py);
 
         /* Breasts (L: +X, R: -X), front-only (z > 0.020) */
@@ -154,7 +154,7 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
 
         /* Upper arms / Deltoids (y in [1.03, 1.23], |x| in [0.14, 0.28]) */
         float arm_y = bb_smoothstep(1.02f, 1.07f, py) * (1.0f - bb_smoothstep(1.20f, 1.24f, py));
-        float arm_x_env = bb_smoothstep(0.135f, 0.170f, ax) * (1.0f - bb_smoothstep(0.255f, 0.290f, ax));
+        float arm_x_env = bb_smoothstep(0.135f, 0.170f, ax) * (1.0f - bb_smoothstep(0.215f, 0.240f, ax));
         v->w_arm[0] = (px > 0.0f) ? (arm_y * arm_x_env * seam_lock) : 0.0f;
         v->w_arm[1] = (px < 0.0f) ? (arm_y * arm_x_env * seam_lock) : 0.0f;
 
@@ -235,37 +235,9 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
             }
         }
 
-        /* Watertight wrist/forearm conformity inside native gloves (脱外套 & 全脱):
-         * - Right wrist (x < -0.345): tucks bare wrist tip cleanly inside pearl bracelet & white glove.
-         * - Left forearm (x > 0.305): tucks bare forearm cleanly inside lace glove & purple star cuff. */
-        /* Seamless shoulder-to-native-arm handoff (|x| in [0.150, 0.205], y in [1.02, 1.22]):
-         * Native bare arms + complete gloves (comp 9506/9952) start at |x|=0.160; smoothly align
-         * bare_body upper-arm stub into the native upper-arm centerline with zero gap or step. */
-        if (!lower_only && vy > 0.880f && vy < 1.180f) {
-            if (vx > 0.305f) {
-                /* Left arm: continuous bare_body from shoulder & elbow all the way into the solid
-                 * purple star cuff (comp 10190 at x=[0.310, 0.320]); gently tuck wrist tip inside cuff. */
-                float t = bb_smoothstep(0.305f, 0.322f, vx);
-                float cy = 0.990f - (vx - 0.312f) * 1.25f;
-                float cz = -0.029f;
-                float s = 1.0f - 0.14f * t;
-                vy = cy + (vy - cy) * s;
-                vz = cz + (vz - cz) * s;
-                vow *= (1.0f - t);
-            } else if (vx < -0.195f) {
-                /* Right arm: exact flush handoff into native comp 9506 (at |x|=[0.22,0.23],
-                 * BB_r=0.0279 == NAT_r=0.0279, dcy=-0.0028, dcz=+0.0030). No pre-seam shrink! */
-                float ax = -vx;
-                float t_align = bb_smoothstep(0.195f, 0.220f, ax);
-                float t_tuck  = bb_smoothstep(0.228f, 0.236f, ax);
-                float cy = 1.0797f - (ax - 0.225f) * 1.10f;
-                float cz = -0.0341f;
-                float s = 1.0f - 0.08f * t_tuck;
-                vy = cy + (vy - cy) * s - 0.0028f * t_align;
-                vz = cz + (vz - cz) * s + 0.0030f * t_align;
-                vow *= (1.0f - bb_smoothstep(0.220f, 0.232f, ax));
-            }
-        }
+        /* Left & Right forearms are topologically welded 0.000mm vertex-for-vertex onto the
+         * exact native purple cuff rim (L) and Layer-7 lace boundary ring (R) in robin_v2_body_data.h
+         * with identical 4-bone LBS weights, so no post-hoc offset or shrink is needed. */
 
         if (use_phys) {
             if (!lower_only) {
