@@ -982,7 +982,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             wrkBtn.setOnClickListener(v -> {
                 options.stockingPullWrinkles = !options.stockingPullWrinkles;
                 syncStockingToEngine(true);
-                openSheet(SHEET_STOCKING);
+                refreshSheetContent();
             });
             physRow.addView(wrkBtn);
             TextView rstPhysBtn = makeGridChip("恢复默认物理", 0xFF2A3B5E, 0xFFE2E8F0);
@@ -994,7 +994,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.stockingAdhesion = 0.12f;
                 options.stockingPullWrinkles = true;
                 syncStockingToEngine(true);
-                openSheet(SHEET_STOCKING);
+                refreshSheetContent();
                 showFeedback("已重置 v2 丝袜物理参数为默认");
             });
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
