@@ -542,4 +542,34 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingTearCount(
     return (jint)anydoll_stocking_tear_count(eng(h));
 }
 
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStockingPhysics(
+        JNIEnv *env, jclass cls, jlong h,
+        jfloat stiffness, jfloat toughness, jfloat runTendency,
+        jfloat tension, jfloat adhesion, jboolean pullWrinkles) {
+    (void)env; (void)cls;
+    anydoll_set_stocking_physics(eng(h), stiffness, toughness, runTendency, tension, adhesion, pullWrinkles ? 1 : 0);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingGrabBegin(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return (jint)anydoll_stocking_grab_begin(eng(h), nx, ny);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingGrabMove(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return (jint)anydoll_stocking_grab_move(eng(h), nx, ny);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingGrabEnd(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_stocking_grab_end(eng(h));
+}
+
 #endif /* __ANDROID__ */

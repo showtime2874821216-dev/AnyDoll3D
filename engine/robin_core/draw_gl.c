@@ -142,7 +142,8 @@ typedef struct StockSubdiv {
     uint32_t n_verts, n_indices;
     uint32_t *src_a, *src_b;
     uint8_t *is_bdy;
-    float *dyn_cpu;
+    float *dyn_cpu, *rest_cpu;
+    uint32_t *idx_cpu;
     GLuint vao, vb_dyn, vb_rest, ib;
     int dyn_dirty;
 } StockSubdiv;
@@ -155,7 +156,12 @@ struct DrawGL {
     int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden, inner_bare;
     int stocking_enabled, stocking_style, stocking_tear_count;
     float stocking_rgb[3], stocking_denier, stocking_l, stocking_r;
-    float stocking_tear_pos[12 * 4], stocking_tear_cfg[12 * 4];
+    float stocking_tear_pos[12 * 4], stocking_tear_cfg[12 * 4], stocking_tear_nrm[12 * 4];
+    float stocking_stiffness, stocking_toughness, stocking_run_tendency, stocking_tension, stocking_adhesion;
+    int   stocking_pull_wrinkles;
+    float stocking_pull_anchor[4], stocking_pull_disp[4], stocking_pull_nrm[4];
+    float last_arm[16];
+    int   last_arm_valid, last_draw_body, last_draw_feet, last_omit_bare_feet;
     float outer_peel, skirt_peel;
     int peel_dirty;
     uint32_t *ib_full_cpu, *sh_full_cpu, *ib_peel_cpu, *sh_peel_cpu;
@@ -195,7 +201,8 @@ struct DrawGL {
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
-    GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12];
+    GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12], loc_tear_nrm[12];
+    GLint loc_pull_anchor, loc_pull_disp, loc_pull_nrm, loc_phys_cfg;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb;
     int norm_w, norm_h;
@@ -467,8 +474,11 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=2) in vec3 a_rest;\n"
         "layout(location=3) in vec3 a_rest_nrm;\n"
         "uniform vec4 u_stocking_cfg;\n"
+        "uniform vec4 u_pull_anchor;\n"
+        "uniform vec4 u_pull_disp;\n"
+        "uniform vec4 u_pull_nrm;\n"
         "out vec3 v_wpos, v_wn, v_rest, v_rn;\n"
-        "out vec2 v_st_cuff;\n"
+        "out vec2 v_st_cuff, v_pull_info;\n"
         "void main() {\n"
         "    float rx = a_rest.x, ry = a_rest.y;\n"
         "    float top_l = u_stocking_cfg.z * 0.94;\n"
@@ -481,13 +491,48 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float wave = sin(ry * 260.0) * 0.00042 * cuff * (0.35 + 0.65 * pull_amt);\n"
         "    float lift = 0.0006 + cuff * (0.0009 + 0.0028 * pull_amt) + wave;\n"
         "    vec3 n_loc = normalize(a_nrm);\n"
+        "    vec3 r_nrm = normalize(a_rest_nrm);\n"
         "    vec3 pos_off = a_pos + n_loc * lift;\n"
         "    vec3 wp = (g_arm * vec4(pos_off, 1.0)).xyz;\n"
+        "    vec3 wn = normalize(mat3(g_arm) * n_loc);\n"
+        "    float local_strain = 0.0, local_wrinkle = 0.0;\n"
+        "    float tent_r = u_pull_anchor.w;\n"
+        "    if (tent_r > 0.001) {\n"
+        "        float dlen = length(u_pull_disp.xyz);\n"
+        "        if (dlen > 1e-5) {\n"
+        "            vec3 p_nrm = normalize(u_pull_nrm.xyz + vec3(0.0, 0.0, 1e-5));\n"
+        "            float hemi = smoothstep(-0.18, 0.30, dot(r_nrm, p_nrm));\n"
+        "            vec3 d_rest = a_rest - u_pull_anchor.xyz;\n"
+        "            float dist = length(d_rest);\n"
+        "            if (dist < tent_r && hemi > 0.001) {\n"
+        "                float u = clamp(dist / tent_r, 0.0, 1.0);\n"
+        "                float one_u2 = max(0.0, 1.0 - u * u);\n"
+        "                float bell = pow(one_u2, 1.85) * hemi;\n"
+        "                wp += u_pull_disp.xyz * bell;\n"
+        "                local_strain = u_pull_disp.w * bell;\n"
+        "                /* Subtle tent cone normal tilt for realistic grazing light */\n"
+        "                vec3 t_rad_w = normalize(mat3(g_arm) * (d_rest + p_nrm * 0.001));\n"
+        "                float slope = clamp(dlen / max(tent_r, 0.015), 0.0, 1.2) * u * one_u2 * hemi;\n"
+        "                wn = normalize(wn + t_rad_w * (slope * 0.42));\n"
+        "                if (u_pull_nrm.w > 0.5) {\n"
+        "                    vec3 tv = vec3(0.0, 1.0, 0.0) - p_nrm * p_nrm.y;\n"
+        "                    if (dot(tv, tv) < 0.04) tv = vec3(0.0, 0.0, 1.0) - p_nrm * p_nrm.z;\n"
+        "                    tv = normalize(tv);\n"
+        "                    vec3 tu = normalize(cross(tv, p_nrm));\n"
+        "                    float ang = atan(dot(d_rest, tv), dot(d_rest, tu));\n"
+        "                    float skirt = sin(u * 3.14159265) * hemi * clamp(u_pull_disp.w, 0.0, 1.25);\n"
+        "                    local_wrinkle = (0.60 * sin(ang * 9.0 + u * 5.0) + 0.40 * cos(ang * 15.0 - u * 3.5)) * skirt;\n"
+        "                    wp += wn * (local_wrinkle * 0.0020);\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
         "    v_wpos = wp;\n"
-        "    v_wn = mat3(g_arm) * n_loc;\n"
+        "    v_wn = wn;\n"
         "    v_rest = a_rest;\n"
-        "    v_rn = normalize(a_rest_nrm);\n"
+        "    v_rn = r_nrm;\n"
         "    v_st_cuff = vec2(cuff, top_y);\n"
+        "    v_pull_info = vec2(local_strain, local_wrinkle);\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
     static const char *const FS_STOCKING =
@@ -497,8 +542,10 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "uniform int  u_tear_count;\n"
         "uniform vec4 u_tear_pos[12];\n"
         "uniform vec4 u_tear_cfg[12];\n"
+        "uniform vec4 u_tear_nrm[12];\n"
+        "uniform vec4 u_phys_cfg;\n"
         "in vec3 v_wpos, v_wn, v_rest, v_rn;\n"
-        "in vec2 v_st_cuff;\n"
+        "in vec2 v_st_cuff, v_pull_info;\n"
         "layout(location=0) out vec4 frag_color;\n"
         "const float FABRIC_SHEEN_PEAK = 0.165000;\n"
         "float fabricOpticalPath(float ndv) {\n"
@@ -693,16 +740,23 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float tear_open = 0.0, tear_rim = 0.0, tear_ladder = 0.0, tear_strands = 0.0, tear_loose = 0.0;\n"
         "    float edge_noise = 0.6 * sin(dot(v_rest, vec3(1700.0, 1100.0, 1300.0))) +\n"
         "                       0.4 * sin(dot(v_rest, vec3(900.0, -2100.0, 700.0)) + 1.7);\n"
+        "    float run_scale = clamp(u_phys_cfg.y, 0.0, 2.0);\n"
         "    for (int ti = 0; ti < 12; ti++) {\n"
         "        if (ti >= u_tear_count) break;\n"
         "        vec4 tp = u_tear_pos[ti];\n"
         "        vec4 tc = u_tear_cfg[ti];\n"
+        "        vec4 tn = u_tear_nrm[ti];\n"
         "        vec3 delta = v_rest - tp.xyz;\n"
-        "        if (abs(delta.x) > 0.14 || abs(delta.y) > tc.x + tc.z + 0.04) continue;\n"
-        "        vec3 t_rad = normalize(vec3(tp.x - ((tp.x >= 0.0) ? 0.084 : -0.084), 0.0, tp.z) + vec3(0.0, 0.0, 1e-4));\n"
-        "        if (dot(RN, t_rad) < 0.05) continue;\n"
-        "        vec3 ax_u = normalize(cross(vec3(0.0, 1.0, 0.0), t_rad));\n"
-        "        vec3 ax_v = vec3(0.0, 1.0, 0.0);\n"
+        "        float eff_run = tc.z * (0.25 + 0.75 * run_scale);\n"
+        "        float bound_r = max(tp.w, tc.x) + eff_run + 0.05;\n"
+        "        if (dot(delta, delta) > bound_r * bound_r) continue;\n"
+        "        vec3 t_nrm = (tn.w > 0.5) ? normalize(tn.xyz)\n"
+        "                                  : normalize(vec3(tp.x - ((tp.x >= 0.0) ? 0.084 : -0.084), 0.0, tp.z) + vec3(0.0, 0.0, 1e-4));\n"
+        "        if (dot(RN, t_nrm) < 0.12) continue;\n"
+        "        vec3 ax_v = vec3(0.0, 1.0, 0.0) - t_nrm * t_nrm.y;\n"
+        "        if (dot(ax_v, ax_v) < 0.04) ax_v = vec3(0.0, 0.0, 1.0) - t_nrm * t_nrm.z;\n"
+        "        ax_v = normalize(ax_v);\n"
+        "        vec3 ax_u = normalize(cross(ax_v, t_nrm));\n"
         "        float lx = dot(delta, ax_u), ly = dot(delta, ax_v);\n"
         "        float ca = cos(tc.y), sa = sin(tc.y);\n"
         "        float u = lx * ca - ly * sa;\n"
@@ -710,29 +764,33 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "        float r_x = max(tp.w, 0.004), r_y = max(tc.x, 0.006);\n"
         "        float qx = u / r_x, qy = v / r_y;\n"
         "        float theta = atan(qy, qx);\n"
-        "        float harm = 1.0 + 0.14 * sin(theta * 3.0 + tc.w) + 0.09 * cos(theta * 5.0 - tc.w * 1.7)\n"
-        "                         + 0.05 * sin(theta * 7.0 + tc.w * 2.3);\n"
+        "        float harm = 1.0 + 0.13 * sin(theta * 3.0 + tc.w) + 0.08 * cos(theta * 5.0 - tc.w * 1.7)\n"
+        "                         + 0.04 * sin(theta * 7.0 + tc.w * 2.3);\n"
         "        float qlen = length(vec2(qx, qy)) / harm;\n"
         "        float min_r = min(r_x, r_y);\n"
         "        float sd = (qlen - 1.0) * min_r + min(0.0005, min_r * 0.08) * edge_noise;\n"
         "        float op = 1.0 - smoothstep(-0.0006, 0.0006, sd);\n"
         "        tear_open = max(tear_open, op);\n"
-        "        float rim = smoothstep(-0.0005, 0.0008, sd) * (1.0 - smoothstep(0.0012, 0.0048, sd));\n"
+        "        float rim = smoothstep(-0.0005, 0.0009, sd) * (1.0 - smoothstep(0.0014, 0.0056, sd));\n"
         "        tear_rim = max(tear_rim, rim);\n"
         "        if (op > 0.25) {\n"
-        "            float st_y = sin(ry * 520.0 + tc.w * 7.0) * sin(ry * 190.0 - tc.w * 3.0);\n"
-        "            float strand = smoothstep(0.76, 0.94, st_y) * (1.0 - smoothstep(0.3, 0.95, abs(qx)));\n"
-        "            tear_loose = max(tear_loose, strand * 0.85);\n"
+        "            float st_y = sin(ly * 620.0 + tc.w * 7.0) * sin(ly * 210.0 - tc.w * 3.0);\n"
+        "            float strand = smoothstep(0.78, 0.95, st_y) * (1.0 - smoothstep(0.32, 0.95, abs(qx)));\n"
+        "            tear_loose = max(tear_loose, strand * 0.82);\n"
         "        }\n"
-        "        float run_len = tc.z;\n"
-        "        if (run_len > 0.005 && abs(lx) < r_x * 0.72 && abs(ly) < r_y + run_len) {\n"
-        "            float col_fade = 1.0 - smoothstep(r_x * 0.20, r_x * 0.72, abs(lx));\n"
-        "            float len_fade = 1.0 - smoothstep(r_y * 0.6, r_y + run_len, abs(ly));\n"
-        "            float cols = 0.55 + 0.45 * sin(lx * 780.0 + tc.w);\n"
-        "            float lad = col_fade * len_fade * cols * (1.0 - op);\n"
-        "            tear_ladder = max(tear_ladder, lad * 0.68);\n"
-        "            float bar = smoothstep(0.55, 0.92, sin(ry * 980.0 + tc.w)) * col_fade * len_fade * (1.0 - op);\n"
-        "            tear_strands = max(tear_strands, bar * 0.48);\n"
+        "        if (eff_run > 0.005 && abs(ly) < r_y + eff_run) {\n"
+        "            /* 1:1 fabric-tear.vercel.app dropped-wale ladder taper & horizontal rungs */\n"
+        "            float progress = clamp((abs(ly) - r_y * 0.72) / max(eff_run, 0.001), 0.0, 1.0);\n"
+        "            float end_taper = 1.0 - smoothstep(0.45, 1.0, progress);\n"
+        "            float lad_w = max(0.0022, r_x * 0.58 * (0.35 + 0.65 * end_taper));\n"
+        "            if (abs(lx) < lad_w) {\n"
+        "                float col_fade = (1.0 - smoothstep(lad_w * 0.28, lad_w, abs(lx))) * end_taper;\n"
+        "                float cols = 0.60 + 0.40 * sin(lx * 960.0 + tc.w);\n"
+        "                float lad = col_fade * cols * (1.0 - op);\n"
+        "                tear_ladder = max(tear_ladder, lad * 0.76);\n"
+        "                float rung = smoothstep(0.38, 0.88, sin(ly * 1450.0 + tc.w)) * col_fade * (1.0 - op);\n"
+        "                tear_strands = max(tear_strands, rung * 0.55);\n"
+        "            }\n"
         "        }\n"
         "    }\n"
         "    if (tear_open > 0.5 && tear_loose < 0.02) discard;\n"
@@ -758,7 +816,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    density = mix(density, max(density, 0.62), toes * 0.55);\n"
         "    float rest_area = length(cross(restDx, restDy));\n"
         "    float world_area = length(cross(worldDx, worldDy));\n"
-        "    float area_ratio = clamp(world_area / max(rest_area, 1e-10), 0.85, 2.40);\n"
+        "    float area_ratio = clamp(world_area / max(rest_area, 1e-10) + v_pull_info.x * 1.15, 0.85, 3.20);\n"
         "    float net_sheen_boost = 1.0;\n"
         "    float leg_zone = smoothstep(0.105, 0.125, ry);\n"
         "    if (style > 2.5) {\n"
@@ -795,9 +853,9 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    else a = max(a, tear_loose * intact_a);\n"
         "    a *= edge_aa;\n"
         "    vec3 uColor = pow(max(u_stocking_col.rgb, vec3(0.0)), vec3(2.2));\n"
-        "    float yarn_h = tear_rim * 1.4 + tear_strands * 0.8;\n"
-        "    vec2 yarn_dh = vec2(dFdx(yarn_h), dFdy(yarn_h)) * 0.00018;\n"
-        "    if (tear_rim > 0.01 || tear_strands > 0.01) {\n"
+        "    float yarn_h = tear_rim * 1.4 + tear_strands * 0.8 + v_pull_info.y * 0.65;\n"
+        "    vec2 yarn_dh = vec2(dFdx(yarn_h), dFdy(yarn_h)) * 0.00022;\n"
+        "    if (tear_rim > 0.01 || tear_strands > 0.01 || abs(v_pull_info.y) > 0.01) {\n"
         "        fibreN = packedYarnNormal(fibreN, N, yarn_dh, worldDx, worldDy);\n"
         "    }\n"
         "    float diff = max(dot(fibreN, L), 0.0);\n"
@@ -869,7 +927,13 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         d->loc_tear_pos[ti] = glGetUniformLocation(d->prog[P_STOCKING], ubuf);
         snprintf(ubuf, sizeof(ubuf), "u_tear_cfg[%d]", ti);
         d->loc_tear_cfg[ti] = glGetUniformLocation(d->prog[P_STOCKING], ubuf);
+        snprintf(ubuf, sizeof(ubuf), "u_tear_nrm[%d]", ti);
+        d->loc_tear_nrm[ti] = glGetUniformLocation(d->prog[P_STOCKING], ubuf);
     }
+    d->loc_pull_anchor = glGetUniformLocation(d->prog[P_STOCKING], "u_pull_anchor");
+    d->loc_pull_disp   = glGetUniformLocation(d->prog[P_STOCKING], "u_pull_disp");
+    d->loc_pull_nrm    = glGetUniformLocation(d->prog[P_STOCKING], "u_pull_nrm");
+    d->loc_phys_cfg    = glGetUniformLocation(d->prog[P_STOCKING], "u_phys_cfg");
     rc = 0;
 end:
     for (int i = 0; i < 22; i++) if (sh[i]) glDeleteShader(sh[i]);
@@ -1059,7 +1123,7 @@ static void stock_subdiv_free(StockSubdiv *st)
     if (st->vb_dyn) glDeleteBuffers(1, &st->vb_dyn);
     if (st->vb_rest) glDeleteBuffers(1, &st->vb_rest);
     if (st->ib) glDeleteBuffers(1, &st->ib);
-    free(st->src_a); free(st->src_b); free(st->is_bdy); free(st->dyn_cpu);
+    free(st->src_a); free(st->src_b); free(st->is_bdy); free(st->dyn_cpu); free(st->rest_cpu); free(st->idx_cpu);
     memset(st, 0, sizeof *st);
 }
 
@@ -1184,7 +1248,8 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
     st->vb_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STATIC_DRAW);
     st->vb_dyn  = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STREAM_DRAW);
     st->ib      = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)ni * sizeof(uint32_t)), ib, GL_STATIC_DRAW);
-    free(rest); free(ib);
+    st->rest_cpu = rest;
+    st->idx_cpu  = ib;
 
     glGenVertexArrays(1, &st->vao);
     glBindVertexArray(st->vao);
@@ -1893,6 +1958,12 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     d->render_scale = 1.25f; d->sharpen = 0.55f;
     d->bg_rgba[0] = 0.055f; d->bg_rgba[1] = 0.070f; d->bg_rgba[2] = 0.105f; d->bg_rgba[3] = 1.0f;
     d->show_floor = 1; d->want_alpha_rt = 0;
+    d->stocking_stiffness = 0.50f;
+    d->stocking_toughness = 0.50f;
+    d->stocking_run_tendency = 1.00f;
+    d->stocking_tension = 1.00f;
+    d->stocking_adhesion = 0.12f;
+    d->stocking_pull_wrinkles = 1;
     d->n_tex = (int)(pk->n_textures <= ROBIN_MAX_TEX ? pk->n_textures : ROBIN_MAX_TEX);
     if (geom_scene_init(&d->sc, pk, look_side_buf, look_side_len, err, el)) { draw_gl_destroy(d); return NULL; }
     probe_gpu_caps(&d->caps);
@@ -2193,6 +2264,225 @@ void draw_gl_set_stocking_tears(DrawGL *d, int count, const float *pos4, const f
         memcpy(d->stocking_tear_cfg, cfg4, (size_t)count * 4 * sizeof(float));
     }
 }
+
+void draw_gl_set_stocking_tear_normals(DrawGL *d, int count, const float *nrm4)
+{
+    if (!d) return;
+    if (count < 0) count = 0;
+    if (count > 12) count = 12;
+    if (count > 0 && nrm4) {
+        memcpy(d->stocking_tear_nrm, nrm4, (size_t)count * 4 * sizeof(float));
+    } else if (count == 0) {
+        memset(d->stocking_tear_nrm, 0, sizeof(d->stocking_tear_nrm));
+    }
+}
+
+void draw_gl_set_stocking_physics(DrawGL *d, float stiffness, float toughness,
+                                  float run_tendency, float tension, float adhesion, int pull_wrinkles)
+{
+    if (!d) return;
+    d->stocking_stiffness    = stiffness < 0.0f ? 0.0f : (stiffness > 1.0f ? 1.0f : stiffness);
+    d->stocking_toughness    = toughness < 0.0f ? 0.0f : (toughness > 1.0f ? 1.0f : toughness);
+    d->stocking_run_tendency = run_tendency < 0.0f ? 0.0f : (run_tendency > 2.0f ? 2.0f : run_tendency);
+    d->stocking_tension      = tension < 0.0f ? 0.0f : (tension > 2.0f ? 2.0f : tension);
+    d->stocking_adhesion     = adhesion < 0.0f ? 0.0f : (adhesion > 1.0f ? 1.0f : adhesion);
+    d->stocking_pull_wrinkles = pull_wrinkles ? 1 : 0;
+}
+
+void draw_gl_set_stocking_pull(DrawGL *d, const float anchor_rest[3], float tent_r,
+                               const float disp_world[3], float strain, const float anchor_rnrm[3])
+{
+    if (!d) return;
+    if (!anchor_rest || tent_r <= 0.0005f || !disp_world) {
+        memset(d->stocking_pull_anchor, 0, sizeof(d->stocking_pull_anchor));
+        memset(d->stocking_pull_disp, 0, sizeof(d->stocking_pull_disp));
+        return;
+    }
+    d->stocking_pull_anchor[0] = anchor_rest[0];
+    d->stocking_pull_anchor[1] = anchor_rest[1];
+    d->stocking_pull_anchor[2] = anchor_rest[2];
+    d->stocking_pull_anchor[3] = tent_r;
+    d->stocking_pull_disp[0]   = disp_world[0];
+    d->stocking_pull_disp[1]   = disp_world[1];
+    d->stocking_pull_disp[2]   = disp_world[2];
+    d->stocking_pull_disp[3]   = strain < 0.0f ? 0.0f : (strain > 2.0f ? 2.0f : strain);
+    if (anchor_rnrm) {
+        d->stocking_pull_nrm[0] = anchor_rnrm[0];
+        d->stocking_pull_nrm[1] = anchor_rnrm[1];
+        d->stocking_pull_nrm[2] = anchor_rnrm[2];
+    } else {
+        d->stocking_pull_nrm[0] = 0.0f; d->stocking_pull_nrm[1] = 0.0f; d->stocking_pull_nrm[2] = 1.0f;
+    }
+    d->stocking_pull_nrm[3] = d->stocking_pull_wrinkles ? 1.0f : 0.0f;
+}
+
+typedef struct StockPickCtx {
+    float ro[3], rd[3];
+    float arm[16];
+    float top_l, top_r;
+    float best_t;
+    int   hit;
+    float world[3], wnrm[3], rest[3], rnrm[3];
+} StockPickCtx;
+
+static void stock_pick_xform_pt(const float m[16], const float p[3], float o[3])
+{
+    o[0] = m[0]*p[0] + m[4]*p[1] + m[8]*p[2]  + m[12];
+    o[1] = m[1]*p[0] + m[5]*p[1] + m[9]*p[2]  + m[13];
+    o[2] = m[2]*p[0] + m[6]*p[1] + m[10]*p[2] + m[14];
+}
+
+static void stock_pick_xform_nrm(const float m[16], const float n[3], float o[3])
+{
+    float x = m[0]*n[0] + m[4]*n[1] + m[8]*n[2];
+    float y = m[1]*n[0] + m[5]*n[1] + m[9]*n[2];
+    float z = m[2]*n[0] + m[6]*n[1] + m[10]*n[2];
+    float l = sqrtf(x*x + y*y + z*z);
+    if (l > 1e-6f) { o[0] = x/l; o[1] = y/l; o[2] = z/l; }
+    else { o[0] = 0.0f; o[1] = 0.0f; o[2] = 1.0f; }
+}
+
+static void stock_pick_test_tri(StockPickCtx *ctx,
+                                const float p0[3], const float p1[3], const float p2[3],
+                                const float n0[3], const float n1[3], const float n2[3],
+                                const float r0[3], const float r1[3], const float r2[3],
+                                const float rn0[3], const float rn1[3], const float rn2[3])
+{
+    float w0[3], w1[3], w2[3];
+    stock_pick_xform_pt(ctx->arm, p0, w0);
+    stock_pick_xform_pt(ctx->arm, p1, w1);
+    stock_pick_xform_pt(ctx->arm, p2, w2);
+    float e1[3] = { w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2] };
+    float e2[3] = { w2[0] - w0[0], w2[1] - w0[1], w2[2] - w0[2] };
+    float h[3]  = {
+        ctx->rd[1]*e2[2] - ctx->rd[2]*e2[1],
+        ctx->rd[2]*e2[0] - ctx->rd[0]*e2[2],
+        ctx->rd[0]*e2[1] - ctx->rd[1]*e2[0]
+    };
+    float a = e1[0]*h[0] + e1[1]*h[1] + e1[2]*h[2];
+    if (fabsf(a) < 1e-7f) return;
+    float f = 1.0f / a;
+    float s[3] = { ctx->ro[0] - w0[0], ctx->ro[1] - w0[1], ctx->ro[2] - w0[2] };
+    float u = f * (s[0]*h[0] + s[1]*h[1] + s[2]*h[2]);
+    if (u < 0.0f || u > 1.0f) return;
+    float q[3] = {
+        s[1]*e1[2] - s[2]*e1[1],
+        s[2]*e1[0] - s[0]*e1[2],
+        s[0]*e1[1] - s[1]*e1[0]
+    };
+    float v = f * (ctx->rd[0]*q[0] + ctx->rd[1]*q[1] + ctx->rd[2]*q[2]);
+    if (v < 0.0f || u + v > 1.0f) return;
+    float t = f * (e2[0]*q[0] + e2[1]*q[1] + e2[2]*q[2]);
+    if (t <= 0.005f || t >= ctx->best_t) return;
+
+    float w = 1.0f - u - v;
+    float rp[3] = { w*r0[0] + u*r1[0] + v*r2[0], w*r0[1] + u*r1[1] + v*r2[1], w*r0[2] + u*r1[2] + v*r2[2] };
+    /* Verify hit point lies inside the currently worn stocking height */
+    float side = (rp[0] < -0.018f) ? 0.0f : ((rp[0] > 0.018f) ? 1.0f : (rp[0] + 0.018f) / 0.036f);
+    float top_y = ctx->top_r + (ctx->top_l - ctx->top_r) * side;
+    if (top_y < 0.018f || rp[1] > top_y + 0.005f || rp[1] > 0.950f) return;
+
+    float wn_loc[3] = { w*n0[0] + u*n1[0] + v*n2[0], w*n0[1] + u*n1[1] + v*n2[1], w*n0[2] + u*n1[2] + v*n2[2] };
+    float wn[3];
+    stock_pick_xform_nrm(ctx->arm, wn_loc, wn);
+    /* Front-facing check against camera ray */
+    if (wn[0]*ctx->rd[0] + wn[1]*ctx->rd[1] + wn[2]*ctx->rd[2] > 0.08f) return;
+
+    float rn[3] = { w*rn0[0] + u*rn1[0] + v*rn2[0], w*rn0[1] + u*rn1[1] + v*rn2[1], w*rn0[2] + u*rn1[2] + v*rn2[2] };
+    float rl = sqrtf(rn[0]*rn[0] + rn[1]*rn[1] + rn[2]*rn[2]);
+    if (rl > 1e-6f) { rn[0] /= rl; rn[1] /= rl; rn[2] /= rl; }
+
+    ctx->best_t = t;
+    ctx->hit = 1;
+    ctx->world[0] = ctx->ro[0] + ctx->rd[0] * t;
+    ctx->world[1] = ctx->ro[1] + ctx->rd[1] * t;
+    ctx->world[2] = ctx->ro[2] + ctx->rd[2] * t;
+    memcpy(ctx->wnrm, wn, sizeof(wn));
+    memcpy(ctx->rest, rp, sizeof(rp));
+    memcpy(ctx->rnrm, rn, sizeof(rn));
+}
+
+static void stock_pick_subdiv(StockPickCtx *ctx, const StockSubdiv *st)
+{
+    if (!st || !st->dyn_cpu || !st->rest_cpu || !st->idx_cpu || st->n_indices < 3) return;
+    for (uint32_t i = 0; i + 2 < st->n_indices; i += 3) {
+        uint32_t i0 = st->idx_cpu[i], i1 = st->idx_cpu[i + 1], i2 = st->idx_cpu[i + 2];
+        if (i0 >= st->n_verts || i1 >= st->n_verts || i2 >= st->n_verts) continue;
+        const float *d0 = st->dyn_cpu + 6 * (size_t)i0, *d1 = st->dyn_cpu + 6 * (size_t)i1, *d2 = st->dyn_cpu + 6 * (size_t)i2;
+        const float *r0 = st->rest_cpu + 6 * (size_t)i0, *r1 = st->rest_cpu + 6 * (size_t)i1, *r2 = st->rest_cpu + 6 * (size_t)i2;
+        stock_pick_test_tri(ctx, d0, d1, d2, d0 + 3, d1 + 3, d2 + 3, r0, r1, r2, r0 + 3, r1 + 3, r2 + 3);
+    }
+}
+
+static void stock_pick_bare_feet(StockPickCtx *ctx, const BareFeetMesh *bf)
+{
+    if (!bf || !bf->dyn_cpu || !bf->verts || !bf->indices || bf->n_indices < 3) return;
+    for (uint32_t i = 0; i + 2 < bf->n_indices; i += 3) {
+        uint32_t i0 = bf->indices[i], i1 = bf->indices[i + 1], i2 = bf->indices[i + 2];
+        if (i0 >= bf->n_verts || i1 >= bf->n_verts || i2 >= bf->n_verts) continue;
+        const float *d0 = bf->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i0;
+        const float *d1 = bf->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i1;
+        const float *d2 = bf->dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i2;
+        stock_pick_test_tri(ctx, d0, d1, d2, d0 + 3, d1 + 3, d2 + 3,
+                            bf->verts[i0].pos, bf->verts[i1].pos, bf->verts[i2].pos,
+                            bf->verts[i0].nrm, bf->verts[i1].nrm, bf->verts[i2].nrm);
+    }
+}
+
+static void stock_pick_bare_body(StockPickCtx *ctx, const BareBodyMesh *bb)
+{
+    if (!bb || !bb->dyn_cpu || !bb->verts || !bb->indices || bb->n_indices < 3) return;
+    for (uint32_t i = 0; i + 2 < bb->n_indices; i += 3) {
+        uint32_t i0 = bb->indices[i], i1 = bb->indices[i + 1], i2 = bb->indices[i + 2];
+        if (i0 >= bb->n_verts || i1 >= bb->n_verts || i2 >= bb->n_verts) continue;
+        const float *d0 = bb->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i0;
+        const float *d1 = bb->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i1;
+        const float *d2 = bb->dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i2;
+        stock_pick_test_tri(ctx, d0, d1, d2, d0 + 3, d1 + 3, d2 + 3,
+                            bb->verts[i0].pos, bb->verts[i1].pos, bb->verts[i2].pos,
+                            bb->verts[i0].nrm, bb->verts[i1].nrm, bb->verts[i2].nrm);
+    }
+}
+
+int draw_gl_pick_stocking_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
+                                  float out_world[3], float out_wnrm[3],
+                                  float out_rest[3], float out_rnrm[3])
+{
+    if (!d || !ray_o_w || !ray_d_w || !d->last_arm_valid || !d->stocking_enabled) return 0;
+    if (d->stocking_l <= 0.01f && d->stocking_r <= 0.01f) return 0;
+
+    StockPickCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    memcpy(ctx.ro, ray_o_w, 3 * sizeof(float));
+    float rdl = sqrtf(ray_d_w[0]*ray_d_w[0] + ray_d_w[1]*ray_d_w[1] + ray_d_w[2]*ray_d_w[2]);
+    if (rdl < 1e-6f) return 0;
+    ctx.rd[0] = ray_d_w[0] / rdl; ctx.rd[1] = ray_d_w[1] / rdl; ctx.rd[2] = ray_d_w[2] / rdl;
+    memcpy(ctx.arm, d->last_arm, sizeof(ctx.arm));
+    ctx.top_l = d->stocking_l * 0.94f;
+    ctx.top_r = d->stocking_r * 0.94f;
+    ctx.best_t = 1e9f;
+
+    if (d->last_draw_body) {
+        stock_pick_bare_body(&ctx, &d->body);
+        if (d->last_omit_bare_feet) {
+            stock_pick_subdiv(&ctx, &d->st_shoe_feet_body);
+        } else if (d->body_stock_dome.n_verts > 0) {
+            stock_pick_bare_feet(&ctx, &d->body_stock_dome);
+        }
+    } else if (d->last_draw_feet) {
+        stock_pick_subdiv(&ctx, &d->st_native_bare);
+        stock_pick_bare_feet(&ctx, &d->feet_std);
+    } else {
+        stock_pick_subdiv(&ctx, &d->st_native_shoes);
+    }
+
+    if (!ctx.hit) return 0;
+    if (out_world) memcpy(out_world, ctx.world, 3 * sizeof(float));
+    if (out_wnrm)  memcpy(out_wnrm,  ctx.wnrm,  3 * sizeof(float));
+    if (out_rest)  memcpy(out_rest,  ctx.rest,  3 * sizeof(float));
+    if (out_rnrm)  memcpy(out_rnrm,  ctx.rnrm,  3 * sizeof(float));
+    return 1;
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -2293,6 +2583,11 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     int rw = d->rw > 0 ? d->rw : d->w, rh = d->rh > 0 ? d->rh : d->h;
     FrameCB fcb;
     geom_fill_frame_cb(&d->sc, pk, fr, v, rw, rh, d->profile.shadow_size, 1, &fcb);
+    memcpy(d->last_arm, fcb.arm, sizeof(d->last_arm));
+    d->last_arm_valid      = 1;
+    d->last_draw_body      = draw_body;
+    d->last_draw_feet      = draw_feet;
+    d->last_omit_bare_feet = omit_bare_feet;
     if (!d->want_alpha_rt) {
         fcb.floor[0] = d->bg_rgba[0]; fcb.floor[1] = d->bg_rgba[1]; fcb.floor[2] = d->bg_rgba[2];
     }
@@ -2473,8 +2768,26 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         for (int ti = 0; ti < d->stocking_tear_count && ti < 12; ti++) {
             const float *tp = d->stocking_tear_pos + 4 * ti;
             const float *tc = d->stocking_tear_cfg + 4 * ti;
+            const float *tn = d->stocking_tear_nrm + 4 * ti;
             if (d->loc_tear_pos[ti] >= 0) glUniform4f(d->loc_tear_pos[ti], tp[0], tp[1], tp[2], tp[3]);
             if (d->loc_tear_cfg[ti] >= 0) glUniform4f(d->loc_tear_cfg[ti], tc[0], tc[1], tc[2], tc[3]);
+            if (d->loc_tear_nrm[ti] >= 0) glUniform4f(d->loc_tear_nrm[ti], tn[0], tn[1], tn[2], tn[3]);
+        }
+        if (d->loc_pull_anchor >= 0) {
+            glUniform4f(d->loc_pull_anchor, d->stocking_pull_anchor[0], d->stocking_pull_anchor[1],
+                        d->stocking_pull_anchor[2], d->stocking_pull_anchor[3]);
+        }
+        if (d->loc_pull_disp >= 0) {
+            glUniform4f(d->loc_pull_disp, d->stocking_pull_disp[0], d->stocking_pull_disp[1],
+                        d->stocking_pull_disp[2], d->stocking_pull_disp[3]);
+        }
+        if (d->loc_pull_nrm >= 0) {
+            glUniform4f(d->loc_pull_nrm, d->stocking_pull_nrm[0], d->stocking_pull_nrm[1],
+                        d->stocking_pull_nrm[2], d->stocking_pull_wrinkles ? 1.0f : 0.0f);
+        }
+        if (d->loc_phys_cfg >= 0) {
+            glUniform4f(d->loc_phys_cfg, d->stocking_tension, d->stocking_run_tendency,
+                        d->stocking_adhesion, d->stocking_stiffness);
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, d->tex_knit ? d->tex_knit : d->tex_white);

@@ -166,6 +166,12 @@ public final class ModelLibraryManager {
         public float outerPeel = 0.0f;
         public float skirtPeel = 0.0f;
         public int stockingTearPreset = 0;
+        public float stockingStiffness = 0.50f;
+        public float stockingToughness = 0.50f;
+        public float stockingRunTendency = 1.00f;
+        public float stockingTension = 1.00f;
+        public float stockingAdhesion = 0.12f;
+        public boolean stockingPullWrinkles = true;
     }
 
     public static final float[][] STOCKING_PRESET_RGB = {
@@ -225,6 +231,12 @@ public final class ModelLibraryManager {
         o.outerPeel = 0.0f;
         o.skirtPeel = 0.0f;
         o.stockingTearPreset = p.getInt("stocking_tear_preset", 0);
+        o.stockingStiffness = p.getFloat("stocking_stiffness", 0.50f);
+        o.stockingToughness = p.getFloat("stocking_toughness", 0.50f);
+        o.stockingRunTendency = p.getFloat("stocking_run_tendency", 1.00f);
+        o.stockingTension = p.getFloat("stocking_tension", 1.00f);
+        o.stockingAdhesion = p.getFloat("stocking_adhesion", 0.12f);
+        o.stockingPullWrinkles = p.getBoolean("stocking_pull_wrinkles", true);
         return o;
     }
 
@@ -267,6 +279,12 @@ public final class ModelLibraryManager {
                 .putFloat("outer_peel", o.outerPeel)
                 .putFloat("skirt_peel", o.skirtPeel)
                 .putInt("stocking_tear_preset", o.stockingTearPreset)
+                .putFloat("stocking_stiffness", o.stockingStiffness)
+                .putFloat("stocking_toughness", o.stockingToughness)
+                .putFloat("stocking_run_tendency", o.stockingRunTendency)
+                .putFloat("stocking_tension", o.stockingTension)
+                .putFloat("stocking_adhesion", o.stockingAdhesion)
+                .putBoolean("stocking_pull_wrinkles", o.stockingPullWrinkles)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

@@ -92,6 +92,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int INTERACT_SUB_TOUCH = 0;
     private static final int INTERACT_SUB_PEEL  = 1;
     private static final int INTERACT_SUB_TEAR  = 2;
+    private int stockingGrabLeg = 0;
     private int interactSubMode = INTERACT_SUB_TOUCH;
     private TextView sheetTitle;
 
@@ -310,6 +311,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         renderer.setStocking(options.stockingOn, rgb[0], rgb[1], rgb[2],
                 options.stockingDenier, options.stockingStyle,
                 options.stockingLeft, options.stockingRight);
+        renderer.setStockingPhysics(options.stockingStiffness, options.stockingToughness,
+                options.stockingRunTendency, options.stockingTension,
+                options.stockingAdhesion, options.stockingPullWrinkles);
         renderer.setGarmentPeel(options.outerPeel, options.skirtPeel);
         if (save) ModelLibraryManager.saveOptions(this, options);
     }
@@ -337,7 +341,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         }
         if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
-        else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【撕破丝袜】：在腿部划动实时撕裂并拉出抽丝");
+        else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【拉扯撕袜】：按住丝袜任意位置拖拽拉扯，超过韧性即精准撕裂（点空白处可旋转）");
         else showFeedback("✨ 已切换【物理轻触】：拖动触发头发裙摆与身体软体物理");
     }
 
@@ -969,6 +973,116 @@ public final class MainActivity extends Activity implements SensorEventListener 
             });
             addBottomMargin(sheetBody, dSb, dp(8));
 
+            /* v2 Stocking Physics Lab Parameters (1:1 fabric-tear.vercel.app) */
+            addSectionLabel(sheetBody, "v2 丝袜物理参数（实时影响拉扯帐篷、回弹与撕裂）");
+            LinearLayout physRow = new LinearLayout(this);
+            physRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView wrkBtn = makeGridChip(options.stockingPullWrinkles ? "✓ 拉扯褶皱：开" : "○ 拉扯褶皱：关",
+                    options.stockingPullWrinkles ? 0xFF2B6CB0 : 0xFF233252, 0xFFFFFFFF);
+            wrkBtn.setOnClickListener(v -> {
+                options.stockingPullWrinkles = !options.stockingPullWrinkles;
+                syncStockingToEngine(true);
+                openSheet(SHEET_STOCKING);
+            });
+            physRow.addView(wrkBtn);
+            TextView rstPhysBtn = makeGridChip("恢复默认物理", 0xFF2A3B5E, 0xFFE2E8F0);
+            rstPhysBtn.setOnClickListener(v -> {
+                options.stockingStiffness = 0.50f;
+                options.stockingToughness = 0.50f;
+                options.stockingRunTendency = 1.00f;
+                options.stockingTension = 1.00f;
+                options.stockingAdhesion = 0.12f;
+                options.stockingPullWrinkles = true;
+                syncStockingToEngine(true);
+                openSheet(SHEET_STOCKING);
+                showFeedback("已重置 v2 丝袜物理参数为默认");
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.leftMargin = dp(8);
+            physRow.addView(rstPhysBtn, rlp);
+            addBottomMargin(sheetBody, physRow, dp(8));
+
+            TextView stfLbl = addSectionLabel(sheetBody, "弹性回复：" + Math.round(options.stockingStiffness * 100) + "%");
+            SeekBar stfSb = new SeekBar(this);
+            stfSb.setMax(100);
+            stfSb.setProgress(Math.round(options.stockingStiffness * 100f));
+            stfSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingStiffness = p / 100f;
+                    stfLbl.setText("弹性回复：" + p + "%");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, stfSb, dp(4));
+
+            TextView tghLbl = addSectionLabel(sheetBody, "韧性极限：" + Math.round(options.stockingToughness * 100) + "%（越低越易撕破）");
+            SeekBar tghSb = new SeekBar(this);
+            tghSb.setMax(100);
+            tghSb.setProgress(Math.round(options.stockingToughness * 100f));
+            tghSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingToughness = p / 100f;
+                    tghLbl.setText("韧性极限：" + p + "%（越低越易撕破）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, tghSb, dp(4));
+
+            TextView runLbl = addSectionLabel(sheetBody, "脱丝倾向：" + Math.round(options.stockingRunTendency * 100) + "%");
+            SeekBar runSb = new SeekBar(this);
+            runSb.setMax(200);
+            runSb.setProgress(Math.round(options.stockingRunTendency * 100f));
+            runSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingRunTendency = p / 100f;
+                    runLbl.setText("脱丝倾向：" + p + "%");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, runSb, dp(4));
+
+            TextView tenLbl = addSectionLabel(sheetBody, "预张力：" + Math.round(options.stockingTension * 100) + "%");
+            SeekBar tenSb = new SeekBar(this);
+            tenSb.setMax(200);
+            tenSb.setProgress(Math.round(options.stockingTension * 100f));
+            tenSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingTension = p / 100f;
+                    tenLbl.setText("预张力：" + p + "%");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, tenSb, dp(4));
+
+            TextView adhLbl = addSectionLabel(sheetBody, "皮肤贴合度：" + Math.round(options.stockingAdhesion * 100) + "%");
+            SeekBar adhSb = new SeekBar(this);
+            adhSb.setMax(100);
+            adhSb.setProgress(Math.round(options.stockingAdhesion * 100f));
+            adhSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingAdhesion = p / 100f;
+                    adhLbl.setText("皮肤贴合度：" + p + "%");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, adhSb, dp(8));
+
             /* Left & Right Independent Stop-Height Sliders */
             TextView lLbl = addSectionLabel(sheetBody, "左腿停靠高度：" + Math.round(options.stockingLeft * 100) + "%（可停在腿部任意位置）");
             SeekBar lSb = new SeekBar(this);
@@ -1206,6 +1320,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
             movedMuch = false;
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+            stockingGrabLeg = 0;
+            if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_TEAR) {
+                stockingGrabLeg = renderer.stockingGrabBegin(downX / vw, downY / vh);
+                if (stockingGrabLeg != 0) {
+                    gizmoOverlay.showTouchRipple(downX, downY);
+                }
+            }
 
             if (interactMode == MODE_POSE) {
                 /* Priority 1: Check 3D XYZ Gizmo axes on currently selected node */
@@ -1234,6 +1355,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 }
             }
         } else if (act == MotionEvent.ACTION_POINTER_DOWN && cnt >= 2) {
+            if (stockingGrabLeg != 0) {
+                renderer.stockingGrabEnd();
+                stockingGrabLeg = 0;
+            }
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
             gizmoOverlay.setDragState(false, PoseGizmoOverlay.AXIS_FREE);
@@ -1256,11 +1381,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 } else if (interactMode == MODE_INTERACT) {
                     if (interactSubMode == INTERACT_SUB_TEAR) {
-                        int leg = renderer.tearStocking(nx, ny, dx, dy);
-                        if (leg != 0) {
-                            gizmoOverlay.showTouchRipple(e.getX(), e.getY());
-                            int tc = renderer.getStockingTearCount();
-                            showFeedback((leg == 1 ? "✂️ 撕裂左腿丝袜" : "✂️ 撕裂右腿丝袜") + "（共 " + tc + " 处破洞/抽丝）");
+                        if (stockingGrabLeg != 0) {
+                            int res = renderer.stockingGrabMove(nx, ny);
+                            if (res == 2) {
+                                gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                                int tc = renderer.getStockingTearCount();
+                                showFeedback((stockingGrabLeg == 1 ? "✂️ 精准撕裂左腿" : "✂️ 精准撕裂右腿") + "（共 " + tc + " 处破洞/抽丝）");
+                            }
+                        } else {
+                            renderer.orbit(dx, dy);
                         }
                     } else if (interactSubMode == INTERACT_SUB_PEEL) {
                         /* Continuous Pinch-and-Peel for Top, Skirt, Left/Right Stockings, Shoes */
@@ -1305,6 +1435,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 prevY = my;
             }
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (stockingGrabLeg != 0) {
+                renderer.stockingGrabEnd();
+                stockingGrabLeg = 0;
+                return true;
+            }
             /* Keep eye gaze on last touched point briefly (auto-relaxes smoothly in engine after 2.5s) */
             if (draggingHandle >= 0) {
                 int releasedHandle = draggingHandle;

@@ -132,6 +132,13 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void clearStockingTears() { engine.clearStockingTears(); }
     public void presetStockingTears(int preset) { engine.presetStockingTears(preset); }
     public int getStockingTearCount() { return engine.getStockingTearCount(); }
+    public void setStockingPhysics(float stiffness, float toughness, float runTendency,
+                                   float tension, float adhesion, boolean pullWrinkles) {
+        engine.setStockingPhysics(stiffness, toughness, runTendency, tension, adhesion, pullWrinkles);
+    }
+    public int stockingGrabBegin(float nx, float ny) { return engine.stockingGrabBegin(nx, ny); }
+    public int stockingGrabMove(float nx, float ny) { return engine.stockingGrabMove(nx, ny); }
+    public void stockingGrabEnd() { engine.stockingGrabEnd(); }
     public int peelDrag(float nx, float ny, float dx, float dy) { return engine.peelDrag(nx, ny, dx, dy); }
     public void setStocking(boolean enabled, float r, float g, float b,
                             float denier, int style, float leftLvl, float rightLvl) {
@@ -358,6 +365,9 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setStocking(activeOptions.stockingOn, stRgb[0], stRgb[1], stRgb[2],
                             activeOptions.stockingDenier, activeOptions.stockingStyle,
                             activeOptions.stockingLeft, activeOptions.stockingRight);
+                    engine.setStockingPhysics(activeOptions.stockingStiffness, activeOptions.stockingToughness,
+                            activeOptions.stockingRunTendency, activeOptions.stockingTension,
+                            activeOptions.stockingAdhesion, activeOptions.stockingPullWrinkles);
                     engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
                     if (activeOptions.stockingTearPreset > 0) engine.presetStockingTears(activeOptions.stockingTearPreset);
                 }

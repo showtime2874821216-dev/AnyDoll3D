@@ -88,6 +88,12 @@ int  anydoll_tear_stocking(AnyDollEngine *e, float norm_x, float norm_y, float d
 void anydoll_clear_stocking_tears(AnyDollEngine *e);
 void anydoll_preset_stocking_tears(AnyDollEngine *e, int preset);
 int  anydoll_stocking_tear_count(const AnyDollEngine *e);
+void anydoll_set_stocking_physics(AnyDollEngine *e, float stiffness, float toughness,
+                                  float run_tendency, float tension, float adhesion, int pull_wrinkles);
+void anydoll_get_stocking_physics(const AnyDollEngine *e, float out6[6]);
+int  anydoll_stocking_grab_begin(AnyDollEngine *e, float norm_x, float norm_y);
+int  anydoll_stocking_grab_move(AnyDollEngine *e, float norm_x, float norm_y);
+void anydoll_stocking_grab_end(AnyDollEngine *e);
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_trigger_mood(AnyDollEngine *e, int mood_0_to_6);
 void anydoll_trigger_gesture(AnyDollEngine *e, int gesture_idx);
