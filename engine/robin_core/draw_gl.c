@@ -491,7 +491,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "uniform vec4 u_stocking_cfg;\n"
         "uniform vec4 u_stocking_col;\n"
         "uniform sampler2D t_knit;\n"
-        "uniform float u_std_toe_cut;\n"
+        "uniform vec4 u_std_toe_cut;\n"
         "uniform int  u_tear_count;\n"
         "uniform vec4 u_tear_pos[12];\n"
         "uniform vec4 u_tear_cfg[12];\n"
@@ -618,8 +618,8 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float sa_fw  = max(abs(ds_dx) + abs(ds_dy), 0.0002);\n"
         "    /* Clip above stop height or above waist */\n"
         "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
-        "    if (u_std_toe_cut > 0.001 && ry < 0.085 && rz > u_std_toe_cut) discard;\n"
-        "    if (u_std_toe_cut < -0.001 && rz < -u_std_toe_cut) discard;\n"
+        "    if (u_std_toe_cut.x > 0.001 && ry < 0.085 && rz > u_std_toe_cut.x) discard;\n"
+        "    if (u_std_toe_cut.x < -0.001 && rz < -u_std_toe_cut.x) discard;\n"
         "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
         "    /* 1:1 fabric-tear.vercel.app real-time tears, gathered rim, ladders/runs & loose strands */\n"
         "    float tear_open = 0.0, tear_rim = 0.0, tear_ladder = 0.0, tear_strands = 0.0, tear_loose = 0.0;\n"
@@ -2418,7 +2418,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindSampler(0, 0);
         if (d->loc_stocking_knit >= 0) glUniform1i(d->loc_stocking_knit, 0);
         const int use_std_toe = (!d->stocking_toe_five && d->vao_stock_feet_std_cap && d->feet_std_cap.n_indices > 0);
-        if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, 0.0f);
+        if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
         if (draw_body) {
             /* Match the EXACT bare_body VAO drawn underneath + shoe-interior foot skin when shoes are ON! */
             GLuint st_vao = d->vao_stock_body;
@@ -2431,15 +2431,15 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
                 st_vao = d->vao_stock_body_no_feet; st_nidx = d->n_body_no_feet_idx;
             }
             if (!omit_bare_feet && use_std_toe) {
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, 0.056f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.056f, 0.0f, 0.0f, 0.0f);
                 if (st_vao && st_nidx > 0) {
                     glBindVertexArray(st_vao);
                     glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
                 }
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, -0.056f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, -0.056f, 0.0f, 0.0f, 0.0f);
                 glBindVertexArray(d->vao_stock_feet_std_cap);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std_cap.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, 0.0f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
             } else {
                 if (st_vao && st_nidx > 0) {
                     glBindVertexArray(st_vao);
@@ -2459,14 +2459,14 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->st_native_bare.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
             if (use_std_toe && d->vao_stock_feet && d->feet.n_indices > 0) {
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, 0.056f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.056f, 0.0f, 0.0f, 0.0f);
                 glBindVertexArray(d->vao_stock_feet);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, -0.056f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, -0.056f, 0.0f, 0.0f, 0.0f);
                 glBindVertexArray(d->vao_stock_feet_std_cap);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std_cap.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform1f(d->loc_std_toe_cut, 0.0f);
+                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
             } else if (d->vao_stock_feet && d->feet.n_indices > 0) {
                 glBindVertexArray(d->vao_stock_feet);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
