@@ -378,24 +378,25 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
     rphys_init_soft_node(&w->soft[RPHYS_ARM_R],    w->b_r_uarm,  -0.2121f, 1.0995f, -0.0333f, 0.38f, 6.0f, 0.62f, 0.007f, 0.18f, 0.75f);
 
     /* 18 millimeter-accurate anatomical body collision capsules aligned along true Bip001 +X axes.
-     * mask: bit0 = hair/wing, bit1 = cloth, 3 = both. */
+     * mask: bit0(1) = hair/wing, bit1(2) = cloth interior (torso/pelvis/legs, pushes skirt outward),
+     *       bit2(4) = cloth exterior (arms/forearms, pushes skirt inward so arms stay outside skirt!). */
     rphys_add_capsule(w, w->head.head_bone,  0.04f,  0.00f,  0.00f,   0.14f,  0.00f,  0.00f, 0.095f, 1); /* Cranium */
     rphys_add_capsule(w, w->head.neck_bone,  0.00f,  0.00f,  0.00f,   0.06f,  0.00f,  0.00f, 0.048f, 1); /* Neck */
     rphys_add_capsule(w, w->b_spine2,        0.00f,  0.00f,  0.00f,   0.115f,-0.015f, 0.00f, 0.084f, 3); /* Upper ribcage */
     rphys_add_capsule(w, w->b_spine2,        0.049f, 0.056f, 0.064f,  0.049f, 0.056f, 0.065f, 0.060f, 3); /* L Breast */
     rphys_add_capsule(w, w->b_spine2,        0.049f, 0.056f,-0.064f,  0.049f, 0.056f,-0.065f, 0.060f, 3); /* R Breast */
-    rphys_add_capsule(w, w->b_spine1,        0.00f,  0.00f,  0.00f,   0.09f,  0.00f,  0.00f, 0.080f, 3); /* Waist / Abdomen */
-    rphys_add_capsule(w, w->b_pelvis,       -0.02f,  0.00f,  0.00f,   0.11f,  0.01f,  0.00f, 0.094f, 3); /* Pelvis core */
-    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f, 0.066f, -0.046f,-0.058f, 0.067f, 0.066f, 3); /* L Glute */
-    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f,-0.066f, -0.046f,-0.058f,-0.067f, 0.066f, 3); /* R Glute */
-    rphys_add_capsule(w, w->b_l_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.086f, 3); /* L Thigh */
-    rphys_add_capsule(w, w->b_r_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.086f, 3); /* R Thigh */
-    rphys_add_capsule(w, w->b_l_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.058f, 3); /* L Calf */
-    rphys_add_capsule(w, w->b_r_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.058f, 3); /* R Calf */
-    rphys_add_capsule(w, w->b_l_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* L UpperArm */
-    rphys_add_capsule(w, w->b_r_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* R UpperArm */
-    rphys_add_capsule(w, w->b_l_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.030f, 3); /* L Forearm */
-    rphys_add_capsule(w, w->b_r_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.030f, 3); /* R Forearm */
+    rphys_add_capsule(w, w->b_spine1,        0.00f,  0.00f,  0.00f,   0.09f,  0.00f,  0.00f, 0.078f, 3); /* Waist / Abdomen */
+    rphys_add_capsule(w, w->b_pelvis,       -0.02f,  0.00f,  0.00f,   0.11f,  0.01f,  0.00f, 0.088f, 3); /* Pelvis core (idle-safe) */
+    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f, 0.066f, -0.046f,-0.058f, 0.067f, 0.060f, 3); /* L Glute (idle-safe) */
+    rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f,-0.066f, -0.046f,-0.058f,-0.067f, 0.060f, 3); /* R Glute (idle-safe) */
+    rphys_add_capsule(w, w->b_l_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.065f, 3); /* L Thigh (idle-safe; expands on lift) */
+    rphys_add_capsule(w, w->b_r_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.065f, 3); /* R Thigh (idle-safe; expands on lift) */
+    rphys_add_capsule(w, w->b_l_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.052f, 3); /* L Calf */
+    rphys_add_capsule(w, w->b_r_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.052f, 3); /* R Calf */
+    rphys_add_capsule(w, w->b_l_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.034f, 5); /* L UpperArm (hair + exterior cloth) */
+    rphys_add_capsule(w, w->b_r_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.034f, 5); /* R UpperArm (hair + exterior cloth) */
+    rphys_add_capsule(w, w->b_l_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.028f, 5); /* L Forearm (hair + exterior cloth) */
+    rphys_add_capsule(w, w->b_r_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.028f, 5); /* R Forearm (hair + exterior cloth) */
 
     /* Auto-discover XPBD particle chains (Hair, Wings, Skirt/Cloth/Ribbon/Sleeve; NEVER Elbow!) */
     w->bone_to_node = (int *)malloc(sizeof(int) * pk->n_bones);
@@ -1306,18 +1307,56 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 memcpy(nd->pos, anim_tail_buf[i], sizeof anim_tail_buf[i]);
             }
 
-            /* Live 17-capsule zero-bounce Coulomb sliding collision projection */
+            /* Live 17-capsule zero-energy Coulomb sliding collision projection:
+             * - Interior capsules (mask & 2): idle-safe radii; ONLY actively lifted thighs/calves
+             *   get directional upward escape (esc_dir) and dynamic lift margin boost.
+             * - Exterior arm/forearm capsules (mask & 4): push skirt INWARD toward body, NEVER outward! */
             uint8_t cmask = (nd->group == RPHYS_GRP_CLOTH) ? 2 : 1;
-            float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.014f : 0.028f;
-            float fric  = (nd->group == RPHYS_GRP_CLOTH) ? 0.35f : 0.22f;
-            const float *esc = is_skirt_node[i] ? skirt_esc_dir[i] : NULL;
+            float base_prad = (nd->group == RPHYS_GRP_HAIR) ? 0.014f : 0.014f;
+            float fric      = (nd->group == RPHYS_GRP_CLOTH) ? 0.45f : 0.22f;
+            float l_lift_w  = leg_valid[0] ? rphys_clampf((leg_lift_ang[0] - 0.22f) / 0.55f, 0.0f, 1.0f) : 0.0f;
+            float r_lift_w  = leg_valid[1] ? rphys_clampf((leg_lift_ang[1] - 0.22f) / 0.55f, 0.0f, 1.0f) : 0.0f;
+            int any_col_hit = 0;
+            float pos_before_col[3] = { nd->pos[0], nd->pos[1], nd->pos[2] };
+
             for (int c = 0; c < w->n_caps; c++) {
-                if ((w->caps[c].mask & cmask) == 0) continue;
-                rphys_project_capsule_dir(nd->pos, nd->prev_pos, &w->caps[c], p_rad, fric, esc);
+                const RobinCapsule *cap = &w->caps[c];
+                if (nd->group != RPHYS_GRP_CLOTH) {
+                    if ((cap->mask & cmask) == 0) continue;
+                    rphys_project_capsule_sliding(nd->pos, nd->prev_pos, cap, base_prad, fric);
+                    continue;
+                }
+                if (cap->mask & 2) {
+                    float pr = base_prad;
+                    const float *esc = NULL;
+                    if (is_skirt_node[i]) {
+                        if (cap->bone == w->b_l_thigh && l_lift_w > 0.05f) {
+                            pr += 0.028f * l_lift_w;
+                            esc = skirt_esc_dir[i];
+                        } else if (cap->bone == w->b_r_thigh && r_lift_w > 0.05f) {
+                            pr += 0.028f * r_lift_w;
+                            esc = skirt_esc_dir[i];
+                        } else if (cap->bone == w->b_l_calf && l_lift_w > 0.15f) {
+                            pr += 0.016f * l_lift_w;
+                            esc = skirt_esc_dir[i];
+                        } else if (cap->bone == w->b_r_calf && r_lift_w > 0.15f) {
+                            pr += 0.016f * r_lift_w;
+                            esc = skirt_esc_dir[i];
+                        }
+                    }
+                    rphys_project_capsule_dir(nd->pos, nd->prev_pos, cap, pr, fric, esc);
+                } else if ((cap->mask & 4) && is_skirt_node[i]) {
+                    /* Exterior arm/forearm capsule: gently keep skirt INSIDE arms (inward escape only!) */
+                    float in_dir[3] = { -skirt_esc_dir[i][0], -0.15f, -skirt_esc_dir[i][2] };
+                    float il = rphys_v3len(in_dir);
+                    if (il > 1e-4f) { in_dir[0] /= il; in_dir[1] /= il; in_dir[2] /= il; }
+                    rphys_project_capsule_dir(nd->pos, nd->prev_pos, cap, 0.008f, 0.60f, in_dir);
+                }
             }
-            /* For cloth segments (skirt), also push the segment MIDPOINT out of leg/pelvis capsules
-             * along directional outward/upward escape so a lifted thigh lifts the whole skirt panel cleanly. */
-            if (nd->group == RPHYS_GRP_CLOTH) {
+
+            /* For skirt segments ONLY when a leg is actually lifted, also push segment MIDPOINT
+             * out of the lifted leg capsule with ZERO-ENERGY prev_pos sync (no jitter injection!). */
+            if (is_skirt_node[i] && (l_lift_w > 0.05f || r_lift_w > 0.05f)) {
                 float mid[3] = {
                     0.5f * (anchor[0] + nd->pos[0]),
                     0.5f * (anchor[1] + nd->pos[1]),
@@ -1325,16 +1364,28 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 };
                 float mid_prev[3] = { mid[0], mid[1], mid[2] };
                 for (int c = 0; c < w->n_caps; c++) {
-                    if ((w->caps[c].mask & 2) == 0) continue;
-                    rphys_project_capsule_dir(mid, mid_prev, &w->caps[c], 0.026f, fric, esc);
+                    const RobinCapsule *cap = &w->caps[c];
+                    if ((cap->mask & 2) == 0) continue;
+                    float lw = 0.0f;
+                    if (cap->bone == w->b_l_thigh || cap->bone == w->b_l_calf) lw = l_lift_w;
+                    else if (cap->bone == w->b_r_thigh || cap->bone == w->b_r_calf) lw = r_lift_w;
+                    if (lw <= 0.05f) continue;
+                    rphys_project_capsule_dir(mid, mid_prev, cap, base_prad + 0.024f * lw, fric, skirt_esc_dir[i]);
                 }
                 for (int k = 0; k < 3; k++) {
-                    float dm = mid[k] - 0.5f * (anchor[k] + nd->pos[k]);
-                    nd->pos[k] += dm * 1.45f;
+                    float dm = (mid[k] - 0.5f * (anchor[k] + nd->pos[k])) * 1.35f;
+                    nd->pos[k] += dm;
+                    /* Zero-energy sync: prevent midpoint push from injecting fake Verlet velocity! */
+                    nd->prev_pos[k] += dm;
                 }
             }
+            if (fabsf(nd->pos[0] - pos_before_col[0]) + fabsf(nd->pos[1] - pos_before_col[1]) +
+                fabsf(nd->pos[2] - pos_before_col[2]) > 1e-6f) {
+                any_col_hit = 1;
+            }
 
-            /* Re-project warp distance after collision so bone never stretches */
+            /* Re-project warp distance after collision so bone never stretches (with prev_pos damping) */
+            float pre_warp[3] = { nd->pos[0], nd->pos[1], nd->pos[2] };
             dd[0] = nd->pos[0] - anchor[0]; dd[1] = nd->pos[1] - anchor[1]; dd[2] = nd->pos[2] - anchor[2];
             dl = rphys_v3len(dd);
             if (dl > 1e-6f) {
@@ -1342,12 +1393,24 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 nd->pos[0] = anchor[0] + dd[0] * sc;
                 nd->pos[1] = anchor[1] + dd[1] * sc;
                 nd->pos[2] = anchor[2] + dd[2] * sc;
+                if (nd->group == RPHYS_GRP_CLOTH && any_col_hit) {
+                    /* Absorb collision+warp constraint correction into prev_pos so cloth settles cleanly */
+                    for (int k = 0; k < 3; k++) {
+                        nd->prev_pos[k] += (nd->pos[k] - pre_warp[k]) * 0.90f;
+                    }
+                }
             }
 
-            /* Update Verlet velocity with conservative real-world speed clamp */
-            float vmax = (nd->group == RPHYS_GRP_CLOTH) ? 2.2f : 3.8f;
+            /* Update Verlet velocity with conservative speed clamp + cloth micro-jitter sleep deadzone */
+            float vmax = (nd->group == RPHYS_GRP_CLOTH) ? 1.8f : 3.8f;
             for (int k = 0; k < 3; k++) {
                 nd->vel[k] = rphys_clampf((nd->pos[k] - nd->prev_pos[k]) / h, -vmax, vmax);
+            }
+            if (nd->group == RPHYS_GRP_CLOTH) {
+                float vmag = rphys_v3len(nd->vel);
+                if (vmag < 0.006f) {
+                    nd->vel[0] = nd->vel[1] = nd->vel[2] = 0.0f;
+                }
             }
         }
     }
