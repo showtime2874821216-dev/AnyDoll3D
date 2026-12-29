@@ -672,6 +672,62 @@ static void rphys_update_capsules(RobinPhysWorld *w, const BodyFrame *fr) {
 /* Zero-bounce Coulomb sliding capsule projection:
  * pushes p outside the capsule AND shifts prev_pos along the contact normal so Verlet
  * never injects fake outward bounce velocity, while applying tangential sliding friction. */
+/* Directional escape capsule projection (MagicaCloth Collider Penetration style):
+ * if esc_dir != NULL and p has tunneled to the underside/backside of a lifted limb (dot(d, esc_dir) < 0),
+ * project p UP AND OVER along esc_dir instead of pushing it downward under the thigh! */
+static void rphys_project_capsule_dir(float p[3], float prev_p[3],
+                                      const RobinCapsule *cap, float p_rad, float friction,
+                                      const float *esc_dir) {
+    float ab[3] = {
+        cap->world_b[0] - cap->world_a[0],
+        cap->world_b[1] - cap->world_a[1],
+        cap->world_b[2] - cap->world_a[2]
+    };
+    float ap[3] = {
+        p[0] - cap->world_a[0],
+        p[1] - cap->world_a[1],
+        p[2] - cap->world_a[2]
+    };
+    float ab2 = rphys_v3dot(ab, ab);
+    float t = ab2 > 1e-9f ? rphys_clampf(rphys_v3dot(ap, ab) / ab2, 0.0f, 1.0f) : 0.0f;
+    float closest[3] = {
+        cap->world_a[0] + t * ab[0],
+        cap->world_a[1] + t * ab[1],
+        cap->world_a[2] + t * ab[2]
+    };
+    float d[3] = { p[0] - closest[0], p[1] - closest[1], p[2] - closest[2] };
+    float dist = rphys_v3len(d);
+    float min_r = cap->radius + p_rad;
+    if (dist < min_r) {
+        float n[3], pen;
+        if (esc_dir && (dist < 1e-5f || rphys_v3dot(d, esc_dir) < 0.25f * dist)) {
+            /* Escape UP & OUTWARD along esc_dir to exit the top/front of the capsule */
+            float proj = rphys_v3dot(d, esc_dir);
+            float perp2 = fmaxf(0.0f, dist * dist - proj * proj);
+            float exit_s = -proj + sqrtf(fmaxf(0.0f, min_r * min_r - perp2)) + 0.004f;
+            n[0] = esc_dir[0]; n[1] = esc_dir[1]; n[2] = esc_dir[2];
+            pen = fmaxf(exit_s, min_r - dist);
+        } else if (dist > 1e-6f) {
+            n[0] = d[0] / dist; n[1] = d[1] / dist; n[2] = d[2] / dist;
+            pen = min_r - dist;
+        } else {
+            return;
+        }
+        p[0] += n[0] * pen;
+        p[1] += n[1] * pen;
+        p[2] += n[2] * pen;
+
+        float dp[3] = { p[0] - prev_p[0], p[1] - prev_p[1], p[2] - prev_p[2] };
+        float vn = rphys_v3dot(dp, n);
+        float dp_t[3] = { dp[0] - vn * n[0], dp[1] - vn * n[1], dp[2] - vn * n[2] };
+        float keep_t = 1.0f - rphys_clampf(friction, 0.0f, 0.95f);
+        float keep_n = (vn > 0.0f) ? 0.0f : vn;
+        prev_p[0] = p[0] - (dp_t[0] * keep_t + keep_n * n[0]);
+        prev_p[1] = p[1] - (dp_t[1] * keep_t + keep_n * n[1]);
+        prev_p[2] = p[2] - (dp_t[2] * keep_t + keep_n * n[2]);
+    }
+}
+
 static void rphys_project_capsule_sliding(float p[3], float prev_p[3],
                                           const RobinCapsule *cap, float p_rad, float friction) {
     float ab[3] = {
@@ -1054,20 +1110,110 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
         g_arm_live[2] - w->grav_rest[2]
     };
 
+    /* Compute live left/right thigh lift vectors (KawaiiPhysics SyncBone style) so skirt bone
+     * chains proactively swing outward & upward ON TOP of a lifted thigh instead of tunneling under it! */
+    float pelvis_p[3] = { 0.0f, 0.86f, 0.0f };
+    if (w->b_pelvis >= 0) {
+        const float *Mp = fr->pose + 16 * (size_t)w->b_pelvis;
+        pelvis_p[0] = Mp[12]; pelvis_p[1] = Mp[13]; pelvis_p[2] = Mp[14];
+    }
+    float leg_hip[2][3], leg_knee[2][3], leg_dir[2][3], leg_lift_ang[2] = { 0.0f, 0.0f };
+    int leg_valid[2] = { 0, 0 };
+    int leg_b[2][2] = { { w->b_l_thigh, w->b_l_calf }, { w->b_r_thigh, w->b_r_calf } };
+    for (int s = 0; s < 2; s++) {
+        if (leg_b[s][0] >= 0 && leg_b[s][1] >= 0) {
+            const float *Mt = fr->pose + 16 * (size_t)leg_b[s][0];
+            const float *Mc = fr->pose + 16 * (size_t)leg_b[s][1];
+            for (int k = 0; k < 3; k++) {
+                leg_hip[s][k]  = Mt[12 + k];
+                leg_knee[s][k] = Mc[12 + k];
+                leg_dir[s][k]  = Mc[12 + k] - Mt[12 + k];
+            }
+            float l = rphys_v3len(leg_dir[s]);
+            if (l > 1e-4f) {
+                leg_dir[s][0] /= l; leg_dir[s][1] /= l; leg_dir[s][2] /= l;
+                /* Angle away from straight down (0, -1, 0) in armature Y-up space */
+                float c_down = rphys_clampf(-leg_dir[s][1], -1.0f, 1.0f);
+                leg_lift_ang[s] = acosf(c_down);
+                leg_valid[s] = 1;
+            }
+        }
+    }
+
     /* Precompute animated head & true-axis animated distal targets once per frame */
     float anim_head_buf[256][3], anim_tail_buf[256][3];
+    float skirt_esc_dir[256][3];
+    uint8_t is_skirt_node[256];
     int n_cap = w->n_nodes < 256 ? w->n_nodes : 256;
     for (int i = 0; i < n_cap; i++) {
         RobinXpbdNode *nd = &w->nodes[i];
         const float *M = fr->pose + 16 * (size_t)nd->bone;
+        const char *bn = body_str(pk, pk->bones[nd->bone].name);
+        is_skirt_node[i] = (nd->group == RPHYS_GRP_CLOTH && (rphys_has_ci(bn, "Skirt") || rphys_has_ci(bn, "Dress"))) ? 1 : 0;
+
         anim_head_buf[i][0] = M[12];
         anim_head_buf[i][1] = M[13];
         anim_head_buf[i][2] = M[14];
         float dir_a[3];
         rphys_xform_dir(dir_a, M, nd->rest_dir_loc);
-        anim_tail_buf[i][0] = M[12] + dir_a[0] * nd->rest_len;
-        anim_tail_buf[i][1] = M[13] + dir_a[1] * nd->rest_len;
-        anim_tail_buf[i][2] = M[14] + dir_a[2] * nd->rest_len;
+
+        /* Compute outward radial escape direction for skirt panels */
+        float rx = M[12] - pelvis_p[0], rz = M[14] - pelvis_p[2];
+        float rlen = sqrtf(rx*rx + rz*rz);
+        skirt_esc_dir[i][0] = rlen > 1e-4f ? rx / rlen : 0.0f;
+        skirt_esc_dir[i][1] = 0.45f; /* upward lift bias so skirt always escapes OVER a raised leg */
+        skirt_esc_dir[i][2] = rlen > 1e-4f ? rz / rlen : 1.0f;
+        float elen = rphys_v3len(skirt_esc_dir[i]);
+        if (elen > 1e-4f) { skirt_esc_dir[i][0] /= elen; skirt_esc_dir[i][1] /= elen; skirt_esc_dir[i][2] /= elen; }
+
+        /* SyncBone Thigh-Follow Pre-Lift: blend skirt target direction toward lifted thigh direction
+         * for panels facing the lifted leg so the skirt rides smoothly ON TOP of the thigh! */
+        if (is_skirt_node[i]) {
+            float best_lift = 0.0f;
+            float lift_vec[3] = { 0.0f, 0.0f, 0.0f };
+            for (int s = 0; s < 2; s++) {
+                if (!leg_valid[s] || leg_lift_ang[s] < 0.22f) continue;
+                float hx = leg_dir[s][0], hz = leg_dir[s][2];
+                float hl = sqrtf(hx*hx + hz*hz);
+                if (hl < 0.15f) continue;
+                float ux = hx / hl, uz = hz / hl;
+                /* Alignment between skirt panel outward direction and thigh horizontal lift direction */
+                float dot_az = skirt_esc_dir[i][0] * ux + skirt_esc_dir[i][2] * uz;
+                /* Also check side proximity to the lifted leg */
+                float side_sign = (s == 0) ? 1.0f : -1.0f;
+                float side_w = rphys_clampf(0.65f + 0.55f * side_sign * skirt_esc_dir[i][0], 0.15f, 1.0f);
+                if (dot_az > 0.05f) {
+                    float w_sync = rphys_clampf((leg_lift_ang[s] - 0.22f) / 0.85f, 0.0f, 1.0f)
+                                 * powf(dot_az, 0.65f) * side_w;
+                    if (w_sync > best_lift) {
+                        best_lift = w_sync;
+                        /* Target direction rides slightly ABOVE the lifted thigh axis */
+                        lift_vec[0] = leg_dir[s][0];
+                        lift_vec[1] = leg_dir[s][1] + 0.34f;
+                        lift_vec[2] = leg_dir[s][2];
+                        float ll = rphys_v3len(lift_vec);
+                        if (ll > 1e-4f) { lift_vec[0] /= ll; lift_vec[1] /= ll; lift_vec[2] /= ll; }
+                    }
+                }
+            }
+            if (best_lift > 1e-3f) {
+                /* Rotate rest direction smoothly toward lift_vec, stronger toward hem */
+                float k = rphys_clampf(best_lift * (0.85f + 0.15f * (float)nd->depth), 0.0f, 0.96f);
+                dir_a[0] = dir_a[0] * (1.0f - k) + lift_vec[0] * k;
+                dir_a[1] = dir_a[1] * (1.0f - k) + lift_vec[1] * k;
+                dir_a[2] = dir_a[2] * (1.0f - k) + lift_vec[2] * k;
+                float dl = rphys_v3len(dir_a);
+                if (dl > 1e-4f) { dir_a[0] /= dl; dir_a[1] /= dl; dir_a[2] /= dl; }
+            }
+            /* Chain-propagate anim_head_buf from parent's lifted anim_tail_buf so entire skirt chain lifts! */
+            if (nd->parent_node >= 0 && nd->parent_node < i && is_skirt_node[nd->parent_node]) {
+                memcpy(anim_head_buf[i], anim_tail_buf[nd->parent_node], sizeof anim_head_buf[i]);
+            }
+        }
+
+        anim_tail_buf[i][0] = anim_head_buf[i][0] + dir_a[0] * nd->rest_len;
+        anim_tail_buf[i][1] = anim_head_buf[i][1] + dir_a[1] * nd->rest_len;
+        anim_tail_buf[i][2] = anim_head_buf[i][2] + dir_a[2] * nd->rest_len;
 
         /* First-frame or teleport snap */
         float init_d[3] = { nd->pos[0] - anim_tail_buf[i][0], nd->pos[1] - anim_tail_buf[i][1], nd->pos[2] - anim_tail_buf[i][2] };
@@ -1164,12 +1310,13 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
             uint8_t cmask = (nd->group == RPHYS_GRP_CLOTH) ? 2 : 1;
             float p_rad = (nd->group == RPHYS_GRP_HAIR) ? 0.014f : 0.028f;
             float fric  = (nd->group == RPHYS_GRP_CLOTH) ? 0.35f : 0.22f;
+            const float *esc = is_skirt_node[i] ? skirt_esc_dir[i] : NULL;
             for (int c = 0; c < w->n_caps; c++) {
                 if ((w->caps[c].mask & cmask) == 0) continue;
-                rphys_project_capsule_sliding(nd->pos, nd->prev_pos, &w->caps[c], p_rad, fric);
+                rphys_project_capsule_dir(nd->pos, nd->prev_pos, &w->caps[c], p_rad, fric, esc);
             }
             /* For cloth segments (skirt), also push the segment MIDPOINT out of leg/pelvis capsules
-             * so a lifted thigh pushes the whole skirt panel outward and upward cleanly. */
+             * along directional outward/upward escape so a lifted thigh lifts the whole skirt panel cleanly. */
             if (nd->group == RPHYS_GRP_CLOTH) {
                 float mid[3] = {
                     0.5f * (anchor[0] + nd->pos[0]),
@@ -1179,7 +1326,7 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
                 float mid_prev[3] = { mid[0], mid[1], mid[2] };
                 for (int c = 0; c < w->n_caps; c++) {
                     if ((w->caps[c].mask & 2) == 0) continue;
-                    rphys_project_capsule_sliding(mid, mid_prev, &w->caps[c], 0.024f, fric);
+                    rphys_project_capsule_dir(mid, mid_prev, &w->caps[c], 0.026f, fric, esc);
                 }
                 for (int k = 0; k < 3; k++) {
                     float dm = mid[k] - 0.5f * (anchor[k] + nd->pos[k]);

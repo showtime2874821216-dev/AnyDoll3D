@@ -836,7 +836,10 @@ static inline int in_reach(const Hand *h, const double x[3])
     return v3d_dot(dx, dx) < h->reach * h->reach;
 }
 
-/* Tapered capsule SDF push-out (KawaiiPhysics + VRM SpringBone style) */
+/* Tapered capsule SDF push-out with directional anti-tunneling (MagicaCloth Collider Penetration style):
+ * When a leg is raised (thigh/calf tilted horizontally), skirt vertices MUST NEVER be pushed downward
+ * underneath the leg (which splits the skirt open around the knee). If a vertex is below the limb axis,
+ * project it UP AND OVER the top/front of the capsule along escape_up! */
 static int tapered_cap_push(const double p[3], const double A[3], const double B[3],
                             double rA, double rB, double soft_shell, double out_push[3])
 {
@@ -849,13 +852,34 @@ static int tapered_cap_push(const double p[3], const double A[3], const double B
     double r = rA + t * (rB - rA);
     if (dist >= r + soft_shell) return 0;
 
+    /* Detect raised limb: ab_unit.y > -0.82 means leg is lifted >= ~35 deg from vertical */
+    double ab_len = sqrt(l2);
+    double ab_y = ab_len > 1e-6 ? (ab[1] / ab_len) : -1.0;
+    double lift_k = smooth01(-0.88, -0.35, ab_y);
+
     double n[3];
     if (dist > 1e-7) {
         n[0] = diff[0] / dist; n[1] = diff[1] / dist; n[2] = diff[2] / dist;
     } else {
-        /* Degenerate centerline fallback: push outward along forward (+Z in Robin armature Y-up space) */
-        n[0] = 0.0; n[1] = 0.15; n[2] = 1.0;
+        n[0] = 0.0; n[1] = 0.65; n[2] = 0.76;
         v3d_norm(n);
+    }
+
+    /* Anti-curtain-split guard: if leg is lifted and vertex is on the underside (n.y < 0.15),
+     * project UP & OUTWARD over the top of the thigh instead of pushing downward under the knee! */
+    if (lift_k > 0.05 && dist < r && n[1] < 0.15) {
+        double esc[3] = { ab[0] * 0.25 + n[0] * 0.35, 0.85, ab[2] * 0.25 + n[2] * 0.35 };
+        if (esc[2] < 0.15 && ab[2] > 0.05) esc[2] = 0.35;
+        v3d_norm(esc);
+        double proj = v3d_dot(diff, esc);
+        double perp2 = fmax(0.0, dist * dist - proj * proj);
+        double exit_s = -proj + sqrt(fmax(0.0, r * r - perp2)) + soft_shell * 0.28;
+        /* Blend smoothly with standard radial push by lift_k */
+        double rad_mag = (r - dist) + soft_shell * 0.28;
+        for (int k = 0; k < 3; k++) {
+            out_push[k] = (1.0 - lift_k) * (n[k] * rad_mag) + lift_k * (esc[k] * exit_s);
+        }
+        return 1;
     }
 
     double push_mag = 0.0;
@@ -866,10 +890,10 @@ static int tapered_cap_push(const double p[3], const double A[3], const double B
         push_mag = soft_shell * 0.28 * u * u;
     }
     if (push_mag <= 1e-7) return 0;
-    /* Add subtle cloth drape lift along +Y (armature up) when pushed horizontally by a raised leg */
+    /* Add upward drape lift along +Y when pushed horizontally by a raised leg */
     double horiz = sqrt(n[0] * n[0] + n[2] * n[2]);
     out_push[0] = n[0] * push_mag;
-    out_push[1] = n[1] * push_mag + horiz * push_mag * 0.16;
+    out_push[1] = n[1] * push_mag + horiz * push_mag * (0.16 + 0.30 * lift_k);
     out_push[2] = n[2] * push_mag;
     return 1;
 }
