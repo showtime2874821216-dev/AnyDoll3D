@@ -498,6 +498,26 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float gate = smoothstep(0.0, 0.16, nl) * smoothstep(0.0, 0.12, nv);\n"
         "    return FABRIC_SHEEN_PEAK * gate * (fibre * 0.55 + spec_ridge * 0.45);\n"
         "}\n"
+        "/* Fitted 8-knot Robin leg centerline (abs_x, z) from ankle to upper thigh (zero calf pinching) */\n"
+        "vec2 legCenterXZ(float y) {\n"
+        "    vec2 c = mix(vec2(0.119, 0.014), vec2(0.120, 0.005), clamp((y - 0.06) / 0.08, 0.0, 1.0));\n"
+        "    c = mix(c, vec2(0.126, -0.006), smoothstep(0.14, 0.24, y));\n"
+        "    c = mix(c, vec2(0.123, -0.013), smoothstep(0.24, 0.35, y));\n"
+        "    c = mix(c, vec2(0.100,  0.008), smoothstep(0.35, 0.46, y));\n"
+        "    c = mix(c, vec2(0.086,  0.025), smoothstep(0.46, 0.58, y));\n"
+        "    c = mix(c, vec2(0.086,  0.015), smoothstep(0.58, 0.72, y));\n"
+        "    c = mix(c, vec2(0.055,  0.006), smoothstep(0.72, 0.84, y));\n"
+        "    return c;\n"
+        "}\n"
+        "/* fabric-tear.vercel.app packedYarnNormal for gathered tear rims & transverse ladder bars */\n"
+        "vec3 packedYarnNormal(vec3 baseN, vec3 macroN, vec2 dh, vec3 wDx, vec3 wDy) {\n"
+        "    vec3 rx = cross(wDy, macroN), ry = cross(macroN, wDx);\n"
+        "    float det = dot(wDx, rx);\n"
+        "    if (abs(det) <= 1e-12) return baseN;\n"
+        "    vec3 grad = (rx * dh.x + ry * dh.y) / det;\n"
+        "    grad *= min(1.0, 0.28 / max(length(grad), 1e-7));\n"
+        "    return normalize(baseN - grad);\n"
+        "}\n"
         "void main() {\n"
         "    float rx = v_rest.x, ry = v_rest.y, rz = v_rest.z;\n"
         "    float cuff = v_st_cuff.x, top_y = v_st_cuff.y;\n"
@@ -509,22 +529,33 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 L = normalize(g_light.xyz);\n"
         "    vec3 H = normalize(L + V);\n"
         "    vec4 sFrame = fabricSheenFrame(RN, restDx, restDy, worldDx, worldDy, N);\n"
-        "    /* Seam-free cylindrical leg coordinates + hardware mipmapped anisotropic knit texture */\n"
-        "    float leg_t  = clamp((ry - 0.10) / 0.72, 0.0, 1.0);\n"
-        "    float leg_cx = (rx >= 0.0 ? 1.0 : -1.0) * mix(0.114, 0.082, leg_t);\n"
-        "    float leg_cz = mix(-0.012, 0.0, leg_t);\n"
-        "    vec2 leg_xz = vec2(rx - leg_cx, rz - leg_cz);\n"
-        "    float leg_r2 = max(dot(leg_xz, leg_xz), 0.0005);\n"
-        "    float ang = atan(leg_xz.y, leg_xz.x);\n"
-        "    /* Continuous angular derivative (zero seam spike at +-PI!) */\n"
-        "    float dang_dx = (leg_xz.x * restDx.z - leg_xz.y * restDx.x) / leg_r2;\n"
-        "    float dang_dy = (leg_xz.x * restDy.z - leg_xz.y * restDy.x) / leg_r2;\n"
-        "    vec2 knit_uv = vec2(ang * 2.546479, ry * 34.0); /* ~16 tiles around leg, ~34/m vertical */\n"
-        "    vec2 kuv_dx  = vec2(dang_dx * 2.546479, restDx.y * 34.0);\n"
-        "    vec2 kuv_dy  = vec2(dang_dy * 2.546479, restDy.y * 34.0);\n"
+        "    /* Fitted curved leg + continuous foot-arch coordinates (zero calf pinching & zero heel starburst) */\n"
+        "    float leg_sgn = (rx >= 0.0) ? 1.0 : -1.0;\n"
+        "    vec2 lc = legCenterXZ(ry);\n"
+        "    float zf_t = clamp((rz + 0.02) / 0.14, 0.0, 1.0);\n"
+        "    float cy_foot = mix(0.082, 0.010, zf_t);\n"
+        "    float f_y = 1.0 - smoothstep(0.075, 0.135, ry);\n"
+        "    float f_z = smoothstep(0.025, 0.055, rz) * (1.0 - smoothstep(0.11, 0.15, ry));\n"
+        "    float foot_w = max(f_y, f_z);\n"
+        "    float tx = rx - leg_sgn * mix(lc.x, 0.119, foot_w);\n"
+        "    float fwd = mix(rz - lc.y, (ry - cy_foot) * 0.85, foot_w);\n"
+        "    float s_axial = mix(ry, 0.110 + (0.55 * (ry - 0.110) - 0.83 * (rz - 0.005)), foot_w);\n"
+        "    vec2 tube_v = vec2(tx, fwd);\n"
+        "    float tube_r2 = max(dot(tube_v, tube_v), 0.00018);\n"
+        "    float ang = atan(tube_v.y, tube_v.x);\n"
+        "    float u_circ = ang * 0.15915494; /* exact [-0.5, +0.5], wrap jump == 1.0 */\n"
+        "    /* Continuous screen-space derivatives (zero +-PI seam spike!) */\n"
+        "    vec2 tv_dx = dFdx(tube_v), tv_dy = dFdy(tube_v);\n"
+        "    float duc_dx = ((tube_v.x * tv_dx.y - tube_v.y * tv_dx.x) / tube_r2) * 0.15915494;\n"
+        "    float duc_dy = ((tube_v.x * tv_dy.y - tube_v.y * tv_dy.x) / tube_r2) * 0.15915494;\n"
+        "    float ds_dx = dFdx(s_axial), ds_dy = dFdy(s_axial);\n"
+        "    /* 2K anisotropic micro-knit texture (exact integer 8.0 wraps around leg) */\n"
+        "    vec2 knit_uv = vec2(u_circ * 8.0, s_axial * 17.0);\n"
+        "    vec2 kuv_dx  = vec2(duc_dx * 8.0, ds_dx * 17.0);\n"
+        "    vec2 kuv_dy  = vec2(duc_dy * 8.0, ds_dy * 17.0);\n"
         "    vec4 knit_s  = textureGrad(t_knit, knit_uv, kuv_dx, kuv_dy);\n"
-        "    float ang_fw = max(abs(dang_dx) + abs(dang_dy), 0.001);\n"
-        "    float ry_fw  = max(fwidth(ry), 0.0002);\n"
+        "    float uc_fw  = max(abs(duc_dx) + abs(duc_dy), 0.0002);\n"
+        "    float sa_fw  = max(abs(ds_dx) + abs(ds_dy), 0.0002);\n"
         "    /* Clip above stop height or above waist */\n"
         "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
         "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
@@ -589,33 +620,58 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float knee_mask = exp(-pow((ry - 0.44) / 0.075, 2.0));\n"
         "    float upper = smoothstep(top_y - 0.10, top_y - 0.06, ry) * smoothstep(0.70, 0.88, top_y);\n"
         "    float band = smoothstep(top_y - 0.028, top_y - 0.014, ry);\n"
-        "    float toes = (1.0 - smoothstep(0.055, 0.105, ry));\n"
-        "    /* Calibrated linear-HDR optical density: rich grazing black rim + warm translucent center */\n"
-        "    float base_d = mix(0.26, 0.94, pow(max(thickness, 1e-4), 0.72)) * (1.0 - 0.14 * knee_mask);\n"
+        "    /* True toe-cap reinforcement (only on toes, leaving ankle/heel/instep crisp) */\n"
+        "    float toes = smoothstep(0.072, 0.102, rz) * (1.0 - smoothstep(0.032, 0.068, ry));\n"
+        "    /* Calibrated linear-HDR optical density + fabric-tear.vercel.app areaRatio stretch thinning */\n"
+        "    float base_d = mix(0.24, 0.94, pow(max(thickness, 1e-4), 0.72)) * (1.0 - 0.12 * knee_mask);\n"
         "    float density = mix(base_d, max(base_d, 0.86), upper * 0.55);\n"
         "    density = mix(density, max(density, 0.95), band * 0.88);\n"
         "    density = mix(density, max(density, 0.94), cuff * 0.82);\n"
-        "    density = mix(density, max(density, 0.68), toes * 0.55);\n"
+        "    density = mix(density, max(density, 0.68), toes * 0.62);\n"
+        "    float rest_area = length(cross(restDx, restDy));\n"
+        "    float world_area = length(cross(worldDx, worldDy));\n"
+        "    float area_ratio = clamp(world_area / max(rest_area, 1e-10), 0.80, 2.40);\n"
+        "    float net_sheen_boost = 1.0;\n"
         "    if (style > 2.5) {\n"
-        "        /* High-contrast crisp cylindrical diamond fishnet */\n"
-        "        float u1 = fract((ang * 6.5 + ry * 34.0) * 0.5);\n"
-        "        float u2 = fract((ang * 6.5 - ry * 34.0) * 0.5);\n"
-        "        float d1 = min(u1, 1.0 - u1), d2 = min(u2, 1.0 - u2);\n"
-        "        float aa_n = clamp(max(ang_fw * 2.8, ry_fw * 14.0), 0.012, 0.14);\n"
-        "        float net = 1.0 - smoothstep(0.058, 0.058 + aa_n, min(d1, d2));\n"
-        "        density = mix(0.02, 0.95, max(net, max(band * 0.90, toes * 0.65)));\n"
+        "        /* Seamless integer-period (N=20) 3D woven diamond fishnet with cord relief & micro-knots */\n"
+        "        const float N_NET = 20.0;\n"
+        "        const float V_NET = 20.5;\n"
+        "        float u_net = u_circ * N_NET;\n"
+        "        float v_net = s_axial * V_NET;\n"
+        "        float p1 = fract(u_net + v_net) - 0.5;\n"
+        "        float p2 = fract(u_net - v_net) - 0.5;\n"
+        "        float d1 = abs(p1), d2 = abs(p2);\n"
+        "        float fw1 = abs(duc_dx * N_NET + ds_dx * V_NET) + abs(duc_dy * N_NET + ds_dy * V_NET);\n"
+        "        float fw2 = abs(duc_dx * N_NET - ds_dx * V_NET) + abs(duc_dy * N_NET - ds_dy * V_NET);\n"
+        "        float aa1 = clamp(fw1 * 0.85, 0.010, 0.16);\n"
+        "        float aa2 = clamp(fw2 * 0.85, 0.010, 0.16);\n"
+        "        float cord_w = mix(0.052, 0.072, thickness);\n"
+        "        float s1 = 1.0 - smoothstep(cord_w, cord_w + aa1, d1);\n"
+        "        float s2 = 1.0 - smoothstep(cord_w, cord_w + aa2, d2);\n"
+        "        float knot = s1 * s2;\n"
+        "        float net = clamp(max(s1, s2) + knot * 0.25, 0.0, 1.0);\n"
+        "        /* 3D cylindrical cord normal relief along woven fishnet strands */\n"
+        "        float cslope1 = (s1 > 0.05) ? clamp(p1 / max(cord_w, 0.02), -1.0, 1.0) * s1 : 0.0;\n"
+        "        float cslope2 = (s2 > 0.05) ? clamp(p2 / max(cord_w, 0.02), -1.0, 1.0) * s2 : 0.0;\n"
+        "        fibreN = normalize(fibreN + B_yarn * ((cslope1 + cslope2) * 0.28) + T_yarn * ((cslope1 - cslope2) * 0.28));\n"
+        "        net_sheen_boost = mix(0.35, 1.25 + knot * 0.25, net);\n"
+        "        density = mix(0.018, 0.94, max(net, max(band * 0.90, max(cuff * 0.88, toes * 0.72))));\n"
         "    } else if (style > 1.5) {\n"
-        "        /* Crisp vertical ribbed knit with micro-normal modulation */\n"
-        "        float rib_lod = 1.0 - smoothstep(0.08, 0.35, ang_fw * 28.0);\n"
-        "        float rib = 0.5 + 0.5 * sin(ang * 44.0);\n"
+        "        /* Seamless integer-period (N=44) vertical ribbed knit */\n"
+        "        float rib_lod = 1.0 - smoothstep(0.08, 0.35, uc_fw * 176.0);\n"
+        "        float rib_ph = u_circ * 276.46015; /* 44 * 2*PI */\n"
+        "        float rib = 0.5 + 0.5 * sin(rib_ph);\n"
         "        density = clamp(density + (rib - 0.5) * 0.20 * rib_lod, 0.12, 0.98);\n"
-        "        fibreN = normalize(fibreN + B_yarn * (cos(ang * 44.0) * 0.22 * rib_lod));\n"
+        "        fibreN = normalize(fibreN + B_yarn * (cos(rib_ph) * 0.22 * rib_lod));\n"
         "    } else if (style > 0.5) {\n"
-        "        /* Thigh-high scalloped floral lace trim */\n"
-        "        float lace = band * (0.5 + 0.5 * sin(ang * 24.0)) * (0.5 + 0.5 * sin(ry * 280.0));\n"
+        "        /* Seamless thigh-high scalloped floral lace trim (N=24) */\n"
+        "        float lace = band * (0.5 + 0.5 * sin(u_circ * 150.79645)) * (0.5 + 0.5 * sin(s_axial * 280.0));\n"
         "        density = clamp(density + lace * 0.28, 0.10, 0.98);\n"
         "    }\n"
-        "    float a = clamp(density + density * (1.0 - density) * 0.85 * knit_cov, 0.01, 0.985);\n"
+        "    /* Yarn-loop gap opening under local stretch (fabric-tear.vercel.app) */\n"
+        "    float y_width = (1.0 - sqrt(max(1.0 - density, 0.002))) / sqrt(area_ratio);\n"
+        "    float stretched_d = 1.0 - (1.0 - y_width) * (1.0 - y_width);\n"
+        "    float a = clamp(stretched_d + stretched_d * (1.0 - stretched_d) * 1.15 * knit_cov, 0.01, 0.985);\n"
         "    float intact_a = 1.0 - pow(max(1.0 - a, 0.008), path);\n"
         "    a = clamp(intact_a * (1.0 - tear_ladder) + tear_strands * 0.22, 0.0, 0.975);\n"
         "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.004), 1.65);\n"
@@ -624,9 +680,14 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    else a = max(a, tear_loose * intact_a);\n"
         "    a *= edge_aa;\n"
         "    vec3 uColor = pow(max(u_stocking_col.rgb, vec3(0.0)), vec3(2.2));\n"
+        "    float yarn_h = tear_rim * 1.4 + tear_strands * 0.8;\n"
+        "    vec2 yarn_dh = vec2(dFdx(yarn_h), dFdy(yarn_h)) * 0.00018;\n"
+        "    if (tear_rim > 0.01 || tear_strands > 0.01) {\n"
+        "        fibreN = packedYarnNormal(fibreN, N, yarn_dh, worldDx, worldDy);\n"
+        "    }\n"
         "    float diff = max(dot(fibreN, L), 0.0);\n"
         "    float back_fill = max(dot(fibreN, normalize(vec3(0.8, 1.1, -1.8))), 0.0);\n"
-        "    float sheen = fabricSheenLobe(fibreN, T_yarn, sFrame.w, L, V) * (0.72 + 0.56 * knit_s.a);\n"
+        "    float sheen = fabricSheenLobe(fibreN, T_yarn, sFrame.w, L, V) * (0.72 + 0.56 * knit_s.a) * net_sheen_boost;\n"
         "    float luma = dot(uColor, vec3(0.2126, 0.7152, 0.0722));\n"
         "    float blackYarn = 1.0 - smoothstep(0.008, 0.030, luma);\n"
         "    /* Focused warm silk sheen along highlight ridge, deep velvety dark at rim */\n"
@@ -785,17 +846,29 @@ static void build_outfit_ibs(const BodyPack *pk, const GeomScene *sc, uint32_t s
 
 static GLuint create_knit_texture(const RobinGpuCaps *caps)
 {
-    const int N = 512;
+    /* 2K (2048x2048) procedural anisotropic micro-knit texture with 32x24 staggered V-loops
+     * and deterministic 1.2% per-cell organic jitter (seamless periodic wrap). */
+    const int N = 2048;
     uint8_t *rgba = (uint8_t *)malloc((size_t)N * N * 4);
     if (!rgba) return 0;
-    const float tiles_u = 16.0f, tiles_v = 12.0f;
+    const int TILES_U = 32, TILES_V = 24;
+    const float tiles_u = (float)TILES_U, tiles_v = (float)TILES_V;
     for (int y = 0; y < N; y++) {
         float v = ((float)y + 0.5f) / (float)N * tiles_v;
-        float row = floorf(v);
-        float fv = v - row - 0.5f;
+        int row_i = (int)floorf(v);
+        int row_w = ((row_i % TILES_V) + TILES_V) % TILES_V;
+        float fv_base = v - (float)row_i - 0.5f;
+        float row_off = (row_w & 1) ? 0.5f : 0.0f;
         for (int x = 0; x < N; x++) {
-            float u = ((float)x + 0.5f) / (float)N * tiles_u + fmodf(row, 2.0f) * 0.5f;
-            float fu = u - floorf(u) - 0.5f;
+            float u = ((float)x + 0.5f) / (float)N * tiles_u + row_off;
+            int col_i = (int)floorf(u);
+            int col_w = ((col_i % TILES_U) + TILES_U) % TILES_U;
+            uint32_t hcell = (uint32_t)(col_w * 73856093u ^ row_w * 19349663u);
+            hcell ^= hcell >> 13; hcell *= 1274126177u; hcell ^= hcell >> 16;
+            float jx = (((float)(hcell & 255u) / 255.0f) - 0.5f) * 0.024f;
+            float jy = (((float)((hcell >> 8) & 255u) / 255.0f) - 0.5f) * 0.024f;
+            float fu = (u - (float)col_i - 0.5f) + jx;
+            float fv = fv_base + jy;
             /* Two interlocking V-loop nylon yarn arms per cell */
             float h = 0.0f, gx = 0.0f, gy = 0.0f, sheen = 0.15f;
             const float arms[2][4] = {
@@ -825,7 +898,7 @@ static GLuint create_knit_texture(const RobinGpuCaps *caps)
             }
             /* Horizontal cross-course loop bridge */
             {
-                float dy = fv + 0.34f;
+                float dy = fv_base + 0.34f;
                 float r2 = 0.085f * 0.085f;
                 if (dy * dy < r2) {
                     float one = 1.0f - (dy * dy) / r2;
