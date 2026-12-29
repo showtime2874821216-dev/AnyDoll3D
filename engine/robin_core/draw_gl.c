@@ -922,6 +922,12 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
             free(leg_ib);
         }
     }
+    d->vb_static = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 16 * sizeof(float)), sv, GL_STATIC_DRAW);
+    d->vb_dyn    = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 13 * sizeof(float)), d->dyn_cpu, GL_STREAM_DRAW);
+    d->ib        = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
+    d->ib_shell  = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
+
+    /* Build connected-component shoe-masked index buffers on Robin_Body_1 (zero jagged ankle cuts, straps intact) */
     uint8_t *is_shoe = (uint8_t *)calloc(nv, 1);
     if (is_shoe && pk->n_meshes > 0) {
         const BodyMesh *m0 = &pk->meshes[0];
