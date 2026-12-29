@@ -161,7 +161,6 @@ public final class ModelLibraryManager {
         public int stockingColorIdx = 0;   /* 0=黑丝, 1=肉丝, 2=白丝, 3=灰丝, 4=咖啡, 5=紫丝 */
         public float stockingDenier = 0.42f;
         public int stockingStyle = 0;      /* 0=连裤丝袜, 1=过膝蕾丝, 2=中筒竖纹, 3=菱形渔网 */
-        public int stockingToeMode = 0;    /* 0=标准连体袜(圆头包趾), 1=五指袜 */
         public float stockingLeft = 0.98f;
         public float stockingRight = 0.98f;
         public float outerPeel = 0.0f;
@@ -221,7 +220,6 @@ public final class ModelLibraryManager {
         o.stockingColorIdx = p.getInt("stocking_color_idx", 0);
         o.stockingDenier = p.getFloat("stocking_denier", 0.42f);
         o.stockingStyle = p.getInt("stocking_style", 0);
-        o.stockingToeMode = p.getInt("stocking_toe_mode", 0);
         o.stockingLeft = p.getFloat("stocking_left", 0.98f);
         o.stockingRight = p.getFloat("stocking_right", 0.98f);
         o.outerPeel = 0.0f;
@@ -264,7 +262,6 @@ public final class ModelLibraryManager {
                 .putInt("stocking_color_idx", o.stockingColorIdx)
                 .putFloat("stocking_denier", o.stockingDenier)
                 .putInt("stocking_style", o.stockingStyle)
-                .putInt("stocking_toe_mode", o.stockingToeMode)
                 .putFloat("stocking_left", o.stockingLeft)
                 .putFloat("stocking_right", o.stockingRight)
                 .putFloat("outer_peel", o.outerPeel)

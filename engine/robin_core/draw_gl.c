@@ -128,7 +128,7 @@
 #endif
 
 #include "robin_bare_feet.h"
-#include "robin_std_toe_cap.h"
+#include "robin_std_feet.h"
 #include "robin_v2_body.h"
 #include "robin_v2_native_keep.h"
 #include "robin_v2_outfit_keep.h"
@@ -153,7 +153,7 @@ struct DrawGL {
     int last_body_mode;
     float bg_rgba[4], render_scale, sharpen;
     int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden, inner_bare;
-    int stocking_enabled, stocking_style, stocking_toe_five, stocking_tear_count;
+    int stocking_enabled, stocking_style, stocking_tear_count;
     float stocking_rgb[3], stocking_denier, stocking_l, stocking_r;
     float stocking_tear_pos[12 * 4], stocking_tear_cfg[12 * 4];
     float outer_peel, skirt_peel;
@@ -165,10 +165,13 @@ struct DrawGL {
     GLuint vao_peel[2], ib_peel, ib_shell_peel;
     GLuint vb_body_rest, vb_feet_rest, tex_knit;
     GLuint vao_stock_body, vao_stock_body_lower, vao_stock_body_no_feet, vao_stock_body_lower_no_feet;
-    GLuint vao_stock_feet, ib_stock_feet_body, vao_stock_feet_std_cap;
-    GLuint vb_feet_std_cap, vb_feet_std_cap_rest, ib_feet_std_cap;
-    uint32_t n_stock_feet_body_idx;
-    BareFeetMesh feet_std_cap;
+    GLuint vao_stock_body_std, vao_stock_body_lower_std;
+    GLuint vb_body_stock_std, vb_body_stock_std_rest, ib_body_stock_std, ib_body_stock_lower_std;
+    uint32_t n_body_stock_std_idx, n_body_stock_lower_std_idx;
+    float *body_stock_dyn_cpu;
+    BareFeetMesh body_stock_dome;
+    GLuint vao_stock_feet_std, vb_feet_std, vb_feet_std_rest, ib_feet_std;
+    BareFeetMesh feet_std;
     StockSubdiv st_native_shoes, st_native_bare, st_shoe_feet_body;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
@@ -192,7 +195,7 @@ struct DrawGL {
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
-    GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_std_toe_cut, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12];
+    GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12];
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb;
     int norm_w, norm_h;
@@ -491,7 +494,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "uniform vec4 u_stocking_cfg;\n"
         "uniform vec4 u_stocking_col;\n"
         "uniform sampler2D t_knit;\n"
-        "uniform vec4 u_std_toe_cut;\n"
         "uniform int  u_tear_count;\n"
         "uniform vec4 u_tear_pos[12];\n"
         "uniform vec4 u_tear_cfg[12];\n"
@@ -500,7 +502,80 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=0) out vec4 frag_color;\n"
         "const float FABRIC_SHEEN_PEAK = 0.165000;\n"
         "float fabricOpticalPath(float ndv) {\n"
-        "    return inversesqrt(ndv * ndv + 0.042 * (1.0 - ndv * ndv));\n"
+        "    return inversesqrt(ndv * ndv + 0.18 * (1.0 - ndv * ndv));\n"
+        "}\n"
+        "/* 1:1 fabric-tear.vercel.app analytical tri-planar V-stitch nylon knit (zero UV seams, zero heel bullseye!) */\n"
+        "struct FabricKnitSample {\n"
+        "    vec3 gradient;\n"
+        "    float coverage;\n"
+        "    float sheen;\n"
+        "};\n"
+        "vec3 fabricKnitHash(vec2 cell) {\n"
+        "    vec3 p = fract(vec3(cell.x, cell.y, cell.x) * vec3(0.1031, 0.1030, 0.0973));\n"
+        "    p += dot(p, p.yxz + 33.33);\n"
+        "    return fract((p.xxy + p.yzz) * p.zyx);\n"
+        "}\n"
+        "float fabricKnitCapsuleMass(float segLen, float r) {\n"
+        "    return 0.9142857143 * segLen * r + 0.7853981634 * r * r;\n"
+        "}\n"
+        "vec3 fabricKnitArm(vec2 pt, vec2 seg, float invL2, float segLen, float r, float fr, out float mean) {\n"
+        "    vec2 q = pt - vec2(0.0, -0.31);\n"
+        "    float along = clamp(dot(q, seg) * invL2, 0.0, 1.0);\n"
+        "    vec2 delta = q - seg * along;\n"
+        "    float invVar = 1.0 / (fr * fr);\n"
+        "    float one = max(0.0, 1.0 - dot(delta, delta) * invVar);\n"
+        "    mean = fabricKnitCapsuleMass(segLen, r);\n"
+        "    float mass = mean / fabricKnitCapsuleMass(segLen, fr);\n"
+        "    float prof = mass * one * one * one;\n"
+        "    vec2 deriv = -6.0 * mass * one * one * invVar * delta;\n"
+        "    return vec3(deriv, prof);\n"
+        "}\n"
+        "vec3 fabricKnitPlane(vec2 matUV, vec2 uvDx, vec2 uvDy, float weight) {\n"
+        "    if (weight <= 0.001) return vec3(0.0);\n"
+        "    vec2 cellSize = vec2(0.00085, 0.00115);\n"
+        "    vec2 dx = uvDx / cellSize, dy = uvDy / cellSize;\n"
+        "    float fp = max(length(dx), length(dy));\n"
+        "    float lod = 1.0 - smoothstep(0.18, 0.72, fp);\n"
+        "    if (lod <= 0.0) return vec3(0.0);\n"
+        "    vec2 cell = matUV / cellSize;\n"
+        "    float row = floor(cell.y), parity = mod(row, 2.0);\n"
+        "    cell.x += 0.5 * parity;\n"
+        "    vec3 rnd = fabricKnitHash(floor(cell));\n"
+        "    vec2 pt = fract(cell) - 0.5 - (rnd.xy - 0.5) * 0.024;\n"
+        "    float r = 0.082;\n"
+        "    float fr = min(0.15, sqrt(r * r + 0.18 * fp * fp));\n"
+        "    float ly = mix(0.61, 0.55, parity), ry = mix(0.55, 0.61, parity);\n"
+        "    float lInv = 2.2059225280, sInv = 2.6060329663;\n"
+        "    float lLen = 0.6732941408, sLen = 0.6194554060;\n"
+        "    float lMean, rMean;\n"
+        "    vec3 left  = fabricKnitArm(pt, vec2(-0.285, ly), mix(lInv, sInv, parity), mix(lLen, sLen, parity), r, fr, lMean);\n"
+        "    vec3 right = fabricKnitArm(pt, vec2( 0.285, ry), mix(sInv, lInv, parity), mix(sLen, lLen, parity), r, fr, rMean);\n"
+        "    vec3 res = left + right;\n"
+        "    res.xy *= 0.0000040 / cellSize;\n"
+        "    res.z -= lMean + rMean;\n"
+        "    return res * (lod * weight * smoothstep(0.001, 0.010, weight));\n"
+        "}\n"
+        "FabricKnitSample sampleFabricKnit(vec3 matPos, vec3 matNrm, vec3 restDx, vec3 restDy,\n"
+        "                                  vec3 worldDx, vec3 worldDy, vec3 macroN) {\n"
+        "    vec3 w = abs(matNrm); w *= w; w *= w;\n"
+        "    w /= max(dot(w, vec3(1.0)), 1e-8);\n"
+        "    vec3 x = fabricKnitPlane(matPos.zy, restDx.zy, restDy.zy, w.x);\n"
+        "    vec3 y = fabricKnitPlane(matPos.xz, restDx.xz, restDy.xz, w.y);\n"
+        "    vec3 z = fabricKnitPlane(matPos.xy, restDx.xy, restDy.xy, w.z);\n"
+        "    float cov = x.z + y.z + z.z;\n"
+        "    vec3 mGrad = vec3(y.x + z.x, x.y + z.y, x.x + y.y);\n"
+        "    vec3 grad = vec3(0.0);\n"
+        "    if (dot(mGrad, mGrad) > 1e-16) {\n"
+        "        vec3 n = normalize(macroN);\n"
+        "        vec3 u = cross(worldDy, n), v = cross(n, worldDx);\n"
+        "        float det = dot(worldDx, u);\n"
+        "        float cond = det * det / max(dot(worldDx, worldDx) * dot(worldDy, worldDy), 1e-30);\n"
+        "        if (cond > 1e-7 && abs(det) > 1e-20) {\n"
+        "            grad = (u * dot(mGrad, restDx) + v * dot(mGrad, restDy)) / det;\n"
+        "            grad *= smoothstep(1e-7, 1e-4, cond) * min(1.0, 0.055 / max(length(grad), 1e-8));\n"
+        "        }\n"
+        "    }\n"
+        "    return FabricKnitSample(grad, cov, 1.0 + 0.06 * cov);\n"
         "}\n"
         "vec2 fabricSheenFibre(float tangentHalf) {\n"
         "    float s = max(0.0, 1.0 - tangentHalf * tangentHalf);\n"
@@ -558,7 +633,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float gate = smoothstep(0.0, 0.16, nl) * smoothstep(0.0, 0.12, nv);\n"
         "    return FABRIC_SHEEN_PEAK * gate * (fibre * 0.55 + spec_ridge * 0.45);\n"
         "}\n"
-        "/* Fitted 8-knot Robin leg centerline (abs_x, z) from ankle to upper thigh (zero calf pinching) */\n"
+        "/* Fitted 8-knot Robin leg centerline (abs_x, z) for upper-leg fishnet/rib/lace */\n"
         "vec2 legCenterXZ(float y) {\n"
         "    vec2 c = mix(vec2(0.119, 0.014), vec2(0.120, 0.005), clamp((y - 0.06) / 0.08, 0.0, 1.0));\n"
         "    c = mix(c, vec2(0.126, -0.006), smoothstep(0.14, 0.24, y));\n"
@@ -569,7 +644,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    c = mix(c, vec2(0.055,  0.006), smoothstep(0.72, 0.84, y));\n"
         "    return c;\n"
         "}\n"
-        "/* fabric-tear.vercel.app packedYarnNormal for gathered tear rims & transverse ladder bars */\n"
         "vec3 packedYarnNormal(vec3 baseN, vec3 macroN, vec2 dh, vec3 wDx, vec3 wDy) {\n"
         "    vec3 rx = cross(wDy, macroN), ry = cross(macroN, wDx);\n"
         "    float det = dot(wDx, rx);\n"
@@ -577,6 +651,18 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 grad = (rx * dh.x + ry * dh.y) / det;\n"
         "    grad *= min(1.0, 0.28 / max(length(grad), 1e-7));\n"
         "    return normalize(baseN - grad);\n"
+        "}\n"
+        "float evalFishnetPlane(vec2 uv, vec2 duvDx, vec2 duvDy, float pitch, float cord_w) {\n"
+        "    vec2 g = uv * pitch;\n"
+        "    float p1 = fract(g.x + g.y) - 0.5;\n"
+        "    float p2 = fract(g.x - g.y) - 0.5;\n"
+        "    float fw1 = (abs(duvDx.x + duvDx.y) + abs(duvDy.x + duvDy.y)) * pitch;\n"
+        "    float fw2 = (abs(duvDx.x - duvDx.y) + abs(duvDy.x - duvDy.y)) * pitch;\n"
+        "    float aa1 = clamp(fw1 * 0.85, 0.012, 0.18);\n"
+        "    float aa2 = clamp(fw2 * 0.85, 0.012, 0.18);\n"
+        "    float s1 = 1.0 - smoothstep(cord_w, cord_w + aa1, abs(p1));\n"
+        "    float s2 = 1.0 - smoothstep(cord_w, cord_w + aa2, abs(p2));\n"
+        "    return clamp(max(s1, s2) + s1 * s2 * 0.25, 0.0, 1.0);\n"
         "}\n"
         "void main() {\n"
         "    float rx = v_rest.x, ry = v_rest.y, rz = v_rest.z;\n"
@@ -588,40 +674,22 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
         "    vec3 L = normalize(g_light.xyz);\n"
         "    vec3 H = normalize(L + V);\n"
+        "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
+        "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
         "    vec4 sFrame = fabricSheenFrame(RN, restDx, restDy, worldDx, worldDy, N);\n"
-        "    /* Fitted curved leg + continuous foot-arch coordinates (zero calf pinching & zero heel starburst) */\n"
+        "    FabricKnitSample knit = sampleFabricKnit(v_rest, RN, restDx, restDy, worldDx, worldDy, N);\n"
+        "    /* Cylindrical coordinates ONLY for upper-leg fishnet/rib/lace (never used for base knit!) */\n"
         "    float leg_sgn = (rx >= 0.0) ? 1.0 : -1.0;\n"
         "    vec2 lc = legCenterXZ(ry);\n"
-        "    float zf_t = clamp((rz + 0.02) / 0.14, 0.0, 1.0);\n"
-        "    float cy_foot = mix(0.082, 0.010, zf_t);\n"
-        "    float f_y = 1.0 - smoothstep(0.075, 0.135, ry);\n"
-        "    float f_z = smoothstep(0.025, 0.055, rz) * (1.0 - smoothstep(0.11, 0.15, ry));\n"
-        "    float foot_w = max(f_y, f_z);\n"
-        "    float tx = rx - leg_sgn * mix(lc.x, 0.119, foot_w);\n"
-        "    float fwd = mix(rz - lc.y, (ry - cy_foot) * 0.85, foot_w);\n"
-        "    float s_axial = mix(ry, 0.110 + (0.55 * (ry - 0.110) - 0.83 * (rz - 0.005)), foot_w);\n"
-        "    vec2 tube_v = vec2(tx, fwd);\n"
+        "    vec2 tube_v = vec2(rx - leg_sgn * lc.x, rz - lc.y);\n"
         "    float tube_r2 = max(dot(tube_v, tube_v), 0.00018);\n"
-        "    float ang = atan(tube_v.y, tube_v.x);\n"
-        "    float u_circ = ang * 0.15915494; /* exact [-0.5, +0.5], wrap jump == 1.0 */\n"
-        "    /* Continuous screen-space derivatives (zero +-PI seam spike!) */\n"
+        "    float u_circ = atan(tube_v.y, tube_v.x) * 0.15915494;\n"
         "    vec2 tv_dx = dFdx(tube_v), tv_dy = dFdy(tube_v);\n"
         "    float duc_dx = ((tube_v.x * tv_dx.y - tube_v.y * tv_dx.x) / tube_r2) * 0.15915494;\n"
         "    float duc_dy = ((tube_v.x * tv_dy.y - tube_v.y * tv_dy.x) / tube_r2) * 0.15915494;\n"
-        "    float ds_dx = dFdx(s_axial), ds_dy = dFdy(s_axial);\n"
-        "    /* 2K anisotropic micro-knit texture (exact integer 8.0 wraps around leg) */\n"
-        "    vec2 knit_uv = vec2(u_circ * 8.0, s_axial * 17.0);\n"
-        "    vec2 kuv_dx  = vec2(duc_dx * 8.0, ds_dx * 17.0);\n"
-        "    vec2 kuv_dy  = vec2(duc_dy * 8.0, ds_dy * 17.0);\n"
-        "    vec4 knit_s  = textureGrad(t_knit, knit_uv, kuv_dx, kuv_dy);\n"
-        "    float uc_fw  = max(abs(duc_dx) + abs(duc_dy), 0.0002);\n"
-        "    float sa_fw  = max(abs(ds_dx) + abs(ds_dy), 0.0002);\n"
-        "    /* Clip above stop height or above waist */\n"
-        "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
-        "    if (u_std_toe_cut.x > 0.001 && ry < 0.085 && rz > u_std_toe_cut.x) discard;\n"
-        "    if (u_std_toe_cut.x < -0.001 && rz < -u_std_toe_cut.x) discard;\n"
-        "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
-        "    /* 1:1 fabric-tear.vercel.app real-time tears, gathered rim, ladders/runs & loose strands */\n"
+        "    float ds_dx = restDx.y, ds_dy = restDy.y;\n"
+        "    float uc_fw = max(abs(duc_dx) + abs(duc_dy), 0.0002);\n"
+        "    /* Real-time tears, gathered rim, ladders/runs & loose strands */\n"
         "    float tear_open = 0.0, tear_rim = 0.0, tear_ladder = 0.0, tear_strands = 0.0, tear_loose = 0.0;\n"
         "    float edge_noise = 0.6 * sin(dot(v_rest, vec3(1700.0, 1100.0, 1300.0))) +\n"
         "                       0.4 * sin(dot(v_rest, vec3(900.0, -2100.0, 700.0)) + 1.7);\n"
@@ -669,12 +737,11 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    }\n"
         "    if (tear_open > 0.5 && tear_loose < 0.02) discard;\n"
         "    float intact_knit = 1.0 - clamp(tear_ladder * 1.4, 0.0, 1.0);\n"
-        "    /* Tangent-space micro-knit normal perturbation from 512x512 anisotropic mipmap */\n"
         "    vec3 T_yarn = sFrame.xyz;\n"
         "    vec3 B_yarn = normalize(cross(N, T_yarn));\n"
-        "    vec2 kn_xy = (knit_s.rg * 2.0 - 1.0) * (0.28 * intact_knit);\n"
-        "    vec3 fibreN = normalize(N + B_yarn * kn_xy.x + T_yarn * kn_xy.y);\n"
-        "    float knit_cov = (knit_s.b - 0.5) * intact_knit;\n"
+        "    vec3 fibreN = normalize(N - knit.gradient * intact_knit);\n"
+        "    float knit_cov = knit.coverage * intact_knit;\n"
+        "    float knit_sheen = mix(1.0, knit.sheen, intact_knit);\n"
         "    float ndv = abs(dot(N, V));\n"
         "    float path = fabricOpticalPath(ndv);\n"
         "    float thickness = clamp(u_stocking_cfg.y, 0.0, 1.0);\n"
@@ -682,59 +749,45 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float knee_mask = exp(-pow((ry - 0.44) / 0.075, 2.0));\n"
         "    float upper = smoothstep(top_y - 0.10, top_y - 0.06, ry) * smoothstep(0.70, 0.88, top_y);\n"
         "    float band = smoothstep(top_y - 0.028, top_y - 0.014, ry);\n"
-        "    /* True toe-cap reinforcement (only on toes, leaving ankle/heel/instep crisp) */\n"
-        "    float toes = smoothstep(0.072, 0.102, rz) * (1.0 - smoothstep(0.032, 0.068, ry));\n"
-        "    /* Calibrated linear-HDR optical density + fabric-tear.vercel.app areaRatio stretch thinning */\n"
-        "    float base_d = mix(0.24, 0.94, pow(max(thickness, 1e-4), 0.72)) * (1.0 - 0.12 * knee_mask);\n"
+        "    /* Subtle toe-cap reinforcement on rounded toe box */\n"
+        "    float toes = smoothstep(0.082, 0.112, rz) * (1.0 - smoothstep(0.032, 0.065, ry));\n"
+        "    float base_d = mix(0.18, 0.94, pow(max(thickness, 1e-4), 0.78)) * (1.0 - 0.12 * knee_mask);\n"
         "    float density = mix(base_d, max(base_d, 0.86), upper * 0.55);\n"
         "    density = mix(density, max(density, 0.95), band * 0.88);\n"
         "    density = mix(density, max(density, 0.94), cuff * 0.82);\n"
-        "    density = mix(density, max(density, 0.68), toes * 0.62);\n"
+        "    density = mix(density, max(density, 0.62), toes * 0.55);\n"
         "    float rest_area = length(cross(restDx, restDy));\n"
         "    float world_area = length(cross(worldDx, worldDy));\n"
-        "    float area_ratio = clamp(world_area / max(rest_area, 1e-10), 0.80, 2.40);\n"
+        "    float area_ratio = clamp(world_area / max(rest_area, 1e-10), 0.85, 2.40);\n"
         "    float net_sheen_boost = 1.0;\n"
+        "    float leg_zone = smoothstep(0.105, 0.125, ry);\n"
         "    if (style > 2.5) {\n"
-        "        /* Seamless integer-period (N=20) 3D woven diamond fishnet with cord relief & micro-knots */\n"
-        "        const float N_NET = 20.0;\n"
-        "        const float V_NET = 20.5;\n"
-        "        float u_net = u_circ * N_NET;\n"
-        "        float v_net = s_axial * V_NET;\n"
-        "        float p1 = fract(u_net + v_net) - 0.5;\n"
-        "        float p2 = fract(u_net - v_net) - 0.5;\n"
-        "        float d1 = abs(p1), d2 = abs(p2);\n"
-        "        float fw1 = abs(duc_dx * N_NET + ds_dx * V_NET) + abs(duc_dy * N_NET + ds_dy * V_NET);\n"
-        "        float fw2 = abs(duc_dx * N_NET - ds_dx * V_NET) + abs(duc_dy * N_NET - ds_dy * V_NET);\n"
-        "        float aa1 = clamp(fw1 * 0.85, 0.010, 0.16);\n"
-        "        float aa2 = clamp(fw2 * 0.85, 0.010, 0.16);\n"
+        "        /* Uniform isotropic tri-planar diamond fishnet across leg, ankle, heel, sole & rounded toe (zero ankle seam or foot distortion!) */\n"
         "        float cord_w = mix(0.052, 0.072, thickness);\n"
-        "        float s1 = 1.0 - smoothstep(cord_w, cord_w + aa1, d1);\n"
-        "        float s2 = 1.0 - smoothstep(cord_w, cord_w + aa2, d2);\n"
-        "        float knot = s1 * s2;\n"
-        "        float net = clamp(max(s1, s2) + knot * 0.25, 0.0, 1.0);\n"
-        "        /* 3D cylindrical cord normal relief along woven fishnet strands */\n"
-        "        float cslope1 = (s1 > 0.05) ? clamp(p1 / max(cord_w, 0.02), -1.0, 1.0) * s1 : 0.0;\n"
-        "        float cslope2 = (s2 > 0.05) ? clamp(p2 / max(cord_w, 0.02), -1.0, 1.0) * s2 : 0.0;\n"
-        "        fibreN = normalize(fibreN + B_yarn * ((cslope1 + cslope2) * 0.28) + T_yarn * ((cslope1 - cslope2) * 0.28));\n"
-        "        net_sheen_boost = mix(0.35, 1.25 + knot * 0.25, net);\n"
-        "        density = mix(0.018, 0.94, max(net, max(band * 0.90, max(cuff * 0.88, toes * 0.72))));\n"
+        "        vec3 tw = abs(RN); tw = tw * tw * tw * tw * tw * tw; tw /= max(dot(tw, vec3(1.0)), 1e-8);\n"
+        "        float fpitch = 46.0;\n"
+        "        float net = tw.x * evalFishnetPlane(v_rest.zy, restDx.zy, restDy.zy, fpitch, cord_w)\n"
+        "                  + tw.y * evalFishnetPlane(v_rest.xz, restDx.xz, restDy.xz, fpitch, cord_w)\n"
+        "                  + tw.z * evalFishnetPlane(v_rest.xy, restDx.xy, restDy.xy, fpitch, cord_w);\n"
+        "        net_sheen_boost = mix(0.35, 1.25, net);\n"
+        "        density = mix(0.018, 0.94, max(net, max(band * 0.90, max(cuff * 0.88, toes * 0.65))));\n"
         "    } else if (style > 1.5) {\n"
-        "        /* Seamless integer-period (N=44) vertical ribbed knit */\n"
-        "        float rib_lod = 1.0 - smoothstep(0.08, 0.35, uc_fw * 176.0);\n"
-        "        float rib_ph = u_circ * 276.46015; /* 44 * 2*PI */\n"
+        "        /* Seamless vertical ribbed knit on legs, cleanly transitioning to smooth plain knit on heel/foot */\n"
+        "        float rib_lod = (1.0 - smoothstep(0.08, 0.35, uc_fw * 176.0)) * leg_zone;\n"
+        "        float rib_ph = u_circ * 276.46015;\n"
         "        float rib = 0.5 + 0.5 * sin(rib_ph);\n"
         "        density = clamp(density + (rib - 0.5) * 0.20 * rib_lod, 0.12, 0.98);\n"
         "        fibreN = normalize(fibreN + B_yarn * (cos(rib_ph) * 0.22 * rib_lod));\n"
         "    } else if (style > 0.5) {\n"
         "        /* Seamless thigh-high scalloped floral lace trim (N=24) */\n"
-        "        float lace = band * (0.5 + 0.5 * sin(u_circ * 150.79645)) * (0.5 + 0.5 * sin(s_axial * 280.0));\n"
+        "        float lace = band * (0.5 + 0.5 * sin(u_circ * 150.79645)) * (0.5 + 0.5 * sin(ry * 280.0));\n"
         "        density = clamp(density + lace * 0.28, 0.10, 0.98);\n"
         "    }\n"
-        "    /* Yarn-loop gap opening under local stretch (fabric-tear.vercel.app) */\n"
+        "    /* 1:1 fabric-tear.vercel.app yarn-loop coverage & optical path */\n"
         "    float y_width = (1.0 - sqrt(max(1.0 - density, 0.002))) / sqrt(area_ratio);\n"
         "    float stretched_d = 1.0 - (1.0 - y_width) * (1.0 - y_width);\n"
-        "    float a = clamp(stretched_d + stretched_d * (1.0 - stretched_d) * 1.15 * knit_cov, 0.01, 0.985);\n"
-        "    float intact_a = 1.0 - pow(max(1.0 - a, 0.008), path);\n"
+        "    float a = clamp(stretched_d + stretched_d * (1.0 - stretched_d) * 1.30 * knit_cov, 0.008, 0.985);\n"
+        "    float intact_a = 1.0 - pow(max(1.0 - a, 0.01), path);\n"
         "    a = clamp(intact_a * (1.0 - tear_ladder) + tear_strands * 0.22, 0.0, 0.975);\n"
         "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.005), 1.60);\n"
         "    a = mix(a, max(a, piled), tear_rim);\n"
@@ -749,21 +802,18 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    }\n"
         "    float diff = max(dot(fibreN, L), 0.0);\n"
         "    float back_fill = max(dot(fibreN, normalize(vec3(0.8, 1.1, -1.8))), 0.0);\n"
-        "    float sheen = fabricSheenLobe(fibreN, T_yarn, sFrame.w, L, V) * (0.72 + 0.56 * knit_s.a) * net_sheen_boost;\n"
+        "    float sheen = fabricSheenLobe(fibreN, T_yarn, sFrame.w, L, V) * knit_sheen * net_sheen_boost;\n"
         "    float luma = dot(uColor, vec3(0.2126, 0.7152, 0.0722));\n"
         "    float blackYarn = 1.0 - smoothstep(0.008, 0.030, luma);\n"
-        "    /* Focused warm silk sheen along highlight ridge, deep velvety dark at rim */\n"
         "    vec3 silkLight = vec3(sheen) * mix(vec3(1.0), vec3(0.70, 0.595, 0.56), blackYarn);\n"
-        "    vec3 col = uColor * (0.34 + 0.54 * diff + 0.12 * back_fill) + silkLight;\n"
-        "    col = (col - silkLight * tear_rim * 0.65) * (1.0 - tear_rim * 0.16);\n"
-        "    /* Micro-knit relief contrast on dark nylon yarns */\n"
-        "    float darkFibre = 1.0 - smoothstep(0.03, 0.22, luma);\n"
-        "    float relief = 0.10 * darkFibre * (0.65 * (diff - max(dot(N, L), 0.0)) +\n"
-        "                   0.35 * (pow(max(dot(fibreN, H), 0.0), 8.0) - pow(max(dot(N, H), 0.0), 8.0)));\n"
-        "    col *= 1.0 - min(0.24, max(-relief, 0.0) * 14.0);\n"
+        "    vec3 col = uColor * (0.42 + 0.46 * diff + 0.14 * back_fill) + silkLight;\n"
+        "    float darkFibre = 1.0 - smoothstep(0.03, 0.20, luma);\n"
+        "    float relief = 0.08 * darkFibre * (0.70 * (diff - max(dot(N, L), 0.0)) +\n"
+        "                   0.30 * (pow(max(dot(fibreN, H), 0.0), 4.0) - pow(max(dot(N, H), 0.0), 4.0)));\n"
+        "    col *= 1.0 - min(0.18, max(-relief, 0.0) * 16.0);\n"
         "    col += vec3(max(relief, 0.0));\n"
-        "    col = mix(col, uColor * 0.78, min(0.5, tear_strands * 0.25));\n"
-        "    col = (col - silkLight * tear_rim * 0.70) * (1.0 - tear_rim * 0.22);\n"
+        "    col = mix(col, uColor * 0.80, min(0.5, tear_strands * 0.25));\n"
+        "    col = (col - silkLight * tear_rim * 0.65) * (1.0 - tear_rim * 0.16);\n"
         "    col *= (1.0 - cuff * 0.18 * (0.5 + 0.5 * sin(ry * 260.0)));\n"
         "    col = max(col, vec3(0.0));\n"
         "    frag_color = vec4(col * a, clamp(a, 0.0, 0.985));\n"
@@ -812,7 +862,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_stocking_cfg      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_cfg");
     d->loc_stocking_col      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_col");
     d->loc_stocking_knit     = glGetUniformLocation(d->prog[P_STOCKING], "t_knit");
-    d->loc_std_toe_cut       = glGetUniformLocation(d->prog[P_STOCKING], "u_std_toe_cut");
     d->loc_tear_count        = glGetUniformLocation(d->prog[P_STOCKING], "u_tear_count");
     for (int ti = 0; ti < 12; ti++) {
         char ubuf[32];
@@ -1539,75 +1588,30 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     }
 
     if (d->feet.n_verts > 0 && d->vb_feet && d->ib_feet) {
-        float *frest = (float *)calloc((size_t)d->feet.n_verts * 6, sizeof(float));
-        if (frest) {
-            for (uint32_t i = 0; i < d->feet.n_verts; i++) {
-                frest[6 * (size_t)i + 0] = d->feet.verts[i].pos[0];
-                frest[6 * (size_t)i + 1] = d->feet.verts[i].pos[1];
-                frest[6 * (size_t)i + 2] = d->feet.verts[i].pos[2];
-                frest[6 * (size_t)i + 3] = d->feet.verts[i].nrm[0];
-                frest[6 * (size_t)i + 4] = d->feet.verts[i].nrm[1];
-                frest[6 * (size_t)i + 5] = d->feet.verts[i].nrm[2];
-            }
-            d->vb_feet_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet.n_verts * 6 * sizeof(float)), frest, GL_STATIC_DRAW);
-            free(frest);
-            glGenVertexArrays(1, &d->vao_stock_feet);
-            glBindVertexArray(d->vao_stock_feet);
-            glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
-            glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
-            glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
-            glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_rest);
-            glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
-            glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-            glBindVertexArray(0);
-        }
-        /* Split heel/arch/instep triangles (excluding sculpted 5 toes) for standard rounded-toe stockings */
-        uint32_t *fb_ib = (uint32_t *)malloc((size_t)d->feet.n_indices * sizeof(uint32_t));
-        uint32_t n_fb = 0;
-        if (fb_ib) {
-            for (uint32_t t = 0; t + 2 < d->feet.n_indices; t += 3) {
-                uint32_t i0 = d->feet.indices[t], i1 = d->feet.indices[t + 1], i2 = d->feet.indices[t + 2];
-                float mz = d->feet.verts[i0].pos[2];
-                if (d->feet.verts[i1].pos[2] < mz) mz = d->feet.verts[i1].pos[2];
-                if (d->feet.verts[i2].pos[2] < mz) mz = d->feet.verts[i2].pos[2];
-                if (mz < 0.064f) {
-                    fb_ib[n_fb++] = i0; fb_ib[n_fb++] = i1; fb_ib[n_fb++] = i2;
+        if (std_feet_init(&d->feet_std, pk) == 0 && d->feet_std.n_verts > 0 && d->feet_std.n_indices > 0) {
+            float *srest = (float *)calloc((size_t)d->feet_std.n_verts * 6, sizeof(float));
+            if (srest) {
+                for (uint32_t i = 0; i < d->feet_std.n_verts; i++) {
+                    srest[6 * (size_t)i + 0] = d->feet_std.verts[i].pos[0];
+                    srest[6 * (size_t)i + 1] = d->feet_std.verts[i].pos[1];
+                    srest[6 * (size_t)i + 2] = d->feet_std.verts[i].pos[2];
+                    srest[6 * (size_t)i + 3] = d->feet_std.verts[i].nrm[0];
+                    srest[6 * (size_t)i + 4] = d->feet_std.verts[i].nrm[1];
+                    srest[6 * (size_t)i + 5] = d->feet_std.verts[i].nrm[2];
                 }
-            }
-            if (n_fb > 0) {
-                d->n_stock_feet_body_idx = n_fb;
-                d->ib_stock_feet_body = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_fb * sizeof(uint32_t)), fb_ib, GL_STATIC_DRAW);
-                glBindVertexArray(d->vao_stock_feet);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-                glBindVertexArray(0);
-            }
-            free(fb_ib);
-        }
-        if (std_toe_cap_init(&d->feet_std_cap, pk) == 0 && d->feet_std_cap.n_verts > 0 && d->feet_std_cap.n_indices > 0) {
-            float *crest = (float *)calloc((size_t)d->feet_std_cap.n_verts * 6, sizeof(float));
-            if (crest) {
-                for (uint32_t i = 0; i < d->feet_std_cap.n_verts; i++) {
-                    crest[6 * (size_t)i + 0] = d->feet_std_cap.verts[i].pos[0];
-                    crest[6 * (size_t)i + 1] = d->feet_std_cap.verts[i].pos[1];
-                    crest[6 * (size_t)i + 2] = d->feet_std_cap.verts[i].pos[2];
-                    crest[6 * (size_t)i + 3] = d->feet_std_cap.verts[i].nrm[0];
-                    crest[6 * (size_t)i + 4] = d->feet_std_cap.verts[i].nrm[1];
-                    crest[6 * (size_t)i + 5] = d->feet_std_cap.verts[i].nrm[2];
-                }
-                d->vb_feet_std_cap_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * 6 * sizeof(float)), crest, GL_STATIC_DRAW);
-                d->vb_feet_std_cap = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * ROBIN_BF_STRIDE_F * sizeof(float)), NULL, GL_STREAM_DRAW);
-                d->ib_feet_std_cap = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_indices * sizeof(uint32_t)), d->feet_std_cap.indices, GL_STATIC_DRAW);
-                free(crest);
-                glGenVertexArrays(1, &d->vao_stock_feet_std_cap);
-                glBindVertexArray(d->vao_stock_feet_std_cap);
-                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap);
+                d->vb_feet_std_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std.n_verts * 6 * sizeof(float)), srest, GL_STATIC_DRAW);
+                d->vb_feet_std = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std.n_verts * ROBIN_BF_STRIDE_F * sizeof(float)), NULL, GL_STREAM_DRAW);
+                d->ib_feet_std = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std.n_indices * sizeof(uint32_t)), d->feet_std.indices, GL_STATIC_DRAW);
+                free(srest);
+                glGenVertexArrays(1, &d->vao_stock_feet_std);
+                glBindVertexArray(d->vao_stock_feet_std);
+                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std);
                 glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
                 glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
-                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap_rest);
+                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_rest);
                 glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
                 glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet_std_cap);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet_std);
                 glBindVertexArray(0);
             }
         }
@@ -1644,6 +1648,58 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, STV[k].ib);
                 glBindVertexArray(0);
             }
+        }
+        /* Unified continuous watertight body+rounded-toe stocking VAO for draw_body barefoot modes */
+        if (std_dome_init(&d->body_stock_dome, pk) == 0 && d->body_stock_dome.n_verts > 0) {
+            uint32_t tot_v = d->body.n_verts + d->body_stock_dome.n_verts;
+            float *urest = (float *)calloc((size_t)tot_v * 6, sizeof(float));
+            d->body_stock_dyn_cpu = (float *)calloc((size_t)tot_v * ROBIN_BB_STRIDE_F, sizeof(float));
+            uint32_t *ib_full = NULL, *ib_low = NULL;
+            uint32_t n_full = 0, n_low = 0;
+            if (urest && d->body_stock_dyn_cpu &&
+                std_body_stock_build_indices(&d->body, 0, &ib_full, &n_full) == 0 &&
+                std_body_stock_build_indices(&d->body, 1, &ib_low, &n_low) == 0) {
+                for (uint32_t i = 0; i < d->body.n_verts; i++) {
+                    urest[6 * (size_t)i + 0] = d->body.verts[i].pos[0];
+                    urest[6 * (size_t)i + 1] = d->body.verts[i].pos[1];
+                    urest[6 * (size_t)i + 2] = d->body.verts[i].pos[2];
+                    urest[6 * (size_t)i + 3] = d->body.verts[i].nrm[0];
+                    urest[6 * (size_t)i + 4] = d->body.verts[i].nrm[1];
+                    urest[6 * (size_t)i + 5] = d->body.verts[i].nrm[2];
+                }
+                for (uint32_t i = 0; i < d->body_stock_dome.n_verts; i++) {
+                    uint32_t dst_i = d->body.n_verts + i;
+                    urest[6 * (size_t)dst_i + 0] = d->body_stock_dome.verts[i].pos[0];
+                    urest[6 * (size_t)dst_i + 1] = d->body_stock_dome.verts[i].pos[1];
+                    urest[6 * (size_t)dst_i + 2] = d->body_stock_dome.verts[i].pos[2];
+                    urest[6 * (size_t)dst_i + 3] = d->body_stock_dome.verts[i].nrm[0];
+                    urest[6 * (size_t)dst_i + 4] = d->body_stock_dome.verts[i].nrm[1];
+                    urest[6 * (size_t)dst_i + 5] = d->body_stock_dome.verts[i].nrm[2];
+                }
+                d->vb_body_stock_std_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)tot_v * 6 * sizeof(float)), urest, GL_STATIC_DRAW);
+                d->vb_body_stock_std = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)tot_v * ROBIN_BB_STRIDE_F * sizeof(float)), NULL, GL_STREAM_DRAW);
+                d->ib_body_stock_std = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_full * sizeof(uint32_t)), ib_full, GL_STATIC_DRAW);
+                d->ib_body_stock_lower_std = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_low * sizeof(uint32_t)), ib_low, GL_STATIC_DRAW);
+                d->n_body_stock_std_idx = n_full;
+                d->n_body_stock_lower_std_idx = n_low;
+                const struct { GLuint ib; GLuint *vao; } UTV[2] = {
+                    { d->ib_body_stock_std,       &d->vao_stock_body_std },
+                    { d->ib_body_stock_lower_std, &d->vao_stock_body_lower_std }
+                };
+                for (int k = 0; k < 2; k++) {
+                    glGenVertexArrays(1, UTV[k].vao);
+                    glBindVertexArray(*UTV[k].vao);
+                    glBindBuffer(GL_ARRAY_BUFFER, d->vb_body_stock_std);
+                    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
+                    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
+                    glBindBuffer(GL_ARRAY_BUFFER, d->vb_body_stock_std_rest);
+                    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+                    glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, UTV[k].ib);
+                    glBindVertexArray(0);
+                }
+            }
+            free(urest); free(ib_full); free(ib_low);
         }
     }
     d->ubo_frame = make_buf(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(FrameCB), NULL, GL_DYNAMIC_DRAW);
@@ -1902,13 +1958,19 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_stock_body_lower) glDeleteVertexArrays(1, &d->vao_stock_body_lower);
     if (d->vao_stock_body_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_no_feet);
     if (d->vao_stock_body_lower_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_lower_no_feet);
-    bare_feet_free(&d->feet_std_cap);
-    if (d->vao_stock_feet) glDeleteVertexArrays(1, &d->vao_stock_feet);
-    if (d->ib_stock_feet_body) glDeleteBuffers(1, &d->ib_stock_feet_body);
-    if (d->vao_stock_feet_std_cap) glDeleteVertexArrays(1, &d->vao_stock_feet_std_cap);
-    if (d->vb_feet_std_cap) glDeleteBuffers(1, &d->vb_feet_std_cap);
-    if (d->vb_feet_std_cap_rest) glDeleteBuffers(1, &d->vb_feet_std_cap_rest);
-    if (d->ib_feet_std_cap) glDeleteBuffers(1, &d->ib_feet_std_cap);
+    bare_feet_free(&d->feet_std);
+    bare_feet_free(&d->body_stock_dome);
+    free(d->body_stock_dyn_cpu);
+    if (d->vao_stock_feet_std) glDeleteVertexArrays(1, &d->vao_stock_feet_std);
+    if (d->vb_feet_std) glDeleteBuffers(1, &d->vb_feet_std);
+    if (d->vb_feet_std_rest) glDeleteBuffers(1, &d->vb_feet_std_rest);
+    if (d->ib_feet_std) glDeleteBuffers(1, &d->ib_feet_std);
+    if (d->vao_stock_body_std) glDeleteVertexArrays(1, &d->vao_stock_body_std);
+    if (d->vao_stock_body_lower_std) glDeleteVertexArrays(1, &d->vao_stock_body_lower_std);
+    if (d->vb_body_stock_std) glDeleteBuffers(1, &d->vb_body_stock_std);
+    if (d->vb_body_stock_std_rest) glDeleteBuffers(1, &d->vb_body_stock_std_rest);
+    if (d->ib_body_stock_std) glDeleteBuffers(1, &d->ib_body_stock_std);
+    if (d->ib_body_stock_lower_std) glDeleteBuffers(1, &d->ib_body_stock_lower_std);
     free(d->ib_full_cpu); free(d->sh_full_cpu); free(d->ib_peel_cpu); free(d->sh_peel_cpu);
     free(d->tri_garment); free(d->tri_cy);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
@@ -2100,7 +2162,6 @@ void draw_gl_set_stocking(DrawGL *d, int enabled, float r, float g, float b,
     d->stocking_rgb[1] = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
     d->stocking_rgb[2] = b < 0.0f ? 0.0f : (b > 1.0f ? 1.0f : b);
     d->stocking_denier = denier < 0.0f ? 0.0f : (denier > 1.0f ? 1.0f : denier);
-    d->stocking_toe_five = (style >= 10) ? 1 : 0;
     int st_clean = style % 10;
     d->stocking_style  = st_clean < 0 ? 0 : (st_clean > 3 ? 3 : st_clean);
     d->stocking_l      = left_lvl < 0.0f ? 0.0f : (left_lvl > 1.0f ? 1.0f : left_lvl);
@@ -2193,23 +2254,15 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBufferData(GL_ARRAY_BUFFER, fsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, fsz, d->feet.dyn_cpu);
-        if (d->feet_std_cap.n_verts > 0 && d->vb_feet_std_cap) {
-            bare_feet_skin(&d->feet_std_cap, pk, fr, NULL);
-            GLsizeiptr csz = (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));
-            glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap);
-            glBufferData(GL_ARRAY_BUFFER, csz, NULL, GL_STREAM_DRAW);
-            glBufferSubData(GL_ARRAY_BUFFER, 0, csz, d->feet_std_cap.dyn_cpu);
+        if (d->feet_std.n_verts > 0 && d->vb_feet_std) {
+            std_feet_skin(&d->feet_std, pk, fr, d->dyn_cpu);
+            GLsizeiptr ssz = (GLsizeiptr)((size_t)d->feet_std.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));
+            glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std);
+            glBufferData(GL_ARRAY_BUFFER, ssz, NULL, GL_STREAM_DRAW);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, ssz, d->feet_std.dyn_cpu);
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->feet_vb_valid = 1;
-    }
-    if (draw_body && !omit_bare_feet && d->feet_std_cap.n_verts > 0 && d->vb_feet_std_cap && !d->feet_vb_valid) {
-        bare_feet_skin(&d->feet_std_cap, pk, fr, NULL);
-        GLsizeiptr csz = (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));
-        glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap);
-        glBufferData(GL_ARRAY_BUFFER, csz, NULL, GL_STREAM_DRAW);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, csz, d->feet_std_cap.dyn_cpu);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
     if (draw_body && (!d->body_vb_valid || d->soft_body.active || d->last_body_mode != (use_lower_body | (omit_bare_feet << 1)))) {
         d->last_body_mode = (use_lower_body | (omit_bare_feet << 1));
@@ -2218,6 +2271,16 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBufferData(GL_ARRAY_BUFFER, bsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, bsz, d->body.dyn_cpu);
+        if (!omit_bare_feet && d->body_stock_dome.n_verts > 0 && d->vb_body_stock_std && d->body_stock_dyn_cpu) {
+            bare_feet_skin(&d->body_stock_dome, pk, fr, NULL);
+            memcpy(d->body_stock_dyn_cpu, d->body.dyn_cpu, (size_t)bsz);
+            size_t dsz = (size_t)d->body_stock_dome.n_verts * ROBIN_BF_STRIDE_F * sizeof(float);
+            memcpy((uint8_t *)d->body_stock_dyn_cpu + (size_t)bsz, d->body_stock_dome.dyn_cpu, dsz);
+            GLsizeiptr usz = bsz + (GLsizeiptr)dsz;
+            glBindBuffer(GL_ARRAY_BUFFER, d->vb_body_stock_std);
+            glBufferData(GL_ARRAY_BUFFER, usz, NULL, GL_STREAM_DRAW);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, usz, d->body_stock_dyn_cpu);
+        }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->body_vb_valid = 1;
     }
@@ -2417,34 +2480,29 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindTexture(GL_TEXTURE_2D, d->tex_knit ? d->tex_knit : d->tex_white);
         glBindSampler(0, 0);
         if (d->loc_stocking_knit >= 0) glUniform1i(d->loc_stocking_knit, 0);
-        const int use_std_toe = (!d->stocking_toe_five && d->vao_stock_feet_std_cap && d->feet_std_cap.n_indices > 0);
-        if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
         if (draw_body) {
-            /* Match the EXACT bare_body VAO drawn underneath + shoe-interior foot skin when shoes are ON! */
-            GLuint st_vao = d->vao_stock_body;
-            uint32_t st_nidx = d->body.n_indices;
-            if (use_lower_body && omit_bare_feet && d->vao_stock_body_lower_no_feet) {
-                st_vao = d->vao_stock_body_lower_no_feet; st_nidx = d->n_body_lower_no_feet_idx;
-            } else if (use_lower_body && d->vao_stock_body_lower) {
-                st_vao = d->vao_stock_body_lower; st_nidx = d->n_body_lower_idx;
-            } else if (omit_bare_feet && d->vao_stock_body_no_feet) {
-                st_vao = d->vao_stock_body_no_feet; st_nidx = d->n_body_no_feet_idx;
-            }
-            if (!omit_bare_feet && use_std_toe) {
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.056f, 0.0f, 0.0f, 0.0f);
-                if (st_vao && st_nidx > 0) {
-                    glBindVertexArray(st_vao);
-                    glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
+            /* Unified continuous watertight rounded-toe stocking for barefoot body, or shoe-adapted mesh when shoes ON */
+            GLuint st_vao = 0;
+            uint32_t st_nidx = 0;
+            if (omit_bare_feet) {
+                if (use_lower_body && d->vao_stock_body_lower_no_feet) {
+                    st_vao = d->vao_stock_body_lower_no_feet; st_nidx = d->n_body_lower_no_feet_idx;
+                } else if (d->vao_stock_body_no_feet) {
+                    st_vao = d->vao_stock_body_no_feet; st_nidx = d->n_body_no_feet_idx;
                 }
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, -0.056f, 0.0f, 0.0f, 0.0f);
-                glBindVertexArray(d->vao_stock_feet_std_cap);
-                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std_cap.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
             } else {
-                if (st_vao && st_nidx > 0) {
-                    glBindVertexArray(st_vao);
-                    glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
+                if (use_lower_body && d->vao_stock_body_lower_std && d->n_body_stock_lower_std_idx > 0) {
+                    st_vao = d->vao_stock_body_lower_std; st_nidx = d->n_body_stock_lower_std_idx;
+                } else if (d->vao_stock_body_std && d->n_body_stock_std_idx > 0) {
+                    st_vao = d->vao_stock_body_std; st_nidx = d->n_body_stock_std_idx;
+                } else {
+                    st_vao = use_lower_body ? d->vao_stock_body_lower : d->vao_stock_body;
+                    st_nidx = use_lower_body ? d->n_body_lower_idx : d->body.n_indices;
                 }
+            }
+            if (st_vao && st_nidx > 0) {
+                glBindVertexArray(st_vao);
+                glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
             }
             if (omit_bare_feet && d->st_shoe_feet_body.vao && d->st_shoe_feet_body.n_indices > 0) {
                 stock_subdiv_skin(&d->st_shoe_feet_body, d->dyn_cpu);
@@ -2452,25 +2510,15 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->st_shoe_feet_body.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
         } else if (draw_feet) {
-            /* Barefoot: 4x high-poly Phong-subdivided native legs (strictly excluding is_shoe) + high-poly bare_feet! */
+            /* Barefoot: 4x high-poly Phong-subdivided native legs + unified continuous watertight rounded-toe stocking feet! */
             if (d->st_native_bare.vao && d->st_native_bare.n_indices > 0) {
                 stock_subdiv_skin(&d->st_native_bare, d->dyn_cpu);
                 glBindVertexArray(d->st_native_bare.vao);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->st_native_bare.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
-            if (use_std_toe && d->vao_stock_feet && d->feet.n_indices > 0) {
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.056f, 0.0f, 0.0f, 0.0f);
-                glBindVertexArray(d->vao_stock_feet);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, -0.056f, 0.0f, 0.0f, 0.0f);
-                glBindVertexArray(d->vao_stock_feet_std_cap);
-                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std_cap.n_indices, GL_UNSIGNED_INT, (const void *)0);
-                if (d->loc_std_toe_cut >= 0) glUniform4f(d->loc_std_toe_cut, 0.0f, 0.0f, 0.0f, 0.0f);
-            } else if (d->vao_stock_feet && d->feet.n_indices > 0) {
-                glBindVertexArray(d->vao_stock_feet);
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
-                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            if (d->vao_stock_feet_std && d->feet_std.n_indices > 0) {
+                glBindVertexArray(d->vao_stock_feet_std);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
         } else {
             /* Full Outfit with Shoes ON: 4x high-poly Phong-subdivided native legs + full foot skin inside BOTH high heels! */
