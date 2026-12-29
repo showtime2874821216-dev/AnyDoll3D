@@ -1278,11 +1278,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                                 options.outerPeel = gp[0];
                                 options.skirtPeel = gp[1];
                             }
-                            if (zone == 1) showFeedback("👕 捏脱上衣 " + Math.round(options.outerPeel * 100) + "%（松手即停）");
-                            else if (zone == 2) showFeedback("👗 捏脱裙摆 " + Math.round(options.skirtPeel * 100) + "%（松手即停）");
-                            else if (zone == 3) showFeedback("🧦 左腿丝袜 " + Math.round(options.stockingLeft * 100) + "%（松手即停）");
+                            if (zone == 3) showFeedback("🧦 左腿丝袜 " + Math.round(options.stockingLeft * 100) + "%（松手即停）");
                             else if (zone == 4) showFeedback("🧦 右腿丝袜 " + Math.round(options.stockingRight * 100) + "%（松手即停）");
-                            else if (zone == 5) showFeedback("👠 鞋子已切换");
                         }
                     } else {
                         /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */

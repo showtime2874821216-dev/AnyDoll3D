@@ -222,8 +222,8 @@ public final class ModelLibraryManager {
         o.stockingStyle = p.getInt("stocking_style", 0);
         o.stockingLeft = p.getFloat("stocking_left", 0.98f);
         o.stockingRight = p.getFloat("stocking_right", 0.98f);
-        o.outerPeel = p.getFloat("outer_peel", 0.0f);
-        o.skirtPeel = p.getFloat("skirt_peel", 0.0f);
+        o.outerPeel = 0.0f;
+        o.skirtPeel = 0.0f;
         o.stockingTearPreset = p.getInt("stocking_tear_preset", 0);
         return o;
     }

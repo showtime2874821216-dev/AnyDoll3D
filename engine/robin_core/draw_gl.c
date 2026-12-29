@@ -137,6 +137,14 @@ enum {
     P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BARE_BODY, P_STOCKING, P_COUNT
 };
 
+typedef struct StockSubdiv {
+    uint32_t n_verts, n_indices;
+    uint32_t *src_a, *src_b;
+    float *dyn_cpu;
+    GLuint vao, vb_dyn, vb_rest, ib;
+    int dyn_dirty;
+} StockSubdiv;
+
 struct DrawGL {
     GeomScene sc; RobinGpuCaps caps; RobinGpuProfile profile;
     int w, h, rw, rh, n_tex, has_vb, shadow_valid, feet_vb_valid, body_vb_valid;
@@ -153,10 +161,10 @@ struct DrawGL {
     uint8_t *tri_garment;
     float *tri_cy;
     GLuint vao_peel[2], ib_peel, ib_shell_peel;
-    GLuint vb_body_rest, vb_feet_rest, vb_native_rest, ib_native_legs;
+    GLuint vb_body_rest, vb_feet_rest, tex_knit;
     GLuint vao_stock_body, vao_stock_body_lower, vao_stock_body_no_feet, vao_stock_body_lower_no_feet;
-    GLuint vao_stock_native_legs, vao_stock_feet;
-    uint32_t n_native_leg_idx;
+    GLuint vao_stock_feet;
+    StockSubdiv st_native_shoes, st_native_bare, st_shoe_feet_body;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vao_bare[2], vao_nude[2], vb_static, vb_dyn;
@@ -179,7 +187,7 @@ struct DrawGL {
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
-    GLint loc_stocking_cfg, loc_stocking_col, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12];
+    GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12];
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb;
     int norm_w, norm_h;
@@ -423,19 +431,21 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     static const char *const FS_STOCKING =
         "uniform vec4 u_stocking_cfg;\n"
         "uniform vec4 u_stocking_col;\n"
+        "uniform sampler2D t_knit;\n"
         "uniform int  u_tear_count;\n"
         "uniform vec4 u_tear_pos[12];\n"
         "uniform vec4 u_tear_cfg[12];\n"
         "in vec3 v_wpos, v_wn, v_rest, v_rn;\n"
         "in vec2 v_st_cuff;\n"
         "layout(location=0) out vec4 frag_color;\n"
-        "const float FABRIC_SHEEN_PEAK = 0.070000;\n"
+        "const float FABRIC_SHEEN_PEAK = 0.165000;\n"
         "float fabricOpticalPath(float ndv) {\n"
-        "    return inversesqrt(ndv * ndv + 0.18 * (1.0 - ndv * ndv));\n"
+        "    return inversesqrt(ndv * ndv + 0.042 * (1.0 - ndv * ndv));\n"
         "}\n"
         "vec2 fabricSheenFibre(float tangentHalf) {\n"
         "    float s = max(0.0, 1.0 - tangentHalf * tangentHalf);\n"
-        "    float broad = s * s * s;\n"
+        "    float s2 = s * s;\n"
+        "    float broad = s2 * s2;\n"
         "    return vec2(broad, broad * broad);\n"
         "}\n"
         "vec4 fabricSheenFrame(vec3 restNormal, vec3 restDx, vec3 restDy,\n"
@@ -481,50 +491,16 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec2 course = fabricSheenFibre(hb);\n"
         "    vec2 fibrePair = mix(course, 0.5 * (armA + armB), 0.82);\n"
         "    float isoS = 0.5 + 0.5 * nh * nh;\n"
-        "    float isoB = isoS * isoS * isoS;\n"
+        "    float isoB = isoS * isoS * isoS * isoS;\n"
         "    fibrePair = mix(vec2(isoB, isoB * isoB), fibrePair, clamp(quality, 0.0, 1.0));\n"
-        "    float fibre = 0.5 * (fibrePair.x + fibrePair.y);\n"
-        "    float cloth = pow(max(1.0 - nh * nh, 0.0), 0.833333) / max(4.0 * (nl + nv - nl * nv), 0.25);\n"
-        "    float gate = smoothstep(0.0, 0.16, nl) * smoothstep(0.0, 0.14, nv);\n"
-        "    return FABRIC_SHEEN_PEAK * gate * mix(fibre, cloth, 0.14);\n"
-        "}\n"
-        "vec3 fabricKnitArm(vec2 pt, vec2 seg, float invL2, float segLen, float rad, float fRad, out float mean) {\n"
-        "    vec2 q = pt - vec2(0.0, -0.31);\n"
-        "    float along = clamp(dot(q, seg) * invL2, 0.0, 1.0);\n"
-        "    vec2 d = q - seg * along;\n"
-        "    float invV = 1.0 / (fRad * fRad);\n"
-        "    float one = max(0.0, 1.0 - dot(d, d) * invV);\n"
-        "    mean = 0.9142857 * segLen * rad + 0.7853982 * rad * rad;\n"
-        "    float mass = mean / (0.9142857 * segLen * fRad + 0.7853982 * fRad * fRad);\n"
-        "    float prof = mass * one * one * one;\n"
-        "    vec2 deriv = -6.0 * mass * one * one * invV * d;\n"
-        "    return vec3(deriv, prof);\n"
-        "}\n"
-        "vec3 fabricKnitPlane(vec2 uv, vec2 uvDx, vec2 uvDy, float weight) {\n"
-        "    if (weight <= 0.001) return vec3(0.0);\n"
-        "    vec2 cellSize = vec2(0.00085, 0.00115);\n"
-        "    vec2 dx = uvDx / cellSize, dy = uvDy / cellSize;\n"
-        "    float fp = max(length(dx), length(dy));\n"
-        "    float lod = 1.0 - smoothstep(0.18, 0.72, fp);\n"
-        "    if (lod <= 0.001) return vec3(0.0);\n"
-        "    vec2 g = uv / cellSize;\n"
-        "    float row = floor(g.y);\n"
-        "    g.x += mod(row, 2.0) * 0.5;\n"
-        "    vec2 pt = fract(g) - 0.5;\n"
-        "    float rad = 0.082;\n"
-        "    float fRad = clamp(max(rad, 0.25 * fp), rad, 0.15);\n"
-        "    float mL, mR;\n"
-        "    vec3 lA = fabricKnitArm(pt, vec2(-0.285, 0.61), 1.0 / 0.453325, 0.673294, rad, fRad, mL);\n"
-        "    vec3 rA = fabricKnitArm(pt, vec2( 0.285, 0.55), 1.0 / 0.383725, 0.619455, rad, fRad, mR);\n"
-        "    vec3 res = lA + rA;\n"
-        "    res.xy *= 0.000004 / cellSize;\n"
-        "    res.z -= (mL + mR);\n"
-        "    return res * (lod * weight * smoothstep(0.001, 0.010, weight));\n"
+        "    float fibre = 0.42 * fibrePair.x + 0.58 * fibrePair.y;\n"
+        "    float spec_ridge = pow(nh, 18.0) * 0.65 + pow(nh, 52.0) * 0.55;\n"
+        "    float gate = smoothstep(0.0, 0.16, nl) * smoothstep(0.0, 0.12, nv);\n"
+        "    return FABRIC_SHEEN_PEAK * gate * (fibre * 0.55 + spec_ridge * 0.45);\n"
         "}\n"
         "void main() {\n"
         "    float rx = v_rest.x, ry = v_rest.y, rz = v_rest.z;\n"
         "    float cuff = v_st_cuff.x, top_y = v_st_cuff.y;\n"
-        "    /* Evaluate screen-space derivatives BEFORE any discard (GLSL ES 3.00 rule) */\n"
         "    vec3 restDx = dFdx(v_rest), restDy = dFdy(v_rest);\n"
         "    vec3 worldDx = dFdx(v_wpos), worldDy = dFdy(v_wpos);\n"
         "    vec3 N = normalize(v_wn);\n"
@@ -532,30 +508,23 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
         "    vec3 L = normalize(g_light.xyz);\n"
         "    vec3 H = normalize(L + V);\n"
-        "    /* Triplanar anti-aliased interlocking knit (zero moire at distance, crisp loops up close) */\n"
-        "    vec3 tw = abs(RN); tw *= tw; tw *= tw;\n"
-        "    tw /= max(dot(tw, vec3(1.0)), 1e-8);\n"
-        "    vec3 kx = fabricKnitPlane(v_rest.zy, restDx.zy, restDy.zy, tw.x);\n"
-        "    vec3 ky = fabricKnitPlane(v_rest.xz, restDx.xz, restDy.xz, tw.y);\n"
-        "    vec3 kz = fabricKnitPlane(v_rest.xy, restDx.xy, restDy.xy, tw.z);\n"
-        "    float knit_cov = kx.z + ky.z + kz.z;\n"
-        "    vec3 matGrad = vec3(ky.x + kz.x, kx.y + kz.y, kx.x + ky.y);\n"
-        "    vec3 knitGrad = vec3(0.0);\n"
-        "    if (dot(matGrad, matGrad) > 1e-16) {\n"
-        "        vec3 u = cross(worldDy, N), v = cross(N, worldDx);\n"
-        "        float det = dot(worldDx, u);\n"
-        "        float cond = det * det / max(dot(worldDx, worldDx) * dot(worldDy, worldDy), 1e-30);\n"
-        "        if (cond > 1e-7 && abs(det) > 1e-20) {\n"
-        "            knitGrad = (u * dot(matGrad, restDx) + v * dot(matGrad, restDy)) / det;\n"
-        "            knitGrad *= smoothstep(1e-7, 1e-4, cond) * min(1.0, 0.055 / max(length(knitGrad), 1e-8));\n"
-        "        }\n"
-        "    }\n"
         "    vec4 sFrame = fabricSheenFrame(RN, restDx, restDy, worldDx, worldDy, N);\n"
-        "    /* Cylindrical angle around each leg's rest centerline for clean fishnet/rib/lace */\n"
-        "    float leg_cx = (rx >= 0.0) ? 0.084 : -0.084;\n"
-        "    float ang = atan(rz, rx - leg_cx);\n"
-        "    float ang_fw = max(fwidth(ang), 0.001);\n"
-        "    float ry_fw = max(fwidth(ry), 0.0002);\n"
+        "    /* Seam-free cylindrical leg coordinates + hardware mipmapped anisotropic knit texture */\n"
+        "    float leg_t  = clamp((ry - 0.10) / 0.72, 0.0, 1.0);\n"
+        "    float leg_cx = (rx >= 0.0 ? 1.0 : -1.0) * mix(0.114, 0.082, leg_t);\n"
+        "    float leg_cz = mix(-0.012, 0.0, leg_t);\n"
+        "    vec2 leg_xz = vec2(rx - leg_cx, rz - leg_cz);\n"
+        "    float leg_r2 = max(dot(leg_xz, leg_xz), 0.0005);\n"
+        "    float ang = atan(leg_xz.y, leg_xz.x);\n"
+        "    /* Continuous angular derivative (zero seam spike at +-PI!) */\n"
+        "    float dang_dx = (leg_xz.x * restDx.z - leg_xz.y * restDx.x) / leg_r2;\n"
+        "    float dang_dy = (leg_xz.x * restDy.z - leg_xz.y * restDy.x) / leg_r2;\n"
+        "    vec2 knit_uv = vec2(ang * 2.546479, ry * 34.0); /* ~16 tiles around leg, ~34/m vertical */\n"
+        "    vec2 kuv_dx  = vec2(dang_dx * 2.546479, restDx.y * 34.0);\n"
+        "    vec2 kuv_dy  = vec2(dang_dy * 2.546479, restDy.y * 34.0);\n"
+        "    vec4 knit_s  = textureGrad(t_knit, knit_uv, kuv_dx, kuv_dy);\n"
+        "    float ang_fw = max(abs(dang_dx) + abs(dang_dy), 0.001);\n"
+        "    float ry_fw  = max(fwidth(ry), 0.0002);\n"
         "    /* Clip above stop height or above waist */\n"
         "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
         "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
@@ -568,7 +537,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "        vec4 tp = u_tear_pos[ti];\n"
         "        vec4 tc = u_tear_cfg[ti];\n"
         "        vec3 delta = v_rest - tp.xyz;\n"
-        "        /* Reject opposite leg or far side of leg */\n"
         "        if (abs(delta.x) > 0.14 || abs(delta.y) > tc.x + tc.z + 0.04) continue;\n"
         "        vec3 t_rad = normalize(vec3(tp.x - ((tp.x >= 0.0) ? 0.084 : -0.084), 0.0, tp.z) + vec3(0.0, 0.0, 1e-4));\n"
         "        if (dot(RN, t_rad) < 0.05) continue;\n"
@@ -588,30 +556,32 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "        float sd = (qlen - 1.0) * min_r + min(0.0005, min_r * 0.08) * edge_noise;\n"
         "        float op = 1.0 - smoothstep(-0.0006, 0.0006, sd);\n"
         "        tear_open = max(tear_open, op);\n"
-        "        /* Gathered 3mm rolled rim around tear opening */\n"
         "        float rim = smoothstep(-0.0005, 0.0008, sd) * (1.0 - smoothstep(0.0012, 0.0048, sd));\n"
         "        tear_rim = max(tear_rim, rim);\n"
-        "        /* Surviving transverse loose nylon strands bridging the tear */\n"
         "        if (op > 0.25) {\n"
         "            float st_y = sin(ry * 520.0 + tc.w * 7.0) * sin(ry * 190.0 - tc.w * 3.0);\n"
         "            float strand = smoothstep(0.76, 0.94, st_y) * (1.0 - smoothstep(0.3, 0.95, abs(qx)));\n"
         "            tear_loose = max(tear_loose, strand * 0.85);\n"
         "        }\n"
-        "        /* Vertical ladder / run (dropped stitch columns) propagating up & down */\n"
         "        float run_len = tc.z;\n"
         "        if (run_len > 0.005 && abs(lx) < r_x * 0.72 && abs(ly) < r_y + run_len) {\n"
         "            float col_fade = 1.0 - smoothstep(r_x * 0.20, r_x * 0.72, abs(lx));\n"
         "            float len_fade = 1.0 - smoothstep(r_y * 0.6, r_y + run_len, abs(ly));\n"
         "            float cols = 0.55 + 0.45 * sin(lx * 780.0 + tc.w);\n"
         "            float lad = col_fade * len_fade * cols * (1.0 - op);\n"
-        "            tear_ladder = max(tear_ladder, lad * 0.64);\n"
+        "            tear_ladder = max(tear_ladder, lad * 0.68);\n"
         "            float bar = smoothstep(0.55, 0.92, sin(ry * 980.0 + tc.w)) * col_fade * len_fade * (1.0 - op);\n"
-        "            tear_strands = max(tear_strands, bar * 0.45);\n"
+        "            tear_strands = max(tear_strands, bar * 0.48);\n"
         "        }\n"
         "    }\n"
         "    if (tear_open > 0.5 && tear_loose < 0.02) discard;\n"
         "    float intact_knit = 1.0 - clamp(tear_ladder * 1.4, 0.0, 1.0);\n"
-        "    vec3 fibreN = normalize(N - knitGrad * intact_knit);\n"
+        "    /* Tangent-space micro-knit normal perturbation from 512x512 anisotropic mipmap */\n"
+        "    vec3 T_yarn = sFrame.xyz;\n"
+        "    vec3 B_yarn = normalize(cross(N, T_yarn));\n"
+        "    vec2 kn_xy = (knit_s.rg * 2.0 - 1.0) * (0.28 * intact_knit);\n"
+        "    vec3 fibreN = normalize(N + B_yarn * kn_xy.x + T_yarn * kn_xy.y);\n"
+        "    float knit_cov = (knit_s.b - 0.5) * intact_knit;\n"
         "    float ndv = abs(dot(N, V));\n"
         "    float path = fabricOpticalPath(ndv);\n"
         "    float thickness = clamp(u_stocking_cfg.y, 0.0, 1.0);\n"
@@ -620,54 +590,57 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float upper = smoothstep(top_y - 0.10, top_y - 0.06, ry) * smoothstep(0.70, 0.88, top_y);\n"
         "    float band = smoothstep(top_y - 0.028, top_y - 0.014, ry);\n"
         "    float toes = (1.0 - smoothstep(0.055, 0.105, ry));\n"
-        "    float base_d = (0.08 + 0.90 * thickness * sqrt(max(thickness, 1e-4))) * (1.0 - 0.12 * knee_mask);\n"
-        "    float density = mix(base_d, max(base_d, 0.84), upper * 0.55);\n"
-        "    density = mix(density, max(density, 0.94), band * 0.85);\n"
-        "    density = mix(density, max(density, 0.92), cuff * 0.78);\n"
-        "    density = mix(density, max(density, 0.58), toes * 0.55);\n"
+        "    /* Calibrated linear-HDR optical density: rich grazing black rim + warm translucent center */\n"
+        "    float base_d = mix(0.26, 0.94, pow(max(thickness, 1e-4), 0.72)) * (1.0 - 0.14 * knee_mask);\n"
+        "    float density = mix(base_d, max(base_d, 0.86), upper * 0.55);\n"
+        "    density = mix(density, max(density, 0.95), band * 0.88);\n"
+        "    density = mix(density, max(density, 0.94), cuff * 0.82);\n"
+        "    density = mix(density, max(density, 0.68), toes * 0.55);\n"
         "    if (style > 2.5) {\n"
-        "        /* Clean cylindrical diamond fishnet with fwidth AA (zero swirls!) */\n"
+        "        /* High-contrast crisp cylindrical diamond fishnet */\n"
         "        float u1 = fract((ang * 6.5 + ry * 34.0) * 0.5);\n"
         "        float u2 = fract((ang * 6.5 - ry * 34.0) * 0.5);\n"
         "        float d1 = min(u1, 1.0 - u1), d2 = min(u2, 1.0 - u2);\n"
-        "        float aa_n = clamp(max(ang_fw * 3.5, ry_fw * 18.0), 0.015, 0.18);\n"
-        "        float net = 1.0 - smoothstep(0.055, 0.055 + aa_n, min(d1, d2));\n"
-        "        density = mix(0.04, 0.92, max(net, max(band * 0.88, toes * 0.62)));\n"
+        "        float aa_n = clamp(max(ang_fw * 2.8, ry_fw * 14.0), 0.012, 0.14);\n"
+        "        float net = 1.0 - smoothstep(0.058, 0.058 + aa_n, min(d1, d2));\n"
+        "        density = mix(0.02, 0.95, max(net, max(band * 0.90, toes * 0.65)));\n"
         "    } else if (style > 1.5) {\n"
-        "        /* Clean vertical ribbed knit */\n"
+        "        /* Crisp vertical ribbed knit with micro-normal modulation */\n"
         "        float rib_lod = 1.0 - smoothstep(0.08, 0.35, ang_fw * 28.0);\n"
         "        float rib = 0.5 + 0.5 * sin(ang * 44.0);\n"
-        "        density = clamp(density + (rib - 0.5) * 0.14 * rib_lod, 0.08, 0.98);\n"
+        "        density = clamp(density + (rib - 0.5) * 0.20 * rib_lod, 0.12, 0.98);\n"
+        "        fibreN = normalize(fibreN + B_yarn * (cos(ang * 44.0) * 0.22 * rib_lod));\n"
         "    } else if (style > 0.5) {\n"
-        "        /* Thigh-high scalloped lace trim */\n"
+        "        /* Thigh-high scalloped floral lace trim */\n"
         "        float lace = band * (0.5 + 0.5 * sin(ang * 24.0)) * (0.5 + 0.5 * sin(ry * 280.0));\n"
-        "        density = clamp(density + lace * 0.24, 0.05, 0.98);\n"
+        "        density = clamp(density + lace * 0.28, 0.10, 0.98);\n"
         "    }\n"
-        "    float a = clamp(density + density * (1.0 - density) * 1.30 * knit_cov * intact_knit, 0.005, 0.985);\n"
-        "    float intact_a = 1.0 - pow(max(1.0 - a, 0.01), path);\n"
-        "    a = clamp(intact_a * (1.0 - tear_ladder) + tear_strands * 0.20, 0.0, 0.95);\n"
-        "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.005), 1.60);\n"
+        "    float a = clamp(density + density * (1.0 - density) * 0.85 * knit_cov, 0.01, 0.985);\n"
+        "    float intact_a = 1.0 - pow(max(1.0 - a, 0.008), path);\n"
+        "    a = clamp(intact_a * (1.0 - tear_ladder) + tear_strands * 0.22, 0.0, 0.975);\n"
+        "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.004), 1.65);\n"
         "    a = mix(a, max(a, piled), tear_rim);\n"
-        "    if (tear_open > 0.5) a = min(0.95, max(0.65, intact_a)) * tear_loose;\n"
+        "    if (tear_open > 0.5) a = min(0.96, max(0.70, intact_a)) * tear_loose;\n"
         "    else a = max(a, tear_loose * intact_a);\n"
         "    a *= edge_aa;\n"
-        "    /* Convert sRGB stocking color to linear HDR to match draw_gl.c pipeline */\n"
         "    vec3 uColor = pow(max(u_stocking_col.rgb, vec3(0.0)), vec3(2.2));\n"
         "    float diff = max(dot(fibreN, L), 0.0);\n"
         "    float back_fill = max(dot(fibreN, normalize(vec3(0.8, 1.1, -1.8))), 0.0);\n"
-        "    float sheen = fabricSheenLobe(fibreN, sFrame.xyz, sFrame.w, L, V) * (1.0 + 0.06 * knit_cov * intact_knit);\n"
+        "    float sheen = fabricSheenLobe(fibreN, T_yarn, sFrame.w, L, V) * (0.72 + 0.56 * knit_s.a);\n"
         "    float luma = dot(uColor, vec3(0.2126, 0.7152, 0.0722));\n"
-        "    float blackYarn = 1.0 - smoothstep(0.008, 0.025, luma);\n"
-        "    vec3 silkLight = vec3(sheen) * mix(vec3(1.0), vec3(0.70, 0.595, 0.56), blackYarn);\n"
-        "    vec3 col = uColor * (0.60 + 0.42 * diff + 0.16 * back_fill) + silkLight;\n"
-        "    float darkFibre = 1.0 - smoothstep(0.03, 0.20, luma);\n"
-        "    float relief = 0.08 * darkFibre * (0.70 * (diff - max(dot(N, L), 0.0)) +\n"
-        "                   0.30 * (pow(max(dot(fibreN, H), 0.0), 4.0) - pow(max(dot(N, H), 0.0), 4.0)));\n"
-        "    col *= 1.0 - min(0.18, max(-relief, 0.0) * 16.0);\n"
+        "    float blackYarn = 1.0 - smoothstep(0.008, 0.030, luma);\n"
+        "    /* Focused warm silk sheen along highlight ridge, deep velvety dark at rim */\n"
+        "    vec3 silkLight = vec3(sheen) * mix(vec3(1.0), vec3(0.78, 0.65, 0.60), blackYarn);\n"
+        "    vec3 col = uColor * (0.34 + 0.54 * diff + 0.12 * back_fill) + silkLight;\n"
+        "    /* Micro-knit relief contrast on dark nylon yarns */\n"
+        "    float darkFibre = 1.0 - smoothstep(0.03, 0.22, luma);\n"
+        "    float relief = 0.10 * darkFibre * (0.65 * (diff - max(dot(N, L), 0.0)) +\n"
+        "                   0.35 * (pow(max(dot(fibreN, H), 0.0), 8.0) - pow(max(dot(N, H), 0.0), 8.0)));\n"
+        "    col *= 1.0 - min(0.24, max(-relief, 0.0) * 14.0);\n"
         "    col += vec3(max(relief, 0.0));\n"
-        "    col = mix(col, uColor * 0.80, min(0.5, tear_strands * 0.25));\n"
-        "    col = (col - silkLight * tear_rim * 0.65) * (1.0 - tear_rim * 0.16);\n"
-        "    col *= (1.0 - cuff * 0.14 * (0.5 + 0.5 * sin(ry * 260.0)));\n"
+        "    col = mix(col, uColor * 0.78, min(0.5, tear_strands * 0.25));\n"
+        "    col = (col - silkLight * tear_rim * 0.70) * (1.0 - tear_rim * 0.22);\n"
+        "    col *= (1.0 - cuff * 0.18 * (0.5 + 0.5 * sin(ry * 260.0)));\n"
         "    col = max(col, vec3(0.0));\n"
         "    frag_color = vec4(col * a, clamp(a, 0.0, 0.985));\n"
         "}\n";
@@ -713,6 +686,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_taps_bare_body    = glGetUniformLocation(d->prog[P_BARE_BODY], "u_shadow_taps");
     d->loc_stocking_cfg      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_cfg");
     d->loc_stocking_col      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_col");
+    d->loc_stocking_knit     = glGetUniformLocation(d->prog[P_STOCKING], "t_knit");
     d->loc_tear_count        = glGetUniformLocation(d->prog[P_STOCKING], "u_tear_count");
     for (int ti = 0; ti < 12; ti++) {
         char ubuf[32];
@@ -808,6 +782,239 @@ static void build_outfit_ibs(const BodyPack *pk, const GeomScene *sc, uint32_t s
     *out_sh = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
 }
 
+
+static GLuint create_knit_texture(const RobinGpuCaps *caps)
+{
+    const int N = 512;
+    uint8_t *rgba = (uint8_t *)malloc((size_t)N * N * 4);
+    if (!rgba) return 0;
+    const float tiles_u = 16.0f, tiles_v = 12.0f;
+    for (int y = 0; y < N; y++) {
+        float v = ((float)y + 0.5f) / (float)N * tiles_v;
+        float row = floorf(v);
+        float fv = v - row - 0.5f;
+        for (int x = 0; x < N; x++) {
+            float u = ((float)x + 0.5f) / (float)N * tiles_u + fmodf(row, 2.0f) * 0.5f;
+            float fu = u - floorf(u) - 0.5f;
+            /* Two interlocking V-loop nylon yarn arms per cell */
+            float h = 0.0f, gx = 0.0f, gy = 0.0f, sheen = 0.15f;
+            const float arms[2][4] = {
+                { -0.27f, 0.62f, 0.125f, 1.0f },
+                {  0.27f, 0.58f, 0.125f, 1.0f }
+            };
+            for (int a = 0; a < 2; a++) {
+                float sx = arms[a][0], sy = arms[a][1], rad = arms[a][2];
+                float qx = fu, qy = fv + 0.31f;
+                float l2 = sx * sx + sy * sy;
+                float t = (qx * sx + qy * sy) / l2;
+                if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+                float dx = qx - sx * t, dy = qy - sy * t;
+                float d2 = dx * dx + dy * dy;
+                float r2 = rad * rad;
+                if (d2 < r2) {
+                    float one = 1.0f - d2 / r2;
+                    float prof = one * one * one;
+                    float dprof = -6.0f * one * one / r2;
+                    /* Subtle micro-twist filament ripple along yarn axis */
+                    float twist = 1.0f + 0.08f * sinf(t * 25.1327f);
+                    h += prof * twist;
+                    gx += dprof * dx * twist;
+                    gy += dprof * dy * twist;
+                    sheen += prof * (0.65f + 0.35f * sinf(t * 3.14159f));
+                }
+            }
+            /* Horizontal cross-course loop bridge */
+            {
+                float dy = fv + 0.34f;
+                float r2 = 0.085f * 0.085f;
+                if (dy * dy < r2) {
+                    float one = 1.0f - (dy * dy) / r2;
+                    float prof = 0.52f * one * one;
+                    h += prof;
+                    gy += -2.08f * one * dy / r2;
+                    sheen += prof * 0.45f;
+                }
+            }
+            float nx = -gx * 0.22f, ny = -gy * 0.22f, nz = 1.0f;
+            float inv = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz);
+            nx *= inv; ny *= inv; nz *= inv;
+            float cov = h; if (cov > 1.0f) cov = 1.0f;
+            float sh  = sheen; if (sh > 1.0f) sh = 1.0f;
+            size_t idx = ((size_t)y * N + (size_t)x) * 4;
+            rgba[idx + 0] = (uint8_t)(int)fminf(255.0f, fmaxf(0.0f, (nx * 0.5f + 0.5f) * 255.0f));
+            rgba[idx + 1] = (uint8_t)(int)fminf(255.0f, fmaxf(0.0f, (ny * 0.5f + 0.5f) * 255.0f));
+            rgba[idx + 2] = (uint8_t)(int)fminf(255.0f, fmaxf(0.0f, cov * 255.0f));
+            rgba[idx + 3] = (uint8_t)(int)fminf(255.0f, fmaxf(0.0f, sh * 255.0f));
+        }
+    }
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, N, N, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    if (caps && caps->has_aniso && caps->max_aniso > 1.0f) {
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, caps->max_aniso > 8.0f ? 8.0f : caps->max_aniso);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    free(rgba);
+    return tex;
+}
+
+static void stock_subdiv_free(StockSubdiv *st)
+{
+    if (!st) return;
+    if (st->vao) glDeleteVertexArrays(1, &st->vao);
+    if (st->vb_dyn) glDeleteBuffers(1, &st->vb_dyn);
+    if (st->vb_rest) glDeleteBuffers(1, &st->vb_rest);
+    if (st->ib) glDeleteBuffers(1, &st->ib);
+    free(st->src_a); free(st->src_b); free(st->dyn_cpu);
+    memset(st, 0, sizeof *st);
+}
+
+static void stock_subdiv_eval_phong(const float *pa, const float *na, const float *pb, const float *nb,
+                                    float out_p[3], float out_n[3])
+{
+    float mx = 0.5f * (pa[0] + pb[0]), my = 0.5f * (pa[1] + pb[1]), mz = 0.5f * (pa[2] + pb[2]);
+    float abx = pb[0] - pa[0], aby = pb[1] - pa[1], abz = pb[2] - pa[2];
+    /* Outward-clamped Phong tessellation: smooths convex leg curvature, zero concave clipping */
+    float da = -0.5f * (abx * na[0] + aby * na[1] + abz * na[2]);
+    float db =  0.5f * (abx * nb[0] + aby * nb[1] + abz * nb[2]);
+    if (da < 0.0f) da = 0.0f;
+    if (db < 0.0f) db = 0.0f;
+    const float alpha = 0.52f;
+    out_p[0] = mx + alpha * 0.5f * (da * na[0] + db * nb[0]);
+    out_p[1] = my + alpha * 0.5f * (da * na[1] + db * nb[1]);
+    out_p[2] = mz + alpha * 0.5f * (da * na[2] + db * nb[2]);
+    float nx = na[0] + nb[0], ny = na[1] + nb[1], nz = na[2] + nb[2];
+    float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+    if (nl > 1e-6f) { out_n[0] = nx / nl; out_n[1] = ny / nl; out_n[2] = nz / nl; }
+    else { out_n[0] = na[0]; out_n[1] = na[1]; out_n[2] = na[2]; }
+}
+
+static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t n_src_idx,
+                              const float *nrest, uint32_t nv_total)
+{
+    memset(st, 0, sizeof *st);
+    if (!src_ib || n_src_idx < 3 || !nrest || nv_total == 0) return -1;
+    uint32_t n_tris = n_src_idx / 3;
+    /* Open-addressing hash map for original verts and edge midpoints */
+    uint32_t max_v = n_tris * 6 + 16;
+    uint32_t hcap = 1;
+    while (hcap < max_v * 2) hcap <<= 1;
+    uint64_t *hkey = (uint64_t *)malloc((size_t)hcap * sizeof(uint64_t));
+    uint32_t *hval = (uint32_t *)malloc((size_t)hcap * sizeof(uint32_t));
+    uint32_t *sa   = (uint32_t *)malloc((size_t)max_v * sizeof(uint32_t));
+    uint32_t *sb   = (uint32_t *)malloc((size_t)max_v * sizeof(uint32_t));
+    uint32_t *ib   = (uint32_t *)malloc((size_t)n_tris * 12 * sizeof(uint32_t));
+    if (!hkey || !hval || !sa || !sb || !ib) {
+        free(hkey); free(hval); free(sa); free(sb); free(ib);
+        return -1;
+    }
+    memset(hkey, 0xFF, (size_t)hcap * sizeof(uint64_t));
+    uint32_t nv = 0, ni = 0, hmask = hcap - 1;
+    for (uint32_t t = 0; t < n_tris; t++) {
+        uint32_t v[3] = { src_ib[3 * t], src_ib[3 * t + 1], src_ib[3 * t + 2] };
+        if (v[0] >= nv_total || v[1] >= nv_total || v[2] >= nv_total) continue;
+        uint32_t c[3], m[3];
+        for (int k = 0; k < 3; k++) {
+            uint64_t key = ((uint64_t)v[k] << 32) | (uint64_t)v[k];
+            uint32_t h = (uint32_t)((key * 11400714819323198485ULL) >> 32) & hmask;
+            while (hkey[h] != UINT64_MAX && hkey[h] != key) h = (h + 1) & hmask;
+            if (hkey[h] == UINT64_MAX) {
+                hkey[h] = key; hval[h] = nv;
+                sa[nv] = v[k]; sb[nv] = v[k];
+                c[k] = nv++;
+            } else c[k] = hval[h];
+        }
+        for (int k = 0; k < 3; k++) {
+            uint32_t a = v[k], b = v[(k + 1) % 3];
+            if (a > b) { uint32_t tmp = a; a = b; b = tmp; }
+            uint64_t key = ((uint64_t)a << 32) | (uint64_t)b;
+            uint32_t h = (uint32_t)((key * 11400714819323198485ULL) >> 32) & hmask;
+            while (hkey[h] != UINT64_MAX && hkey[h] != key) h = (h + 1) & hmask;
+            if (hkey[h] == UINT64_MAX) {
+                hkey[h] = key; hval[h] = nv;
+                sa[nv] = a; sb[nv] = b;
+                m[k] = nv++;
+            } else m[k] = hval[h];
+        }
+        /* 4 sub-triangles */
+        ib[ni++] = c[0]; ib[ni++] = m[0]; ib[ni++] = m[2];
+        ib[ni++] = m[0]; ib[ni++] = c[1]; ib[ni++] = m[1];
+        ib[ni++] = m[2]; ib[ni++] = m[1]; ib[ni++] = c[2];
+        ib[ni++] = m[0]; ib[ni++] = m[1]; ib[ni++] = m[2];
+    }
+    free(hkey); free(hval);
+    if (nv == 0 || ni == 0) { free(sa); free(sb); free(ib); return -1; }
+
+    float *rest = (float *)malloc((size_t)nv * 6 * sizeof(float));
+    st->dyn_cpu = (float *)calloc((size_t)nv * 6, sizeof(float));
+    if (!rest || !st->dyn_cpu) {
+        free(rest); free(st->dyn_cpu); free(sa); free(sb); free(ib);
+        memset(st, 0, sizeof *st);
+        return -1;
+    }
+    for (uint32_t i = 0; i < nv; i++) {
+        uint32_t a = sa[i], b = sb[i];
+        if (a == b) {
+            memcpy(rest + 6 * (size_t)i, nrest + 6 * (size_t)a, 6 * sizeof(float));
+        } else {
+            stock_subdiv_eval_phong(nrest + 6 * (size_t)a, nrest + 6 * (size_t)a + 3,
+                                    nrest + 6 * (size_t)b, nrest + 6 * (size_t)b + 3,
+                                    rest + 6 * (size_t)i, rest + 6 * (size_t)i + 3);
+        }
+    }
+    st->n_verts = nv;
+    st->n_indices = ni;
+    st->src_a = sa;
+    st->src_b = sb;
+    st->vb_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STATIC_DRAW);
+    st->vb_dyn  = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STREAM_DRAW);
+    st->ib      = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)ni * sizeof(uint32_t)), ib, GL_STATIC_DRAW);
+    free(rest); free(ib);
+
+    glGenVertexArrays(1, &st->vao);
+    glBindVertexArray(st->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, st->vb_dyn);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+    glBindBuffer(GL_ARRAY_BUFFER, st->vb_rest);
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+    glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, st->ib);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    st->dyn_dirty = 1;
+    return 0;
+}
+
+static void stock_subdiv_skin(StockSubdiv *st, const float *dyn_cpu)
+{
+    if (!st || !st->vao || !st->dyn_cpu || !dyn_cpu || !st->dyn_dirty) return;
+    for (uint32_t i = 0; i < st->n_verts; i++) {
+        uint32_t a = st->src_a[i], b = st->src_b[i];
+        const float *da = dyn_cpu + 13 * (size_t)a;
+        if (a == b) {
+            memcpy(st->dyn_cpu + 6 * (size_t)i, da, 6 * sizeof(float));
+        } else {
+            const float *db = dyn_cpu + 13 * (size_t)b;
+            stock_subdiv_eval_phong(da, da + 3, db, db + 3,
+                                    st->dyn_cpu + 6 * (size_t)i, st->dyn_cpu + 6 * (size_t)i + 3);
+        }
+    }
+    GLsizeiptr sz = (GLsizeiptr)((size_t)st->n_verts * 6 * sizeof(float));
+    glBindBuffer(GL_ARRAY_BUFFER, st->vb_dyn);
+    glBufferData(GL_ARRAY_BUFFER, sz, NULL, GL_STREAM_DRAW);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sz, st->dyn_cpu);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    st->dyn_dirty = 0;
+}
+
 static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
 {
     size_t nv = pk->n_verts; d->n_verts = pk->n_verts; d->n_shell_idx = geom_count_shell_indices(pk);
@@ -857,85 +1064,24 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         d->ib_peel       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), d->ib_full_cpu, GL_DYNAMIC_DRAW);
         d->ib_shell_peel = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), d->sh_full_cpu, GL_DYNAMIC_DRAW);
     }
-    /* Build static rest-pose VBO + skin-tight native leg IBO for Full Outfit & Barefoot stockings */
-    {
-        float *nrest = (float *)calloc(nv * 6, sizeof(float));
-        if (nrest) {
-            for (uint32_t v = 0; v < nv; v++) {
-                uint32_t gp = pk->vt_point[v];
-                if (gp < pk->n_points) {
-                    nrest[6 * (size_t)v + 0] = pk->pt_pos[3 * (size_t)gp + 0];
-                    nrest[6 * (size_t)v + 1] = pk->pt_pos[3 * (size_t)gp + 1];
-                    nrest[6 * (size_t)v + 2] = pk->pt_pos[3 * (size_t)gp + 2];
-                }
-            }
-            if (d->ib_full_cpu) {
-                for (uint32_t t_i = 0; t_i < pk->n_tris; t_i++) {
-                    uint32_t i0 = d->ib_full_cpu[3 * t_i], i1 = d->ib_full_cpu[3 * t_i + 1], i2 = d->ib_full_cpu[3 * t_i + 2];
-                    if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
-                    const float *a = nrest + 6 * (size_t)i0;
-                    const float *b = nrest + 6 * (size_t)i1;
-                    const float *c = nrest + 6 * (size_t)i2;
-                    float e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
-                    float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
-                    float nx = e1y * e2z - e1z * e2y;
-                    float ny = e1z * e2x - e1x * e2z;
-                    float nz = e1x * e2y - e1y * e2x;
-                    nrest[6 * (size_t)i0 + 3] += nx; nrest[6 * (size_t)i0 + 4] += ny; nrest[6 * (size_t)i0 + 5] += nz;
-                    nrest[6 * (size_t)i1 + 3] += nx; nrest[6 * (size_t)i1 + 4] += ny; nrest[6 * (size_t)i1 + 5] += nz;
-                    nrest[6 * (size_t)i2 + 3] += nx; nrest[6 * (size_t)i2 + 4] += ny; nrest[6 * (size_t)i2 + 5] += nz;
-                }
-                for (uint32_t v = 0; v < nv; v++) {
-                    float *rn = nrest + 6 * (size_t)v + 3;
-                    float nl = sqrtf(rn[0] * rn[0] + rn[1] * rn[1] + rn[2] * rn[2]);
-                    if (nl > 1e-6f) { rn[0] /= nl; rn[1] /= nl; rn[2] /= nl; }
-                    else { rn[0] = 0.0f; rn[1] = 0.0f; rn[2] = 1.0f; }
-                }
-            }
-            d->vb_native_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 6 * sizeof(float)), nrest, GL_STATIC_DRAW);
-            free(nrest);
-        }
-        uint32_t *leg_ib = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
-        uint32_t n_leg = 0;
-        if (leg_ib && d->ib_full_cpu) {
-            for (uint32_t s = 0; s < pk->n_slots; s++) {
-                const BodySlot *sl = &pk->slots[s];
-                if (sl->pass != 0 || sl->material != 0) continue;
-                for (uint32_t t = sl->tri0; t < sl->tri0 + sl->n_tris && t < pk->n_tris; t++) {
-                    if (v2_tri_bit(ROBIN_V2_TRI_SHOE_BITS, t)) continue;
-                    if (v2_tri_bit(ROBIN_V2_TRI_OUTER_BITS, t)) continue;
-                    if (v2_tri_bit(ROBIN_V2_TRI_SKIRT_BITS, t)) continue;
-                    uint32_t i0 = d->ib_full_cpu[3 * t], i1 = d->ib_full_cpu[3 * t + 1], i2 = d->ib_full_cpu[3 * t + 2];
-                    uint32_t p0 = pk->vt_point[i0], p1 = pk->vt_point[i1], p2 = pk->vt_point[i2];
-                    if (p0 >= pk->n_points || p1 >= pk->n_points || p2 >= pk->n_points) continue;
-                    float cx = (pk->pt_pos[3 * (size_t)p0 + 0] + pk->pt_pos[3 * (size_t)p1 + 0] + pk->pt_pos[3 * (size_t)p2 + 0]) / 3.0f;
-                    float cy = (pk->pt_pos[3 * (size_t)p0 + 1] + pk->pt_pos[3 * (size_t)p1 + 1] + pk->pt_pos[3 * (size_t)p2 + 1]) / 3.0f;
-                    if (cy < 0.945f && fabsf(cx) < 0.24f) {
-                        leg_ib[n_leg++] = i0; leg_ib[n_leg++] = i1; leg_ib[n_leg++] = i2;
-                    }
-                }
-            }
-            if (n_leg > 0) {
-                d->n_native_leg_idx = n_leg;
-                d->ib_native_legs = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_leg * sizeof(uint32_t)), leg_ib, GL_STATIC_DRAW);
-            }
-            free(leg_ib);
-        }
-    }
     d->vb_static = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 16 * sizeof(float)), sv, GL_STATIC_DRAW);
     d->vb_dyn    = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 13 * sizeof(float)), d->dyn_cpu, GL_STREAM_DRAW);
     d->ib        = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell  = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
 
-    /* Build connected-component shoe-masked index buffers on Robin_Body_1 (zero jagged ankle cuts, straps intact) */
+    /* Build connected-component shoe & foot-skin masks on Robin_Body_1 (zero jagged ankle cuts, zero barefoot overlap) */
     uint8_t *is_shoe = (uint8_t *)calloc(nv, 1);
-    if (is_shoe && pk->n_meshes > 0) {
+    uint8_t *is_foot_skin = (uint8_t *)calloc(nv, 1);
+    uint8_t *is_foot_skin_body = (uint8_t *)calloc(nv, 1);
+    if (is_shoe && is_foot_skin && is_foot_skin_body && pk->n_meshes > 0) {
         const BodyMesh *m0 = &pk->meshes[0];
         uint32_t np = m0->n_points;
         uint32_t *par = (uint32_t *)malloc((size_t)np * sizeof(uint32_t));
         float *c_miny = (float *)malloc((size_t)np * sizeof(float));
         float *c_maxy = (float *)malloc((size_t)np * sizeof(float));
-        if (par && c_miny && c_maxy) {
+        uint32_t *c_tris = (uint32_t *)calloc((size_t)np, sizeof(uint32_t));
+        uint32_t *c_sbit = (uint32_t *)calloc((size_t)np, sizeof(uint32_t));
+        if (par && c_miny && c_maxy && c_tris && c_sbit) {
             for (uint32_t i = 0; i < np; i++) { par[i] = i; c_miny[i] = 1e9f; c_maxy[i] = -1e9f; }
             for (uint32_t t = 0; t < m0->n_tris; t++) {
                 uint32_t p0 = pk->vt_point[m0->vert0 + pk->tris[(m0->tri0 + t) * 3 + 0]];
@@ -955,6 +1101,15 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 if (y < c_miny[r]) c_miny[r] = y;
                 if (y > c_maxy[r]) c_maxy[r] = y;
             }
+            for (uint32_t t = 0; t < m0->n_tris; t++) {
+                uint32_t gt = m0->tri0 + t;
+                uint32_t p0 = pk->vt_point[m0->vert0 + pk->tris[gt * 3 + 0]];
+                if (p0 >= np) continue;
+                uint32_t r = p0;
+                while (par[r] != r) { par[r] = par[par[r]]; r = par[r]; }
+                c_tris[r]++;
+                if (v2_tri_bit(ROBIN_V2_TRI_SHOE_BITS, gt)) c_sbit[r]++;
+            }
             for (uint32_t v = 0; v < m0->n_verts; v++) {
                 uint32_t gv = m0->vert0 + v;
                 uint32_t p = pk->vt_point[gv];
@@ -962,8 +1117,85 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 uint32_t r = p;
                 while (par[r] != r) { par[r] = par[par[r]]; r = par[r]; }
                 /* Hide shoes + integrated ankle straps, stars, clasps & boot stumps cleanly (all have max_y <= 0.205) */
-                if (c_maxy[r] < 0.220f) is_shoe[gv] = 1;
+                if (c_maxy[r] < 0.220f) {
+                    is_shoe[gv] = 1;
+                    /* Native foot-skin components visible when high heels are ON:
+                     * 1) Left ankle skin between crisscross straps (c_sbit == 0, c_tris >= 20)
+                     * 2) Left & right instep/ankle foot skin inside shoes (c_miny in [0.015..0.025], c_maxy >= 0.100, c_tris >= 60) */
+                    int is_instep_skin = (c_tris[r] >= 60 && c_miny[r] >= 0.015f && c_miny[r] <= 0.025f && c_maxy[r] >= 0.100f);
+                    int is_ankle_skin  = (c_sbit[r] == 0 && c_tris[r] >= 20);
+                    if (is_instep_skin || is_ankle_skin) is_foot_skin[gv] = 1;
+                    if (is_instep_skin) is_foot_skin_body[gv] = 1;
+                }
             }
+            /* Build 4x high-poly Phong-subdivided stocking meshes BEFORE mutating ib_cpu for ib_bare */
+            float *nrest = (float *)calloc(nv * 6, sizeof(float));
+            if (nrest && d->ib_full_cpu) {
+                for (uint32_t v = 0; v < nv; v++) {
+                    uint32_t gp = pk->vt_point[v];
+                    if (gp < pk->n_points) {
+                        nrest[6 * (size_t)v + 0] = pk->pt_pos[3 * (size_t)gp + 0];
+                        nrest[6 * (size_t)v + 1] = pk->pt_pos[3 * (size_t)gp + 1];
+                        nrest[6 * (size_t)v + 2] = pk->pt_pos[3 * (size_t)gp + 2];
+                    }
+                }
+                for (uint32_t t_i = 0; t_i < pk->n_tris; t_i++) {
+                    uint32_t i0 = d->ib_full_cpu[3 * t_i], i1 = d->ib_full_cpu[3 * t_i + 1], i2 = d->ib_full_cpu[3 * t_i + 2];
+                    if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+                    const float *a = nrest + 6 * (size_t)i0, *b = nrest + 6 * (size_t)i1, *c = nrest + 6 * (size_t)i2;
+                    float e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+                    float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+                    float nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+                    nrest[6 * (size_t)i0 + 3] += nx; nrest[6 * (size_t)i0 + 4] += ny; nrest[6 * (size_t)i0 + 5] += nz;
+                    nrest[6 * (size_t)i1 + 3] += nx; nrest[6 * (size_t)i1 + 4] += ny; nrest[6 * (size_t)i1 + 5] += nz;
+                    nrest[6 * (size_t)i2 + 3] += nx; nrest[6 * (size_t)i2 + 4] += ny; nrest[6 * (size_t)i2 + 5] += nz;
+                }
+                for (uint32_t v = 0; v < nv; v++) {
+                    float *rn = nrest + 6 * (size_t)v + 3;
+                    float nl = sqrtf(rn[0] * rn[0] + rn[1] * rn[1] + rn[2] * rn[2]);
+                    if (nl > 1e-6f) { rn[0] /= nl; rn[1] /= nl; rn[2] /= nl; }
+                    else { rn[0] = 0.0f; rn[1] = 0.0f; rn[2] = 1.0f; }
+                }
+                uint32_t *ib_sh = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+                uint32_t *ib_br = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+                uint32_t *ib_fb = (uint32_t *)malloc((size_t)pk->n_tris * 3 * sizeof(uint32_t));
+                uint32_t n_sh = 0, n_br = 0, n_fb = 0;
+                if (ib_sh && ib_br && ib_fb) {
+                    for (uint32_t s = 0; s < pk->n_slots; s++) {
+                        const BodySlot *sl = &pk->slots[s];
+                        if (sl->pass != 0 || sl->material != 0) continue;
+                        for (uint32_t t = sl->tri0; t < sl->tri0 + sl->n_tris && t < pk->n_tris; t++) {
+                            if (v2_tri_bit(ROBIN_V2_TRI_OUTER_BITS, t)) continue;
+                            if (v2_tri_bit(ROBIN_V2_TRI_SKIRT_BITS, t)) continue;
+                            uint32_t i0 = d->ib_full_cpu[3 * t], i1 = d->ib_full_cpu[3 * t + 1], i2 = d->ib_full_cpu[3 * t + 2];
+                            if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+                            uint32_t p0 = pk->vt_point[i0], p1 = pk->vt_point[i1], p2 = pk->vt_point[i2];
+                            if (p0 >= pk->n_points || p1 >= pk->n_points || p2 >= pk->n_points) continue;
+                            float cx = (pk->pt_pos[3 * (size_t)p0 + 0] + pk->pt_pos[3 * (size_t)p1 + 0] + pk->pt_pos[3 * (size_t)p2 + 0]) / 3.0f;
+                            float cy = (pk->pt_pos[3 * (size_t)p0 + 1] + pk->pt_pos[3 * (size_t)p1 + 1] + pk->pt_pos[3 * (size_t)p2 + 1]) / 3.0f;
+                            if (cy >= 0.945f || fabsf(cx) >= 0.24f) continue;
+                            int any_shoe = is_shoe[i0] || is_shoe[i1] || is_shoe[i2];
+                            int all_fskin = is_foot_skin[i0] && is_foot_skin[i1] && is_foot_skin[i2];
+                            int all_fbody = is_foot_skin_body[i0] && is_foot_skin_body[i1] && is_foot_skin_body[i2];
+                            if (!any_shoe) {
+                                ib_br[n_br++] = i0; ib_br[n_br++] = i1; ib_br[n_br++] = i2;
+                                ib_sh[n_sh++] = i0; ib_sh[n_sh++] = i1; ib_sh[n_sh++] = i2;
+                            } else if (all_fskin) {
+                                ib_sh[n_sh++] = i0; ib_sh[n_sh++] = i1; ib_sh[n_sh++] = i2;
+                                if (all_fbody && (cx < 0.0f || cy < 0.072f)) {
+                                    ib_fb[n_fb++] = i0; ib_fb[n_fb++] = i1; ib_fb[n_fb++] = i2;
+                                }
+                            }
+                        }
+                    }
+                    if (n_sh > 0) stock_subdiv_build(&d->st_native_shoes, ib_sh, n_sh, nrest, (uint32_t)nv);
+                    if (n_br > 0) stock_subdiv_build(&d->st_native_bare,  ib_br, n_br, nrest, (uint32_t)nv);
+                    if (n_fb > 0) stock_subdiv_build(&d->st_shoe_feet_body, ib_fb, n_fb, nrest, (uint32_t)nv);
+                }
+                free(ib_sh); free(ib_br); free(ib_fb);
+            }
+            free(nrest);
+
             for (uint32_t t = 0; t < pk->n_tris; t++) {
                 uint32_t i0 = ib_cpu[3*t], i1 = ib_cpu[3*t+1], i2 = ib_cpu[3*t+2];
                 if ((i0 < nv && is_shoe[i0]) || (i1 < nv && is_shoe[i1]) || (i2 < nv && is_shoe[i2])) {
@@ -977,9 +1209,9 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 }
             }
         }
-        free(par); free(c_miny); free(c_maxy);
+        free(par); free(c_miny); free(c_maxy); free(c_tris); free(c_sbit);
     }
-    free(is_shoe);
+    free(is_shoe); free(is_foot_skin); free(is_foot_skin_body);
     d->ib_bare       = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)pk->n_tris * 3 * sizeof(uint32_t)), ib_cpu, GL_STATIC_DRAW);
     d->ib_shell_bare = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)sh_alloc * sizeof(uint32_t)), sh_cpu, GL_STATIC_DRAW);
 
@@ -1053,18 +1285,7 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         setup_mesh_vao(d->vao_peel[0], d->vb_static, d->vb_dyn, d->ib_peel);
         setup_mesh_vao(d->vao_peel[1], d->vb_static, d->vb_dyn, d->ib_shell_peel);
     }
-    if (d->ib_native_legs && d->vb_native_rest) {
-        glGenVertexArrays(1, &d->vao_stock_native_legs);
-        glBindVertexArray(d->vao_stock_native_legs);
-        glBindBuffer(GL_ARRAY_BUFFER, d->vb_dyn);
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
-        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
-        glBindBuffer(GL_ARRAY_BUFFER, d->vb_native_rest);
-        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
-        glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_native_legs);
-        glBindVertexArray(0);
-    }
+    d->tex_knit = create_knit_texture(&d->caps);
 
     /* High-poly welded watertight anime bare feet (stitched directly onto Robin's exact calf loops) */
     if (bare_feet_init(&d->feet, pk) == 0 && d->feet.n_verts > 0 && d->feet.n_indices > 0) {
@@ -1457,13 +1678,14 @@ void draw_gl_destroy(DrawGL *d)
     if (d->ib_shell_peel) glDeleteBuffers(1, &d->ib_shell_peel);
     if (d->vb_body_rest) glDeleteBuffers(1, &d->vb_body_rest);
     if (d->vb_feet_rest) glDeleteBuffers(1, &d->vb_feet_rest);
-    if (d->vb_native_rest) glDeleteBuffers(1, &d->vb_native_rest);
-    if (d->ib_native_legs) glDeleteBuffers(1, &d->ib_native_legs);
+    if (d->tex_knit) glDeleteTextures(1, &d->tex_knit);
+    stock_subdiv_free(&d->st_native_shoes);
+    stock_subdiv_free(&d->st_native_bare);
+    stock_subdiv_free(&d->st_shoe_feet_body);
     if (d->vao_stock_body) glDeleteVertexArrays(1, &d->vao_stock_body);
     if (d->vao_stock_body_lower) glDeleteVertexArrays(1, &d->vao_stock_body_lower);
     if (d->vao_stock_body_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_no_feet);
     if (d->vao_stock_body_lower_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_lower_no_feet);
-    if (d->vao_stock_native_legs) glDeleteVertexArrays(1, &d->vao_stock_native_legs);
     if (d->vao_stock_feet) glDeleteVertexArrays(1, &d->vao_stock_feet);
     free(d->ib_full_cpu); free(d->sh_full_cpu); free(d->ib_peel_cpu); free(d->sh_peel_cpu);
     free(d->tri_garment); free(d->tri_cy);
@@ -1719,6 +1941,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBufferSubData(GL_ARRAY_BUFFER, 0, vb_sz, d->dyn_cpu);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->has_vb = 1; d->shadow_valid = 0; d->feet_vb_valid = 0; d->body_vb_valid = 0;
+        d->st_native_shoes.dyn_dirty = 1; d->st_native_bare.dyn_dirty = 1; d->st_shoe_feet_body.dyn_dirty = 1;
     }
 
     int peeling_outer = (d->outer_peel > 0.005f && !d->outer_hidden);
@@ -1942,8 +2165,12 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
             if (d->loc_tear_pos[ti] >= 0) glUniform4f(d->loc_tear_pos[ti], tp[0], tp[1], tp[2], tp[3]);
             if (d->loc_tear_cfg[ti] >= 0) glUniform4f(d->loc_tear_cfg[ti], tc[0], tc[1], tc[2], tc[3]);
         }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, d->tex_knit ? d->tex_knit : d->tex_white);
+        glBindSampler(0, 0);
+        if (d->loc_stocking_knit >= 0) glUniform1i(d->loc_stocking_knit, 0);
         if (draw_body) {
-            /* Match the EXACT bare_body VAO drawn underneath — 0.000mm skin-tight fit! */
+            /* Match the EXACT bare_body VAO drawn underneath + shoe-interior foot skin when shoes are ON! */
             GLuint st_vao = d->vao_stock_body;
             uint32_t st_nidx = d->body.n_indices;
             if (use_lower_body && omit_bare_feet && d->vao_stock_body_lower_no_feet) {
@@ -1957,15 +2184,28 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
                 glBindVertexArray(st_vao);
                 glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
             }
-        } else {
-            /* Full Outfit or Barefoot: draw on the EXACT native Robin leg mesh (+ bare_feet if barefoot)! */
-            if (d->vao_stock_native_legs && d->n_native_leg_idx > 0) {
-                glBindVertexArray(d->vao_stock_native_legs);
-                glDrawElements(GL_TRIANGLES, (GLsizei)d->n_native_leg_idx, GL_UNSIGNED_INT, (const void *)0);
+            if (omit_bare_feet && d->st_shoe_feet_body.vao && d->st_shoe_feet_body.n_indices > 0) {
+                stock_subdiv_skin(&d->st_shoe_feet_body, d->dyn_cpu);
+                glBindVertexArray(d->st_shoe_feet_body.vao);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->st_shoe_feet_body.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
-            if (draw_feet && d->vao_stock_feet && d->feet.n_indices > 0) {
+        } else if (draw_feet) {
+            /* Barefoot: 4x high-poly Phong-subdivided native legs (strictly excluding is_shoe) + high-poly bare_feet! */
+            if (d->st_native_bare.vao && d->st_native_bare.n_indices > 0) {
+                stock_subdiv_skin(&d->st_native_bare, d->dyn_cpu);
+                glBindVertexArray(d->st_native_bare.vao);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->st_native_bare.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            }
+            if (d->vao_stock_feet && d->feet.n_indices > 0) {
                 glBindVertexArray(d->vao_stock_feet);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            }
+        } else {
+            /* Full Outfit with Shoes ON: 4x high-poly Phong-subdivided native legs + full foot skin inside BOTH high heels! */
+            if (d->st_native_shoes.vao && d->st_native_shoes.n_indices > 0) {
+                stock_subdiv_skin(&d->st_native_shoes, d->dyn_cpu);
+                glBindVertexArray(d->st_native_shoes.vao);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->st_native_shoes.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
         }
         glDisable(GL_POLYGON_OFFSET_FILL);
