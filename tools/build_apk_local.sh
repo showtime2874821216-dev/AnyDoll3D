@@ -60,11 +60,22 @@ fi
   "$WORK_DIR/res_compiled/res.zip"
 
 echo "[3/6] Compiling Java sources (JDK 17 bytecode)..."
+XPOSED_CP=""
+XPOSED_D8_LIB=()
+if [ -d "$ROOT_DIR/android/xposed-api/src/main/java" ]; then
+  rm -rf "$WORK_DIR/xposed_stub_classes" "$WORK_DIR/xposed_api_stub.jar"
+  mkdir -p "$WORK_DIR/xposed_stub_classes"
+  mapfile -t XPOSED_SRCS < <(find "$ROOT_DIR/android/xposed-api/src/main/java" -name "*.java")
+  javac --release 17 -d "$WORK_DIR/xposed_stub_classes" "${XPOSED_SRCS[@]}"
+  jar cf "$WORK_DIR/xposed_api_stub.jar" -C "$WORK_DIR/xposed_stub_classes" .
+  XPOSED_CP=":$WORK_DIR/xposed_api_stub.jar"
+  XPOSED_D8_LIB=(--lib "$WORK_DIR/xposed_api_stub.jar")
+fi
 mapfile -t JAVA_SRCS < <(find "$ROOT_DIR/android/app/src/main/java" "$WORK_DIR/gen" -name "*.java")
-javac --release 17 -cp "$PLATFORM_JAR" -d "$WORK_DIR/classes" "${JAVA_SRCS[@]}"
+javac --release 17 -cp "$PLATFORM_JAR$XPOSED_CP" -d "$WORK_DIR/classes" "${JAVA_SRCS[@]}"
 
 echo "[4/6] Dexing with d8..."
-"$BUILD_TOOLS/d8" --min-api 26 --lib "$PLATFORM_JAR" --output "$WORK_DIR/dex" $(find "$WORK_DIR/classes" -name "*.class")
+"$BUILD_TOOLS/d8" --min-api 26 --lib "$PLATFORM_JAR" "${XPOSED_D8_LIB[@]}" --output "$WORK_DIR/dex" $(find "$WORK_DIR/classes" -name "*.class")
 
 echo "[5/6] Packaging APK with native arm64-v8a library..."
 cp "$WORK_DIR/base.apk" "$WORK_DIR/unaligned.apk"
