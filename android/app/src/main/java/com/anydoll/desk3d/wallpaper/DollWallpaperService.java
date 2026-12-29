@@ -448,6 +448,7 @@ public final class DollWallpaperService extends WallpaperService {
                             opts.stockingDenier, opts.stockingStyle,
                             opts.stockingLeft, opts.stockingRight);
                     engine.setGarmentPeel(opts.outerPeel, opts.skirtPeel);
+                    engine.presetStockingTears(opts.stockingTearPreset);
                 }
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);

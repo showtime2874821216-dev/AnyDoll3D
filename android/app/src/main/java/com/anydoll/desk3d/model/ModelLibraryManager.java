@@ -165,10 +165,11 @@ public final class ModelLibraryManager {
         public float stockingRight = 0.98f;
         public float outerPeel = 0.0f;
         public float skirtPeel = 0.0f;
+        public int stockingTearPreset = 0;
     }
 
     public static final float[][] STOCKING_PRESET_RGB = {
-            {0.06f, 0.055f, 0.065f}, /* 黑丝 */
+            {0.075f, 0.065f, 0.080f}, /* 黑丝 (线性空间纯黑暖丝光) */
             {0.93f, 0.77f, 0.69f},   /* 肉丝 */
             {0.96f, 0.95f, 0.97f},   /* 白丝 */
             {0.36f, 0.36f, 0.40f},   /* 灰丝 */
@@ -223,6 +224,7 @@ public final class ModelLibraryManager {
         o.stockingRight = p.getFloat("stocking_right", 0.98f);
         o.outerPeel = p.getFloat("outer_peel", 0.0f);
         o.skirtPeel = p.getFloat("skirt_peel", 0.0f);
+        o.stockingTearPreset = p.getInt("stocking_tear_preset", 0);
         return o;
     }
 
@@ -264,6 +266,7 @@ public final class ModelLibraryManager {
                 .putFloat("stocking_right", o.stockingRight)
                 .putFloat("outer_peel", o.outerPeel)
                 .putFloat("skirt_peel", o.skirtPeel)
+                .putInt("stocking_tear_preset", o.stockingTearPreset)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

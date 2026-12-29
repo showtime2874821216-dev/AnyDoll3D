@@ -513,4 +513,33 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetGarmentPeel(
     return arr;
 }
 
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeTearStocking(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
+    (void)env; (void)cls;
+    return (jint)anydoll_tear_stocking(eng(h), nx, ny, dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeClearStockingTears(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_clear_stocking_tears(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePresetStockingTears(
+        JNIEnv *env, jclass cls, jlong h, jint preset) {
+    (void)env; (void)cls;
+    anydoll_preset_stocking_tears(eng(h), preset);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingTearCount(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return (jint)anydoll_stocking_tear_count(eng(h));
+}
+
 #endif /* __ANDROID__ */

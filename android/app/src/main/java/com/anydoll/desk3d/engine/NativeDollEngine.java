@@ -242,6 +242,18 @@ public final class NativeDollEngine {
         return handle != 0L && data != null && nativeImportPose(handle, data);
     }
 
+    public synchronized int tearStocking(float nx, float ny, float dx, float dy) {
+        return handle != 0 ? nativeTearStocking(handle, nx, ny, dx, dy) : 0;
+    }
+    public synchronized void clearStockingTears() {
+        if (handle != 0) nativeClearStockingTears(handle);
+    }
+    public synchronized void presetStockingTears(int preset) {
+        if (handle != 0) nativePresetStockingTears(handle, preset);
+    }
+    public synchronized int getStockingTearCount() {
+        return handle != 0 ? nativeStockingTearCount(handle) : 0;
+    }
     public synchronized int peelDrag(float nx, float ny, float dx, float dy) {
         return handle != 0 ? nativePeelDrag(handle, nx, ny, dx, dy) : 0;
     }
@@ -688,6 +700,10 @@ public final class NativeDollEngine {
     private static native void nativeClearDirectPose(long h);
     private static native float[] nativeExportPose(long h);
     private static native boolean nativeImportPose(long h, float[] data);
+    private static native int nativeTearStocking(long h, float nx, float ny, float dx, float dy);
+    private static native void nativeClearStockingTears(long h);
+    private static native void nativePresetStockingTears(long h, int preset);
+    private static native int nativeStockingTearCount(long h);
     private static native int nativePeelDrag(long h, float nx, float ny, float dx, float dy);
     private static native void nativeSetStocking(long h, boolean enabled, float r, float g, float b,
                                                  float denier, int style, float leftLvl, float rightLvl);

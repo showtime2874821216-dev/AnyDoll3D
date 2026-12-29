@@ -128,6 +128,10 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void clearDirectPose() { engine.clearDirectPose(); }
     public float[] exportPose() { return engine.exportPose(); }
     public boolean importPose(float[] data) { return engine.importPose(data); }
+    public int tearStocking(float nx, float ny, float dx, float dy) { return engine.tearStocking(nx, ny, dx, dy); }
+    public void clearStockingTears() { engine.clearStockingTears(); }
+    public void presetStockingTears(int preset) { engine.presetStockingTears(preset); }
+    public int getStockingTearCount() { return engine.getStockingTearCount(); }
     public int peelDrag(float nx, float ny, float dx, float dy) { return engine.peelDrag(nx, ny, dx, dy); }
     public void setStocking(boolean enabled, float r, float g, float b,
                             float denier, int style, float leftLvl, float rightLvl) {
@@ -355,6 +359,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                             activeOptions.stockingDenier, activeOptions.stockingStyle,
                             activeOptions.stockingLeft, activeOptions.stockingRight);
                     engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
+                    if (activeOptions.stockingTearPreset > 0) engine.presetStockingTears(activeOptions.stockingTearPreset);
                 }
                 if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);

@@ -116,6 +116,9 @@ struct AnyDollEngine {
     int      stocking_style;
     float    stocking_l;
     float    stocking_r;
+    int      stocking_tear_count;
+    float    stocking_tear_pos[12 * 4];
+    float    stocking_tear_cfg[12 * 4];
     float    outer_peel;
     float    skirt_peel;
     float    shoe_pull_acc;
@@ -486,6 +489,8 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         draw_gl_set_stocking(e->robin_gl, e->stocking_on,
                              e->stocking_rgb[0], e->stocking_rgb[1], e->stocking_rgb[2],
                              e->stocking_denier, e->stocking_style, e->stocking_l, e->stocking_r);
+        draw_gl_set_stocking_tears(e->robin_gl, e->stocking_tear_count,
+                                   e->stocking_tear_pos, e->stocking_tear_cfg);
         draw_gl_set_garment_peel(e->robin_gl, e->outer_peel, e->skirt_peel);
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) {
@@ -1736,6 +1741,174 @@ int anydoll_peel_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
 
     e->robin_app.dirty = 1;
     return best_zone;
+}
+
+
+void anydoll_clear_stocking_tears(AnyDollEngine *e) {
+    if (!e) return;
+    e->stocking_tear_count = 0;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+int anydoll_stocking_tear_count(const AnyDollEngine *e) {
+    return e ? e->stocking_tear_count : 0;
+}
+
+void anydoll_preset_stocking_tears(AnyDollEngine *e, int preset) {
+    if (!e) return;
+    if (preset <= 0) {
+        anydoll_clear_stocking_tears(e);
+        return;
+    }
+    e->stocking_on = 1;
+    if (preset == 1) {
+        /* Light artistic tears: left thigh front + right knee/calf run */
+        static const float P[3][4] = {
+            {  0.088f, 0.64f,  0.045f, 0.016f },
+            { -0.088f, 0.46f,  0.042f, 0.014f },
+            {  0.092f, 0.34f,  0.036f, 0.011f }
+        };
+        static const float C[3][4] = {
+            { 0.028f,  0.22f, 0.14f, 1.3f },
+            { 0.024f, -0.18f, 0.16f, 2.7f },
+            { 0.018f,  0.10f, 0.10f, 4.1f }
+        };
+        e->stocking_tear_count = 3;
+        memcpy(e->stocking_tear_pos, P, sizeof(P));
+        memcpy(e->stocking_tear_cfg, C, sizeof(C));
+    } else {
+        /* Heavy battle-damaged multi-tear & long ladders on both legs */
+        static const float P[6][4] = {
+            {  0.090f, 0.67f,  0.048f, 0.024f },
+            {  0.084f, 0.45f,  0.044f, 0.020f },
+            {  0.088f, 0.28f,  0.035f, 0.015f },
+            { -0.090f, 0.62f,  0.048f, 0.022f },
+            { -0.086f, 0.42f,  0.042f, 0.019f },
+            { -0.082f, 0.25f,  0.034f, 0.014f }
+        };
+        static const float C[6][4] = {
+            { 0.042f,  0.28f, 0.22f, 1.1f },
+            { 0.034f, -0.15f, 0.20f, 2.4f },
+            { 0.026f,  0.18f, 0.14f, 3.8f },
+            { 0.038f, -0.25f, 0.24f, 5.2f },
+            { 0.032f,  0.12f, 0.18f, 6.7f },
+            { 0.022f, -0.10f, 0.12f, 8.1f }
+        };
+        e->stocking_tear_count = 6;
+        memcpy(e->stocking_tear_pos, P, sizeof(P));
+        memcpy(e->stocking_tear_cfg, C, sizeof(C));
+    }
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+int anydoll_tear_stocking(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready || !e->robin_app.fr.pose) return 0;
+    if (!e->stocking_on) return 0;
+
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+    float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.40f;
+    float rad = 0.13f * zoom_boost;
+    float r2 = rad * rad;
+
+    int b_lt = robin_find_bone_exact(&e->robin_pk, "Bip001 L Thigh");
+    int b_lc = robin_find_bone_exact(&e->robin_pk, "Bip001 L Calf");
+    int b_lf = robin_find_bone_exact(&e->robin_pk, "Bip001 L Foot");
+    int b_rt = robin_find_bone_exact(&e->robin_pk, "Bip001 R Thigh");
+    int b_rc = robin_find_bone_exact(&e->robin_pk, "Bip001 R Calf");
+    int b_rf = robin_find_bone_exact(&e->robin_pk, "Bip001 R Foot");
+    if (b_lt < 0 || b_lc < 0 || b_lf < 0 || b_rt < 0 || b_rc < 0 || b_rf < 0) return 0;
+
+    float w_lt[16], w_lc[16], w_lf[16], w_rt[16], w_rc[16], w_rf[16];
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_lt, w_lt);
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_lc, w_lc);
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_lf, w_lf);
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_rt, w_rt);
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_rc, w_rc);
+    body_bone_world(&e->robin_pk, &e->robin_app.fr, b_rf, w_rf);
+
+    /* Sample 2 segments x 8 heights per leg to find exact closest rest-pose leg coordinate */
+    const float *segs[4][2] = {
+        { w_lt + 12, w_lc + 12 }, /* L Thigh -> L Calf (rest y 0.80 -> 0.44) */
+        { w_lc + 12, w_lf + 12 }, /* L Calf  -> L Foot (rest y 0.44 -> 0.12) */
+        { w_rt + 12, w_rc + 12 }, /* R Thigh -> R Calf */
+        { w_rc + 12, w_rf + 12 }  /* R Calf  -> R Foot */
+    };
+    const float seg_y[4][2] = {
+        { 0.82f, 0.44f }, { 0.44f, 0.11f },
+        { 0.82f, 0.44f }, { 0.44f, 0.11f }
+    };
+    const float seg_x[4] = { 0.088f, 0.084f, -0.088f, -0.084f };
+
+    int hit = 0;
+    float best_d2 = r2;
+    float best_rx = 0.0f, best_ry = 0.5f, best_rz = 0.04f;
+    for (int s = 0; s < 4; s++) {
+        for (int k = 0; k <= 8; k++) {
+            float u = (float)k / 8.0f;
+            float wp[3] = {
+                segs[s][0][0] + (segs[s][1][0] - segs[s][0][0]) * u,
+                segs[s][0][1] + (segs[s][1][1] - segs[s][0][1]) * u,
+                segs[s][0][2] + (segs[s][1][2] - segs[s][0][2]) * u
+            };
+            float sx, sy;
+            if (!project_robin_point(&e->robin_app.view, asp, wp, &sx, &sy)) continue;
+            float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+            float d2 = ddx * ddx + ddy * ddy;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                hit = (s < 2) ? 1 : 2;
+                best_rx = seg_x[s];
+                best_ry = seg_y[s][0] + (seg_y[s][1] - seg_y[s][0]) * u;
+                /* Determine front vs back side from camera view vector */
+                float cam_z = e->robin_app.view.cam[14];
+                float rad_leg = 0.032f + 0.022f * um_clampf((best_ry - 0.15f) / 0.65f, 0.0f, 1.0f);
+                best_rz = (cam_z >= 0.0f) ? rad_leg : -rad_leg;
+            }
+        }
+    }
+    if (!hit) return 0;
+
+    /* Respect current stocking stop height on that leg */
+    float top_y = ((hit == 1) ? e->stocking_l : e->stocking_r) * 0.94f;
+    if (best_ry > top_y) return 0;
+
+    float dmag = sqrtf(dx_px * dx_px + dy_px * dy_px);
+    float ang = (dmag > 1.0f) ? atan2f(dx_px, -dy_px) * 0.45f : 0.12f;
+
+    /* Check if near an existing tear: widen it & pull longer vertical run/ladder */
+    for (int i = 0; i < e->stocking_tear_count; i++) {
+        float *tp = e->stocking_tear_pos + 4 * i;
+        float *tc = e->stocking_tear_cfg + 4 * i;
+        float ex = tp[0] - best_rx, ey = tp[1] - best_ry, ez = tp[2] - best_rz;
+        if (ex * ex + ey * ey + ez * ez < 0.065f * 0.065f) {
+            float grow = um_clampf(dmag * 0.00055f, 0.0012f, 0.008f);
+            tp[3] = um_clampf(tp[3] + grow * 0.65f, 0.010f, 0.044f);
+            tc[0] = um_clampf(tc[0] + grow * 1.15f, 0.016f, 0.078f);
+            tc[2] = um_clampf(tc[2] + grow * 3.80f, 0.050f, 0.300f);
+            e->robin_app.dirty = 1;
+            return hit;
+        }
+    }
+
+    int idx = e->stocking_tear_count;
+    if (idx >= 12) {
+        /* Shift oldest tear out */
+        memmove(e->stocking_tear_pos, e->stocking_tear_pos + 4, 11 * 4 * sizeof(float));
+        memmove(e->stocking_tear_cfg, e->stocking_tear_cfg + 4, 11 * 4 * sizeof(float));
+        idx = 11;
+    } else {
+        e->stocking_tear_count++;
+    }
+    e->stocking_tear_pos[4 * idx + 0] = best_rx;
+    e->stocking_tear_pos[4 * idx + 1] = best_ry;
+    e->stocking_tear_pos[4 * idx + 2] = best_rz;
+    e->stocking_tear_pos[4 * idx + 3] = 0.014f;
+    e->stocking_tear_cfg[4 * idx + 0] = 0.024f;
+    e->stocking_tear_cfg[4 * idx + 1] = ang;
+    e->stocking_tear_cfg[4 * idx + 2] = 0.085f;
+    e->stocking_tear_cfg[4 * idx + 3] = (float)(idx + 1) * 1.73f + best_ry * 13.0f;
+    e->robin_app.dirty = 1;
+    return hit;
 }
 
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {

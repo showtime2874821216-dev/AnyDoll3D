@@ -46,6 +46,7 @@ void draw_gl_set_soft_body(DrawGL *d, const RobinSoftBodyState *state);
 void draw_gl_set_stocking(DrawGL *d, int enabled, float r, float g, float b,
                           float denier, int style, float left_lvl, float right_lvl);
 void draw_gl_set_garment_peel(DrawGL *d, float outer_peel, float skirt_peel);
+void draw_gl_set_stocking_tears(DrawGL *d, int count, const float *pos4, const float *cfg4);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

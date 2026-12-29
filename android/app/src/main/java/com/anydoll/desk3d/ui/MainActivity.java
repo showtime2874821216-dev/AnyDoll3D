@@ -88,8 +88,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
     private TextView poseMoveBtn, poseRotateBtn;
     private LinearLayout topBar, modeRow, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
-    private TextView interactTouchBtn, interactPeelBtn, interactHintLabel;
-    private boolean peelSubMode = false;
+    private TextView interactTouchBtn, interactPeelBtn, interactTearBtn, interactHintLabel;
+    private static final int INTERACT_SUB_TOUCH = 0;
+    private static final int INTERACT_SUB_PEEL  = 1;
+    private static final int INTERACT_SUB_TEAR  = 2;
+    private int interactSubMode = INTERACT_SUB_TOUCH;
     private TextView sheetTitle;
 
     private int interactMode = MODE_CAMERA;
@@ -311,18 +314,31 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (save) ModelLibraryManager.saveOptions(this, options);
     }
 
-    private void setPeelSubMode(boolean peel) {
-        peelSubMode = peel;
-        if (interactTouchBtn != null) styleSegBtn(interactTouchBtn, !peel);
-        if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, peel);
-        if (interactHintLabel != null) {
-            interactHintLabel.setText(peel
-                    ? "🤏 捏住上衣上滑脱下 · 捏住裙摆/左右腿丝袜下滑脱到任意位置松手即停"
-                    : "✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
+    private void setInteractSubMode(int sub) {
+        interactSubMode = sub;
+        if (interactTouchBtn != null) styleSegBtn(interactTouchBtn, sub == INTERACT_SUB_TOUCH);
+        if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, sub == INTERACT_SUB_PEEL);
+        if (interactTearBtn != null) styleSegBtn(interactTearBtn, sub == INTERACT_SUB_TEAR);
+        if (sub == INTERACT_SUB_TEAR && !options.stockingOn) {
+            options.stockingOn = true;
+            if (options.stockingLeft < 0.1f && options.stockingRight < 0.1f) {
+                options.stockingLeft = 0.98f;
+                options.stockingRight = 0.98f;
+            }
+            syncStockingToEngine(true);
         }
-        showFeedback(peel
-                ? "🤏 已切换【手动捏脱】：上下拖动上衣/裙摆/丝袜可停在任意位置"
-                : "✨ 已切换【物理轻触】：拖动触发头发裙摆与身体软体物理");
+        if (interactHintLabel != null) {
+            if (sub == INTERACT_SUB_PEEL) {
+                interactHintLabel.setText("🤏 捏住上衣上滑脱下 · 捏住裙摆/左右腿丝袜下滑脱到任意位置松手即停");
+            } else if (sub == INTERACT_SUB_TEAR) {
+                interactHintLabel.setText("✂️ 直接在双腿丝袜上划动即可实时撕破破洞并拉出真实抽丝纹路");
+            } else {
+                interactHintLabel.setText("✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
+            }
+        }
+        if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
+        else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【撕破丝袜】：在腿部划动实时撕裂并拉出抽丝");
+        else showFeedback("✨ 已切换【物理轻触】：拖动触发头发裙摆与身体软体物理");
     }
 
     private LinearLayout buildInteractMicroBar() {
@@ -341,18 +357,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
 
-        interactTouchBtn = makeSegBtn("✨ 物理轻触", true);
-        interactPeelBtn = makeSegBtn("🤏 手动捏脱", false);
-        interactTouchBtn.setOnClickListener(v -> setPeelSubMode(false));
-        interactPeelBtn.setOnClickListener(v -> setPeelSubMode(true));
+        interactTouchBtn = makeSegBtn("✨ 轻触", true);
+        interactPeelBtn = makeSegBtn("🤏 捏脱", false);
+        interactTearBtn = makeSegBtn("✂️ 撕袜", false);
+        interactTouchBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TOUCH));
+        interactPeelBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_PEEL));
+        interactTearBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TEAR));
 
-        TextView stBtn = makeChip("🧦 丝袜", 0xFFC7337B, 0xFFFFFFFF);
-        stBtn.setOnClickListener(v -> toggleSheet(SHEET_STOCKING));
-
-        TextView rstBtn = makeChip("↺ 穿戴复原", 0xFF28375E, 0xFFEAF2FF);
+        TextView rstBtn = makeChip("↺ 复原", 0xFF28375E, 0xFFEAF2FF);
         rstBtn.setOnClickListener(v -> {
             options.outerPeel = 0f;
             options.skirtPeel = 0f;
+            options.stockingTearPreset = 0;
             if (options.stockingOn) {
                 options.stockingLeft = 0.98f;
                 options.stockingRight = 0.98f;
@@ -361,15 +377,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
             options.hideSkirt = false;
             options.hideShoes = false;
             renderer.resetParts();
+            renderer.clearStockingTears();
             syncStockingToEngine(true);
-            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜位置");
+            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜（含撕裂缝补）");
         });
 
         row.addView(interactTouchBtn);
         row.addView(interactPeelBtn);
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(6), 1);
+        row.addView(interactTearBtn);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(4), 1);
         row.addView(new View(this), gap);
-        row.addView(stBtn);
         row.addView(rstBtn);
         box.addView(row);
         return box;
@@ -802,11 +819,55 @@ public final class MainActivity extends Activity implements SensorEventListener 
             peelBtn.setOnClickListener(v -> {
                 toggleSheet(SHEET_NONE);
                 setInteractMode(MODE_INTERACT);
-                setPeelSubMode(true);
+                setInteractSubMode(INTERACT_SUB_PEEL);
             });
             topRow.addView(swBtn);
             topRow.addView(peelBtn);
-            addBottomMargin(sheetBody, topRow, dp(8));
+            addBottomMargin(sheetBody, topRow, dp(6));
+
+            /* Real-Time Tear / Ladder Lab Row */
+            LinearLayout tearRow = new LinearLayout(this);
+            tearRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView tearModeBtn = makeChip("✂️ 手动撕破", 0xFFD9386A, 0xFFFFFFFF);
+            tearModeBtn.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                setInteractMode(MODE_INTERACT);
+                setInteractSubMode(INTERACT_SUB_TEAR);
+            });
+            TextView tearP1 = makeChip("⚡ 轻度战损", 0xFF3A2454, 0xFFFFD6EC);
+            tearP1.setOnClickListener(v -> {
+                options.stockingOn = true;
+                options.stockingTearPreset = 1;
+                renderer.presetStockingTears(1);
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("⚡ 已应用轻度战损撕裂与抽丝");
+            });
+            TextView tearP2 = makeChip("💥 深度撕裂", 0xFF4A1D3D, 0xFFFFD6EC);
+            tearP2.setOnClickListener(v -> {
+                options.stockingOn = true;
+                options.stockingTearPreset = 2;
+                renderer.presetStockingTears(2);
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("💥 已应用双腿深度撕裂与长抽丝");
+            });
+            TextView tearFix = makeChip("🧵 缝补复原", 0xFF1A3A52, 0xFFEAF2FF);
+            tearFix.setOnClickListener(v -> {
+                options.stockingTearPreset = 0;
+                renderer.clearStockingTears();
+                ModelLibraryManager.saveOptions(this, options);
+                refreshSheetContent();
+                showFeedback("🧵 已缝补复原全部丝袜撕裂与抽丝");
+            });
+            HorizontalScrollView tHs = new HorizontalScrollView(this);
+            tHs.setHorizontalScrollBarEnabled(false);
+            tearRow.addView(tearModeBtn);
+            tearRow.addView(tearP1);
+            tearRow.addView(tearP2);
+            tearRow.addView(tearFix);
+            tHs.addView(tearRow);
+            addBottomMargin(sheetBody, tHs, dp(8));
 
             /* Quick Wear / Pull-Off Presets */
             HorizontalScrollView qHs = new HorizontalScrollView(this);
@@ -1194,7 +1255,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
                     gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 } else if (interactMode == MODE_INTERACT) {
-                    if (peelSubMode) {
+                    if (interactSubMode == INTERACT_SUB_TEAR) {
+                        int leg = renderer.tearStocking(nx, ny, dx, dy);
+                        if (leg != 0) {
+                            gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                            int tc = renderer.getStockingTearCount();
+                            showFeedback((leg == 1 ? "✂️ 撕裂左腿丝袜" : "✂️ 撕裂右腿丝袜") + "（共 " + tc + " 处破洞/抽丝）");
+                        }
+                    } else if (interactSubMode == INTERACT_SUB_PEEL) {
                         /* Continuous Pinch-and-Peel for Top, Skirt, Left/Right Stockings, Shoes */
                         int zone = renderer.peelDrag(nx, ny, dx, dy);
                         if (zone != 0) {
@@ -1268,7 +1336,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 }
                 return true;
             }
-            if (interactMode == MODE_INTERACT && peelSubMode && movedMuch) {
+            if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_PEEL && movedMuch) {
                 ModelLibraryManager.saveOptions(this, options);
             }
             long dur = System.currentTimeMillis() - downTimeMs;
