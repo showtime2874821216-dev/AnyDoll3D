@@ -378,8 +378,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
         "layout(location=2) in vec3 a_rest;\n"
-        "layout(location=3) in vec2 a_uv;\n"
-        "layout(location=4) in float a_blush;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
@@ -387,53 +385,56 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 n0 = normalize(v_wn);\n"
         "    vec3 t0 = abs(n0.y) < 0.99 ? normalize(cross(vec3(0.0, 1.0, 0.0), n0)) : normalize(cross(vec3(1.0, 0.0, 0.0), n0));\n"
         "    v_wt = vec4(t0, 1.0);\n"
-        "    v_uv = vec4(a_uv, a_blush, 0.0);\n"
+        "    v_uv = vec4(a_rest.xy, 1.0, 0.0);\n"
         "    v_misc = vec4(a_rest, 1.0);\n"
         "    v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
     static const char *const FS_BARE_BODY =
         "void main() {\n"
-        "    /* Sample Robin_Body_Map1_D at original porcelain skin texel (0.318, 0.728)\n"
-        "     * so bare-body skin matches Robin's native neck/face/limb skin tone with\n"
-        "     * zero thigh horizontal band artifacts. */\n"
+        "    /* Sample Robin_Body_Map1_D at clean porcelain skin texel (0.318, 0.728)\n"
+        "     * (zero native thigh horizontal band) + Native-matched anime knee blush,\n"
+        "     * paired side-patella creases, popliteal fold & silky side-leg shading. */\n"
         "    vec3 alb = textureLod(t_main, vec2(0.318, 0.728), 0.0).rgb * m_color.rgb;\n"
-        "    /* Native-matched anime knee blush, paired side-patella creases & popliteal fold\n"
-        "     * evaluated in morphed rest-pose space (v_misc.xyz) so details track every pose. */\n"
         "    vec3 rp = v_misc.xyz;\n"
         "    float ax = abs(rp.x);\n"
-        "    float leg_env = smoothstep(0.36, 0.42, rp.y) * (1.0 - smoothstep(0.57, 0.63, rp.y)) * smoothstep(0.025, 0.055, ax);\n"
-        "    if (leg_env > 0.001) {\n"
-        "        /* Morphed knee center (L/R mirrored): cx ~= 0.095, cz ~= 0.015 at y=0.495 */\n"
-        "        float k_cx = mix(0.104, 0.092, smoothstep(0.42, 0.56, rp.y));\n"
+        "    /* Subtle warm-lavender leg edge contour wrap matching Native 452681.jpg */\n"
+        "    float leg_zone = smoothstep(0.14, 0.24, rp.y) * (1.0 - smoothstep(0.76, 0.86, rp.y)) * smoothstep(0.015, 0.045, ax);\n"
+        "    vec3 npert = safe_norm(v_wn);\n"
+        "    vec3 V = safe_norm(g_camw[3].xyz - v_wpos);\n"
+        "    float ndv = clamp(abs(dot(npert, V)), 0.0, 1.0);\n"
+        "    float rim_wrap = pow(1.0 - ndv, 2.15) * leg_zone;\n"
+        "    alb = mix(alb, alb * vec3(0.90, 0.81, 0.86), rim_wrap * 0.30);\n"
+        "    /* Clearly visible Native-matched knee creases & blush in morphed rest space */\n"
+        "    float knee_env = smoothstep(0.37, 0.42, rp.y) * (1.0 - smoothstep(0.57, 0.62, rp.y)) * smoothstep(0.025, 0.055, ax);\n"
+        "    if (knee_env > 0.001) {\n"
+        "        float k_cx = mix(0.104, 0.094, smoothstep(0.42, 0.56, rp.y));\n"
         "        float k_cz = mix(0.002, 0.022, smoothstep(0.42, 0.56, rp.y));\n"
         "        float kx = (ax - k_cx) / 0.032;\n"
         "        float ky = (rp.y - 0.496) / 0.052;\n"
-        "        float kz = (rp.z - k_cz) / 0.042;\n"
-        "        float front = smoothstep(0.02, 0.42, kz);\n"
-        "        float back  = smoothstep(0.05, 0.48, -kz);\n"
-        "        /* 1. Soft warm-rosy patella blush (matches native Robin knee warmth) */\n"
-        "        float k_blush = exp(-(kx * kx * 0.55 + ky * ky * 0.85)) * front * leg_env;\n"
-        "        alb = mix(alb, alb * vec3(1.035, 0.905, 0.918), k_blush * 0.46);\n"
-        "        /* 2. Paired curved vertical side-patella dimple/crease shadows */\n"
+        "        float kz = (rp.z - k_cz) / 0.038;\n"
+        "        float front = smoothstep(0.0, 0.38, kz);\n"
+        "        float back  = smoothstep(0.0, 0.42, -kz);\n"
+        "        /* 1. Soft warm peach-rose patella blush */\n"
+        "        float k_blush = exp(-(kx * kx * 0.52 + ky * ky * 0.82)) * front * knee_env;\n"
+        "        alb = mix(alb, alb * vec3(1.05, 0.85, 0.87), k_blush * 0.58);\n"
+        "        /* 2. Crisp paired curved vertical side-patella creases (matches Native 452681.jpg) */\n"
         "        float curve_x = 0.56 + 0.14 * ky * ky;\n"
-        "        float side_d = abs(abs(kx) - curve_x) / 0.22;\n"
-        "        float side_y = exp(-ky * ky * 2.15);\n"
-        "        float side_crease = exp(-side_d * side_d) * side_y * front * leg_env;\n"
-        "        /* 3. Subtle lower-patella teardrop crease & gentle upper-rim accent */\n"
-        "        float low_dimp = exp(-(kx * kx * 1.65 + (ky + 0.72) * (ky + 0.72) * 5.2)) * front * leg_env;\n"
-        "        float up_rim   = exp(-(kx * kx * 0.95 + (ky - 0.74) * (ky - 0.74) * 6.5)) * front * leg_env;\n"
-        "        /* 4. Back-of-knee (popliteal fossa) soft horizontal crease */\n"
-        "        float back_fold = exp(-(kx * kx * 0.42 + (ky + 0.08) * (ky + 0.08) * 9.5)) * back * leg_env;\n"
-        "        /* Rosy-lavender cool shadow tone matching native anime knee crease shading */\n"
-        "        vec3 crease_tint = alb * vec3(0.915, 0.805, 0.852);\n"
-        "        float crease_w = clamp(side_crease * 0.52 + low_dimp * 0.34 + up_rim * 0.18 + back_fold * 0.42, 0.0, 0.62);\n"
+        "        float side_d = abs(abs(kx) - curve_x) / 0.24;\n"
+        "        float side_y = exp(-ky * ky * 1.95);\n"
+        "        float side_crease = exp(-side_d * side_d) * side_y * front * knee_env;\n"
+        "        /* 3. Lower-patella teardrop shadow & upper-rim crease */\n"
+        "        float low_dimp = exp(-(kx * kx * 1.50 + (ky + 0.70) * (ky + 0.70) * 4.6)) * front * knee_env;\n"
+        "        float up_rim   = exp(-(kx * kx * 0.90 + (ky - 0.72) * (ky - 0.72) * 5.8)) * front * knee_env;\n"
+        "        /* 4. Back-of-knee (popliteal fossa) horizontal fold */\n"
+        "        float back_fold = exp(-(kx * kx * 0.42 + (ky + 0.08) * (ky + 0.08) * 8.5)) * back * knee_env;\n"
+        "        vec3 crease_tint = alb * vec3(0.76, 0.64, 0.72);\n"
+        "        float crease_w = clamp(side_crease * 0.72 + low_dimp * 0.48 + up_rim * 0.24 + back_fold * 0.58, 0.0, 0.78);\n"
         "        alb = mix(alb, crease_tint, crease_w);\n"
-        "        /* Subtle soft center patella sheen lift */\n"
-        "        float k_hi = exp(-(kx * kx * 1.8 + (ky - 0.08) * (ky - 0.08) * 2.4)) * front * leg_env;\n"
-        "        alb *= (1.0 + 0.032 * k_hi);\n"
+        "        /* Subtle luminous patella center highlight */\n"
+        "        float k_hi = exp(-(kx * kx * 2.0 + (ky - 0.08) * (ky - 0.08) * 2.6)) * front * knee_env;\n"
+        "        alb *= (1.0 + 0.055 * k_hi);\n"
         "    }\n"
-        "    vec3 npert = safe_norm(v_wn);\n"
         "    vec3 L = g_light.xyz;\n"
         "    float NdL = dot(npert, L);\n"
         "    const int zi = 2;\n"
@@ -560,10 +561,6 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    c = mix(c, vec2(0.086,  0.025), smoothstep(0.46, 0.58, y));\n"
         "    c = mix(c, vec2(0.086,  0.015), smoothstep(0.58, 0.72, y));\n"
         "    c = mix(c, vec2(0.055,  0.006), smoothstep(0.72, 0.84, y));\n"
-        "    float env_m = smoothstep(0.215, 0.280, y) * (1.0 - smoothstep(0.760, 0.830, y));\n"
-        "    float wt_m = smoothstep(0.495, 0.595, y) * (1.0 - smoothstep(0.755, 0.825, y));\n"
-        "    float dk_m = (y - 0.485) / 0.062;\n"
-        "    c.x += (0.0022 * wt_m + 0.0038 * exp(-dk_m * dk_m)) * env_m;\n"
         "    return c;\n"
         "}\n"
         "/* fabric-tear.vercel.app packedYarnNormal for gathered tear rims & transverse ladder bars */\n"
@@ -2243,12 +2240,21 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
 
     if (draw_body && body_slot) {
+        GLuint bb_vao = d->vao_stock_body ? d->vao_stock_body : body_vao;
+        uint32_t bb_nidx = d->body.n_indices;
+        if (use_lower_body && omit_bare_feet && d->vao_stock_body_lower_no_feet) {
+            bb_vao = d->vao_stock_body_lower_no_feet; bb_nidx = d->n_body_lower_no_feet_idx;
+        } else if (use_lower_body && d->vao_stock_body_lower) {
+            bb_vao = d->vao_stock_body_lower; bb_nidx = d->n_body_lower_idx;
+        } else if (omit_bare_feet && d->vao_stock_body_no_feet) {
+            bb_vao = d->vao_stock_body_no_feet; bb_nidx = d->n_body_no_feet_idx;
+        }
         apply_cull(CULL_BACK);
         bind_slot(d, body_slot, 0);
         glUseProgram(d->prog[P_BARE_BODY]);
         if (d->loc_taps_bare_body >= 0) glUniform1i(d->loc_taps_bare_body, d->profile.shadow_taps);
-        glBindVertexArray(body_vao);
-        glDrawElements(GL_TRIANGLES, (GLsizei)body_nidx, GL_UNSIGNED_INT, (const void *)0);
+        glBindVertexArray(bb_vao);
+        glDrawElements(GL_TRIANGLES, (GLsizei)bb_nidx, GL_UNSIGNED_INT, (const void *)0);
     }
 
     if (d->n_shell_idx > 0) {
