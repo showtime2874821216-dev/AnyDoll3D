@@ -229,7 +229,7 @@ public final class RootWallpaperApplier {
             StringBuilder script = new StringBuilder();
             script.append("set +e\n");
             script.append("for f in /data/system/users/0/wallpaper_lock /data/system/users/0/wallpaper_lock_orig ");
-            script.append("/data/system/users/0/blurWallpaper /data/system/users/0/live_wallpaper_screenshot; do\n");
+            script.append("/data/system/users/0/blurWallpaper /data/system/users/0/blurDarkWallpaper /data/system/users/0/blurLightWallpaper /data/system/users/0/live_wallpaper_screenshot; do\n");
             script.append("  if [ -e \"$f\" ]; then rm -f \"$f\" 2>/dev/null && echo \"REMOVED=$f\"; fi\n");
             script.append("done\n");
             script.append("killall com.android.systemui 2>/dev/null && echo \"SYSTEMUI_REFRESHED=1\"\n");

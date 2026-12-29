@@ -62,6 +62,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static final String VIEW_BLUR_CTRL_IMPL_CLS = "com.hihonor.systemui.magic.blur.HnViewBlurControllerImpl";
     private static final String DYNAMIC_BLUR_ADAPTER_CLS = "com.hihonor.uikit.hnblurswitch.widget.DynamicBlurAdapter";
     private static final String HN_BLUR_SWITCH_CLS = "com.hihonor.uikit.hnblurswitch.widget.HnBlurSwitch";
+    private static final String HN_MATERIAL_MANAGER_CLS = "com.hihonor.uikit.hnmagicsystem.graphics.material.HnMaterialManager";
     private static final String HN_BLUR_VIEW_CLS = "com.hihonor.systemui.magic.blur.HnBlurView";
     private static final String MEDIA_BLUR_CLS = "com.android.magic.blur.MediaWindowBlurView";
 
@@ -86,6 +87,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static final AtomicBoolean sNbvmHooked = new AtomicBoolean(false);
     private static final AtomicBoolean sViewBlurCtrlHooked = new AtomicBoolean(false);
     private static final AtomicBoolean sPinBlurHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sPinMaterialHooked = new AtomicBoolean(false);
 
     private static volatile Context sCachedContext;
     private static volatile long sLastCheckMs;
@@ -98,6 +100,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static volatile int sBpcDiagLogs;
     private static volatile int sNbvmDiagLogs;
     private static volatile int sPinBlurDiagLogs;
+    private static volatile int sPinMatDiagLogs;
     private static volatile int sHnBlurDiagLogs;
     private static volatile boolean sLoggedMediaDiagOnce;
 
@@ -115,6 +118,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         hooked += installBlurParamsConfigHooks(cl);
         hooked += installNotificationBgVmHooks(cl);
         hooked += installPinKeypadBlurHooks(cl);
+        hooked += installPinMaterialHooks(cl);
 
         Class<?> hnBlurCls = loadClassSafe(cl, HN_BLUR_VIEW_CLS);
         sHnBlurClassRef = hnBlurCls;
@@ -128,7 +132,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookMediaWindowBlurView(mediaBlurCls);
         }
 
-        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.72 media live glass + PIN HnBlurSwitch suppression), exactHooks: " + hooked;
+        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.74 media live glass + PIN HnMaterialManager suppression), exactHooks: " + hooked;
         XposedBridge.log(loadedMsg);
         Log.i("AnyDollBlurHook", loadedMsg);
     }
@@ -240,6 +244,9 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                         }
                         if (!sPinBlurHooked.get()) {
                             installPinKeypadBlurHooks(appCl);
+                        }
+                        if (!sPinMaterialHooked.get()) {
+                            installPinMaterialHooks(appCl);
                         }
                     }
 
@@ -409,6 +416,66 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         }
 
         return count;
+    }
+
+    /**
+     * Suppresses the 10 overlapping dark rectangular hardware blur/refraction boxes
+     * on MagicOS 11 PIN keypad buttons (NumPadKey / HnNumberButton) by intercepting
+     * HnMaterialManager.setHnMaterial / setHnMaterials ONLY for PIN keypad views
+     * when AnyDoll3D is active. Non-PIN views (clock, weather, media card, Control Center)
+     * and static wallpapers are completely untouched.
+     */
+    private static int installPinMaterialHooks(ClassLoader cl) {
+        Class<?> matMgrCls = loadClassSafe(cl, HN_MATERIAL_MANAGER_CLS);
+        if (matMgrCls == null || !sPinMaterialHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        XC_MethodHook hook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args == null || param.args.length < 2 || !(param.args[0] instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.args[0];
+                    if (!isPinKeyView(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    Object matArg = param.args[1];
+                    boolean active = isAnyDollActive(v.getContext());
+                    if (sPinMatDiagLogs < 6) {
+                        sPinMatDiagLogs++;
+                        String methodName = (param.method != null) ? param.method.getName() : "setHnMaterial";
+                        XposedBridge.log(TAG + "HnMaterialManager." + methodName
+                                + " on " + v.getClass().getSimpleName()
+                                + ", mat=" + describeMaterialArg(matArg)
+                                + ", active=" + active);
+                    }
+                    if (active && matArg != null) {
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        int count = 0;
+        count += hookMethodAlongHierarchy(matMgrCls, "setHnMaterial", hook);
+        count += hookMethodAlongHierarchy(matMgrCls, "setHnMaterials", hook);
+        return count;
+    }
+
+    private static String describeMaterialArg(Object matArg) {
+        if (matArg == null) {
+            return "null";
+        }
+        if (matArg.getClass().isArray()) {
+            int len = java.lang.reflect.Array.getLength(matArg);
+            Object first = (len > 0) ? java.lang.reflect.Array.get(matArg, 0) : null;
+            return matArg.getClass().getSimpleName() + "[len=" + len
+                    + ",first=" + (first != null ? first.getClass().getSimpleName() : "null") + "]";
+        }
+        return matArg.getClass().getSimpleName();
     }
 
     private static boolean isPinKeyView(Object obj) {

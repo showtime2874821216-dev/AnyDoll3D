@@ -53,8 +53,8 @@ fi
   --java "$WORK_DIR/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 55 \
-  --version-name "3.9.73" \
+  --version-code 56 \
+  --version-name "3.9.74" \
   "${ASSETS_ARGS[@]}" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res_compiled/res.zip"
