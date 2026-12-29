@@ -31,23 +31,24 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  * and resolves actual declaring classes along inheritance hierarchies so hook
  * counts are exact and inherited methods are never silently missed.
  *
- * Targets (v3.9.71):
+ * Targets (v3.9.72):
  * 1) KeyguardWallpaper + BokehDrawable:
  *    - Recognize AnyDoll3D as dynamic lockscreen wallpaper & transparent bg.
  *    - Cut off frozen static wallpaper blur bitmap at the source
  *      (getCurrentBlurBitmapForBg / getBlurForTextBitmap -> null) when AnyDoll3D
- *      is active so Liquid Glass materials never sample a frozen skirt frame.
+ *      is active so lockscreen media card Liquid Glass renders clear over live 3D.
  * 2) HnViewBlurControllerImpl.blurWallpaperBitmap:
- *    - Skip pushing stale static wallpaper blur bitmaps to lockscreen card
- *      hardware blur renderers when AnyDoll3D is active.
+ *    - Skip pushing stale static wallpaper blur bitmaps when AnyDoll3D is active.
  * 3) BlurParametersConfig.initBulrParams + NotificationBackgroundViewModel.turnOnViewBlur:
  *    - Track lockscreen (isKeyguard=true) blur configs; intercept turnOnViewBlur
- *      on lockscreen cards (including the lockscreen media card) when AnyDoll3D
- *      is active, skipping hardware Liquid Glass static-bitmap attachment and
- *      applying a subtle rounded translucent dark scrim (#4D121626) so live 3D
- *      Robin penetrates cleanly while white media controls remain legible.
- *    - Restores original background automatically when unlocked (shade / CC).
- * 4) HnBlurView + MediaWindowBlurView (secondary fallback paths).
+ *      on lockscreen cards when AnyDoll3D is active.
+ * 4) DynamicBlurAdapter + HnBlurSwitch (PIN Keypad 10 overlapping dark squares):
+ *    - Intercept setViewBlurEnable(true) -> false, setBlurMaskColorAlpha -> 0f,
+ *      and setCustomizeBlurMaskColor -> 0 ONLY on NumPadKey / HnNumberButton views
+ *      when AnyDoll3D is active, letting Honor's own DISABLE_HNBLURPARAMETERSEX
+ *      path cleanly strip the expanded rectangular hardware blur box while keeping
+ *      the crisp circular button rings and digits intact.
+ * 5) HnBlurView + MediaWindowBlurView (secondary fallback paths).
  */
 public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage {
     private static final String TAG = "[AnyDoll3D-MagicOSBlur] ";
@@ -59,6 +60,8 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static final String BPC_CLS = "com.hihonor.systemui.magic.blur.BlurParametersConfig";
     private static final String NBVM_CLS = "com.android.magic.blur.NotificationBackgroundViewModel";
     private static final String VIEW_BLUR_CTRL_IMPL_CLS = "com.hihonor.systemui.magic.blur.HnViewBlurControllerImpl";
+    private static final String DYNAMIC_BLUR_ADAPTER_CLS = "com.hihonor.uikit.hnblurswitch.widget.DynamicBlurAdapter";
+    private static final String HN_BLUR_SWITCH_CLS = "com.hihonor.uikit.hnblurswitch.widget.HnBlurSwitch";
     private static final String HN_BLUR_VIEW_CLS = "com.hihonor.systemui.magic.blur.HnBlurView";
     private static final String MEDIA_BLUR_CLS = "com.android.magic.blur.MediaWindowBlurView";
 
@@ -82,6 +85,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static final AtomicBoolean sBpcHooked = new AtomicBoolean(false);
     private static final AtomicBoolean sNbvmHooked = new AtomicBoolean(false);
     private static final AtomicBoolean sViewBlurCtrlHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sPinBlurHooked = new AtomicBoolean(false);
 
     private static volatile Context sCachedContext;
     private static volatile long sLastCheckMs;
@@ -93,6 +97,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static volatile int sCtrlSkipLogs;
     private static volatile int sBpcDiagLogs;
     private static volatile int sNbvmDiagLogs;
+    private static volatile int sPinBlurDiagLogs;
     private static volatile int sHnBlurDiagLogs;
     private static volatile boolean sLoggedMediaDiagOnce;
 
@@ -109,6 +114,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         hooked += installViewBlurControllerHooks(cl);
         hooked += installBlurParamsConfigHooks(cl);
         hooked += installNotificationBgVmHooks(cl);
+        hooked += installPinKeypadBlurHooks(cl);
 
         Class<?> hnBlurCls = loadClassSafe(cl, HN_BLUR_VIEW_CLS);
         sHnBlurClassRef = hnBlurCls;
@@ -122,7 +128,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookMediaWindowBlurView(mediaBlurCls);
         }
 
-        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.71 LiquidGlass bitmap cutoff + turnOnViewBlur pass-through), exactHooks: " + hooked;
+        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.72 media live glass + PIN HnBlurSwitch suppression), exactHooks: " + hooked;
         XposedBridge.log(loadedMsg);
         Log.i("AnyDollBlurHook", loadedMsg);
     }
@@ -218,7 +224,6 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                     if (cfg == null) {
                         return;
                     }
-                    /* Deferred app-CL hook installation if handleLoadPackage raced classloader init */
                     ClassLoader appCl = cfg.getClass().getClassLoader();
                     if (appCl != null) {
                         if (!sKgWallpaperHooked.get()) {
@@ -232,6 +237,9 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                         }
                         if (!sNbvmHooked.get()) {
                             installNotificationBgVmHooks(appCl);
+                        }
+                        if (!sPinBlurHooked.get()) {
+                            installPinKeypadBlurHooks(appCl);
                         }
                     }
 
@@ -297,6 +305,150 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                 }
             }
         });
+    }
+
+    /**
+     * Suppresses the 10 overlapping rectangular hardware blur boxes on MagicOS 11
+     * PIN keypad buttons (NumPadKey / HnNumberButton) by forcing DynamicBlurAdapter
+     * and HnBlurSwitch to disable blur (applying Honor's DISABLE_HNBLURPARAMETERSEX
+     * path) and zeroing blur mask color/alpha ONLY for PIN keypad views when
+     * AnyDoll3D is active.
+     */
+    private static int installPinKeypadBlurHooks(ClassLoader cl) {
+        Class<?> adapterCls = loadClassSafe(cl, DYNAMIC_BLUR_ADAPTER_CLS);
+        Class<?> switchCls = loadClassSafe(cl, HN_BLUR_SWITCH_CLS);
+        if ((adapterCls == null && switchCls == null) || !sPinBlurHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        int count = 0;
+
+        if (adapterCls != null) {
+            count += hookMethodAlongHierarchy(adapterCls, "setViewBlurEnable", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.thisObject == null || param.args == null || param.args.length == 0) {
+                            return;
+                        }
+                        Object targetView = getFieldSafe(param.thisObject, "mBlurView");
+                        boolean isPin = isPinKeyView(targetView);
+                        Context ctx = extractContext(targetView != null ? targetView : param.thisObject);
+                        boolean active = isAnyDollActive(ctx);
+                        if (isPin && sPinBlurDiagLogs < 4) {
+                            sPinBlurDiagLogs++;
+                            XposedBridge.log(TAG + "DynamicBlurAdapter.setViewBlurEnable(" + param.args[0]
+                                    + ") on " + (targetView != null ? targetView.getClass().getSimpleName() : "null")
+                                    + ", active=" + active);
+                        }
+                        if (isPin && active && Boolean.TRUE.equals(param.args[0])) {
+                            param.args[0] = Boolean.FALSE;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        if (switchCls != null) {
+            count += hookMethodAlongHierarchy(switchCls, "setViewBlurEnable", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.thisObject == null || param.args == null || param.args.length == 0) {
+                            return;
+                        }
+                        Object targetView = getFieldSafe(param.thisObject, "mBlurView");
+                        boolean isPin = isPinKeyView(targetView);
+                        Context ctx = extractContext(targetView != null ? targetView : param.thisObject);
+                        boolean active = isAnyDollActive(ctx);
+                        if (isPin && sPinBlurDiagLogs < 4) {
+                            sPinBlurDiagLogs++;
+                            XposedBridge.log(TAG + "HnBlurSwitch.setViewBlurEnable(" + param.args[0]
+                                    + ") on " + (targetView != null ? targetView.getClass().getSimpleName() : "null")
+                                    + ", active=" + active);
+                        }
+                        if (isPin && active && Boolean.TRUE.equals(param.args[0])) {
+                            param.args[0] = Boolean.FALSE;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+
+            count += hookMethodAlongHierarchy(switchCls, "setBlurMaskColorAlpha", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.thisObject == null || param.args == null || param.args.length == 0) {
+                            return;
+                        }
+                        Object targetView = getFieldSafe(param.thisObject, "mBlurView");
+                        if (isPinKeyView(targetView) && isAnyDollActive(extractContext(targetView))) {
+                            param.args[0] = Float.valueOf(0f);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+
+            count += hookMethodAlongHierarchy(switchCls, "setCustomizeBlurMaskColor", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.thisObject == null || param.args == null || param.args.length == 0) {
+                            return;
+                        }
+                        Object targetView = getFieldSafe(param.thisObject, "mBlurView");
+                        if (isPinKeyView(targetView) && isAnyDollActive(extractContext(targetView))) {
+                            param.args[0] = Integer.valueOf(0);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        return count;
+    }
+
+    private static boolean isPinKeyView(Object obj) {
+        if (obj == null) {
+            return false;
+        }
+        Class<?> c = obj.getClass();
+        int depth = 0;
+        while (c != null && c != Object.class && depth < 6) {
+            String n = c.getName();
+            if (n.contains("NumPadKey") || n.contains("HnNumberButton") || n.contains("NumPadButton")) {
+                return true;
+            }
+            c = c.getSuperclass();
+            depth++;
+        }
+        if (obj instanceof View) {
+            ViewParent p = ((View) obj).getParent();
+            int pDepth = 0;
+            while (p != null && pDepth < 6) {
+                String pn = p.getClass().getName();
+                if (pn.contains("KeyguardPIN") || pn.contains("KeyguardPin") || pn.contains("NumPad")) {
+                    return true;
+                }
+                p = p.getParent();
+                pDepth++;
+            }
+        }
+        return false;
+    }
+
+    private static Object getFieldSafe(Object obj, String fieldName) {
+        if (obj == null) {
+            return null;
+        }
+        try {
+            return XposedHelpers.getObjectField(obj, fieldName);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static int hookHnBlurView(Class<?> hnBlurCls) {
