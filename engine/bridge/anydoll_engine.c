@@ -1694,6 +1694,63 @@ int anydoll_peel_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
     return best_zone;
 }
 
+void anydoll_clear_stocking_tears(AnyDollEngine *e) {
+    if (!e) return;
+    e->stocking_tear_count = 0;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+int anydoll_stocking_tear_count(const AnyDollEngine *e) {
+    return e ? e->stocking_tear_count : 0;
+}
+
+void anydoll_preset_stocking_tears(AnyDollEngine *e, int preset) {
+    if (!e) return;
+    if (preset <= 0) {
+        anydoll_clear_stocking_tears(e);
+        return;
+    }
+    e->stocking_on = 1;
+    if (preset == 1) {
+        /* Light artistic tears: left thigh front + right knee/calf run */
+        static const float P[3][4] = {
+            {  0.088f, 0.64f,  0.045f, 0.016f },
+            { -0.088f, 0.46f,  0.042f, 0.014f },
+            {  0.092f, 0.34f,  0.036f, 0.011f }
+        };
+        static const float C[3][4] = {
+            { 0.028f,  0.22f, 0.14f, 1.3f },
+            { 0.024f, -0.18f, 0.16f, 2.7f },
+            { 0.018f,  0.10f, 0.10f, 4.1f }
+        };
+        e->stocking_tear_count = 3;
+        memcpy(e->stocking_tear_pos, P, sizeof(P));
+        memcpy(e->stocking_tear_cfg, C, sizeof(C));
+    } else {
+        /* Heavy battle-damaged multi-tear & long ladders on both legs */
+        static const float P[6][4] = {
+            {  0.090f, 0.67f,  0.048f, 0.024f },
+            {  0.084f, 0.45f,  0.044f, 0.020f },
+            {  0.088f, 0.28f,  0.035f, 0.015f },
+            { -0.090f, 0.62f,  0.048f, 0.022f },
+            { -0.086f, 0.42f,  0.042f, 0.019f },
+            { -0.082f, 0.25f,  0.034f, 0.014f }
+        };
+        static const float C[6][4] = {
+            { 0.042f,  0.28f, 0.22f, 1.1f },
+            { 0.034f, -0.15f, 0.20f, 2.4f },
+            { 0.026f,  0.18f, 0.14f, 3.8f },
+            { 0.038f, -0.25f, 0.24f, 5.2f },
+            { 0.032f,  0.12f, 0.18f, 6.7f },
+            { 0.022f, -0.10f, 0.12f, 8.1f }
+        };
+        e->stocking_tear_count = 6;
+        memcpy(e->stocking_tear_pos, P, sizeof(P));
+        memcpy(e->stocking_tear_cfg, C, sizeof(C));
+    }
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
 int anydoll_tear_stocking(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px) {
     if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready || !e->robin_app.fr.pose) return 0;
     if (!e->stocking_on) return 0;

@@ -47,6 +47,7 @@ target_compile_options(anydoll_core PRIVATE
 
 target_link_options(anydoll_core PRIVATE
     -Wl,-z,max-page-size=16384
+    -Wl,--no-undefined
 )
 
 target_link_libraries(anydoll_core
