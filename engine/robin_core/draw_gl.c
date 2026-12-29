@@ -2483,6 +2483,190 @@ int draw_gl_pick_stocking_surface(const DrawGL *d, const float ray_o_w[3], const
     if (out_rnrm)  memcpy(out_rnrm,  ctx.rnrm,  3 * sizeof(float));
     return 1;
 }
+
+typedef struct {
+    float ro[3], rd[3], arm[16];
+    float best_t;
+    int   hit, zone, is_stocking;
+    float world[3], wnrm[3], arm_pt[3], rest[3], rnrm[3];
+} ModelPickCtx;
+
+static void model_pick_test_tri(ModelPickCtx *ctx,
+                                const float *p0, const float *p1, const float *p2,
+                                const float *n0, const float *n1, const float *n2,
+                                const float *r0, const float *r1, const float *r2,
+                                const float *rn0, const float *rn1, const float *rn2,
+                                int zone_hint, int is_stock)
+{
+    float w0[3], w1[3], w2[3];
+    stock_pick_xform_pt(ctx->arm, p0, w0);
+    stock_pick_xform_pt(ctx->arm, p1, w1);
+    stock_pick_xform_pt(ctx->arm, p2, w2);
+    float e1[3] = { w1[0] - w0[0], w1[1] - w0[1], w1[2] - w0[2] };
+    float e2[3] = { w2[0] - w0[0], w2[1] - w0[1], w2[2] - w0[2] };
+    float h[3]  = {
+        ctx->rd[1]*e2[2] - ctx->rd[2]*e2[1],
+        ctx->rd[2]*e2[0] - ctx->rd[0]*e2[2],
+        ctx->rd[0]*e2[1] - ctx->rd[1]*e2[0]
+    };
+    float a = e1[0]*h[0] + e1[1]*h[1] + e1[2]*h[2];
+    if (fabsf(a) < 1e-7f) return;
+    float f = 1.0f / a;
+    float s[3] = { ctx->ro[0] - w0[0], ctx->ro[1] - w0[1], ctx->ro[2] - w0[2] };
+    float u = f * (s[0]*h[0] + s[1]*h[1] + s[2]*h[2]);
+    if (u < 0.0f || u > 1.0f) return;
+    float q[3] = {
+        s[1]*e1[2] - s[2]*e1[1],
+        s[2]*e1[0] - s[0]*e1[2],
+        s[0]*e1[1] - s[1]*e1[0]
+    };
+    float v = f * (ctx->rd[0]*q[0] + ctx->rd[1]*q[1] + ctx->rd[2]*q[2]);
+    if (v < 0.0f || u + v > 1.0f) return;
+    float t = f * (e2[0]*q[0] + e2[1]*q[1] + e2[2]*q[2]);
+    if (t <= 0.005f || t >= ctx->best_t) return;
+
+    float w = 1.0f - u - v;
+    float wn_loc[3] = { w*n0[0] + u*n1[0] + v*n2[0], w*n0[1] + u*n1[1] + v*n2[1], w*n0[2] + u*n1[2] + v*n2[2] };
+    float wn[3];
+    stock_pick_xform_nrm(ctx->arm, wn_loc, wn);
+    /* Allow two-sided cloth/hair (skirt/hair), require front-facing for body/stocking */
+    if (zone_hint != 3 && zone_hint != 1) {
+        if (wn[0]*ctx->rd[0] + wn[1]*ctx->rd[1] + wn[2]*ctx->rd[2] > 0.15f) return;
+    }
+
+    float ap[3] = { w*p0[0] + u*p1[0] + v*p2[0], w*p0[1] + u*p1[1] + v*p2[1], w*p0[2] + u*p1[2] + v*p2[2] };
+    float rp[3] = {
+        r0 ? (w*r0[0] + u*r1[0] + v*r2[0]) : ap[0],
+        r0 ? (w*r0[1] + u*r1[1] + v*r2[1]) : ap[1],
+        r0 ? (w*r0[2] + u*r1[2] + v*r2[2]) : ap[2]
+    };
+    float rn[3] = {
+        rn0 ? (w*rn0[0] + u*rn1[0] + v*rn2[0]) : wn_loc[0],
+        rn0 ? (w*rn0[1] + u*rn1[1] + v*rn2[1]) : wn_loc[1],
+        rn0 ? (w*rn0[2] + u*rn1[2] + v*rn2[2]) : wn_loc[2]
+    };
+    float rl = sqrtf(rn[0]*rn[0] + rn[1]*rn[1] + rn[2]*rn[2]);
+    if (rl > 1e-6f) { rn[0] /= rl; rn[1] /= rl; rn[2] /= rl; }
+
+    int z = zone_hint;
+    if (z <= 0) {
+        if (ap[1] >= 1.30f) z = 1;
+        else if (ap[1] >= 0.86f && fabsf(ap[0]) > 0.165f) z = 4;
+        else if (ap[1] >= 0.83f) z = 2;
+        else if (ap[1] >= 0.09f) z = 5;
+        else z = 6;
+    }
+
+    ctx->best_t      = t;
+    ctx->hit         = 1;
+    ctx->zone        = z;
+    ctx->is_stocking = is_stock;
+    ctx->world[0]    = ctx->ro[0] + ctx->rd[0] * t;
+    ctx->world[1]    = ctx->ro[1] + ctx->rd[1] * t;
+    ctx->world[2]    = ctx->ro[2] + ctx->rd[2] * t;
+    memcpy(ctx->wnrm,   wn, sizeof(wn));
+    memcpy(ctx->arm_pt, ap, sizeof(ap));
+    memcpy(ctx->rest,   rp, sizeof(rp));
+    memcpy(ctx->rnrm,   rn, sizeof(rn));
+}
+
+int draw_gl_pick_model_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
+                               float out_world[3], float out_wnrm[3],
+                               float out_arm[3], float out_rest[3], float out_rnrm[3],
+                               int *out_zone, int *out_is_stocking)
+{
+    if (!d || !ray_o_w || !ray_d_w || !d->last_arm_valid) return 0;
+    float rdl = sqrtf(ray_d_w[0]*ray_d_w[0] + ray_d_w[1]*ray_d_w[1] + ray_d_w[2]*ray_d_w[2]);
+    if (rdl < 1e-6f) return 0;
+
+    ModelPickCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    memcpy(ctx.ro, ray_o_w, 3 * sizeof(float));
+    ctx.rd[0] = ray_d_w[0] / rdl; ctx.rd[1] = ray_d_w[1] / rdl; ctx.rd[2] = ray_d_w[2] / rdl;
+    memcpy(ctx.arm, d->last_arm, sizeof(ctx.arm));
+    ctx.best_t = 1e9f;
+
+    /* 1. Full live-skinned outfit / hair / head / skirt / limbs mesh */
+    if (d->dyn_cpu && d->ib_full_cpu && d->n_full_tris > 0) {
+        int peeling = (d->outer_peel > 0.005f && !d->outer_hidden) || (d->skirt_peel > 0.005f && !d->skirt_hidden);
+        const uint32_t *ib = (peeling && d->ib_peel_cpu) ? d->ib_peel_cpu : d->ib_full_cpu;
+        int hide_outer = d->outer_hidden || d->clothes_hidden;
+        int hide_skirt = d->skirt_hidden || d->clothes_hidden;
+        int hide_shoes = d->shoes_hidden;
+        for (uint32_t t = 0; t < d->n_full_tris; t++) {
+            uint8_t g = d->tri_garment ? d->tri_garment[t] : 0;
+            if ((g == 1 && hide_outer) || (g == 2 && hide_skirt) || (g == 3 && hide_shoes)) continue;
+            uint32_t i0 = ib[3 * (size_t)t], i1 = ib[3 * (size_t)t + 1], i2 = ib[3 * (size_t)t + 2];
+            if (i0 == i1 || i1 == i2 || i0 == i2) continue;
+            if (i0 >= d->n_verts || i1 >= d->n_verts || i2 >= d->n_verts) continue;
+            const float *v0 = d->dyn_cpu + 13 * (size_t)i0;
+            const float *v1 = d->dyn_cpu + 13 * (size_t)i1;
+            const float *v2 = d->dyn_cpu + 13 * (size_t)i2;
+            int zhint = (g == 2) ? 3 : (g == 3) ? 6 : (g == 1) ? 2 : 0;
+            model_pick_test_tri(&ctx, v0, v1, v2, v0 + 3, v1 + 3, v2 + 3,
+                                NULL, NULL, NULL, NULL, NULL, NULL, zhint, 0);
+        }
+    }
+
+    /* 2. Bare body mesh (when visible in any undressed/peel mode) */
+    if (d->last_draw_body && d->body.dyn_cpu && d->body.verts && d->body.indices) {
+        for (uint32_t i = 0; i + 2 < d->body.n_indices; i += 3) {
+            uint32_t i0 = d->body.indices[i], i1 = d->body.indices[i + 1], i2 = d->body.indices[i + 2];
+            if (i0 >= d->body.n_verts || i1 >= d->body.n_verts || i2 >= d->body.n_verts) continue;
+            const float *v0 = d->body.dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i0;
+            const float *v1 = d->body.dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i1;
+            const float *v2 = d->body.dyn_cpu + ROBIN_BB_STRIDE_F * (size_t)i2;
+            model_pick_test_tri(&ctx, v0, v1, v2, v0 + 3, v1 + 3, v2 + 3,
+                                d->body.verts[i0].pos, d->body.verts[i1].pos, d->body.verts[i2].pos,
+                                d->body.verts[i0].nrm, d->body.verts[i1].nrm, d->body.verts[i2].nrm,
+                                0, 0);
+        }
+    }
+
+    /* 3. Bare feet mesh (when shoes removed) */
+    if (d->last_draw_feet && d->feet.dyn_cpu && d->feet.verts && d->feet.indices) {
+        for (uint32_t i = 0; i + 2 < d->feet.n_indices; i += 3) {
+            uint32_t i0 = d->feet.indices[i], i1 = d->feet.indices[i + 1], i2 = d->feet.indices[i + 2];
+            if (i0 >= d->feet.n_verts || i1 >= d->feet.n_verts || i2 >= d->feet.n_verts) continue;
+            const float *v0 = d->feet.dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i0;
+            const float *v1 = d->feet.dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i1;
+            const float *v2 = d->feet.dyn_cpu + ROBIN_BF_STRIDE_F * (size_t)i2;
+            model_pick_test_tri(&ctx, v0, v1, v2, v0 + 3, v1 + 3, v2 + 3,
+                                d->feet.verts[i0].pos, d->feet.verts[i1].pos, d->feet.verts[i2].pos,
+                                d->feet.verts[i0].nrm, d->feet.verts[i1].nrm, d->feet.verts[i2].nrm,
+                                6, 0);
+        }
+    }
+
+    /* 4. Active stocking surface override when visible and unoccluded */
+    if (d->stocking_enabled && (d->stocking_l > 0.01f || d->stocking_r > 0.01f)) {
+        float sw[3], swn[3], sr[3], srn[3];
+        if (draw_gl_pick_stocking_surface(d, ray_o_w, ray_d_w, sw, swn, sr, srn)) {
+            float dx = sw[0] - ctx.ro[0], dy = sw[1] - ctx.ro[1], dz = sw[2] - ctx.ro[2];
+            float st = dx * ctx.rd[0] + dy * ctx.rd[1] + dz * ctx.rd[2];
+            if (!ctx.hit || st <= ctx.best_t + 0.006f) {
+                ctx.hit         = 1;
+                ctx.best_t      = st;
+                ctx.zone        = 5;
+                ctx.is_stocking = 1;
+                memcpy(ctx.world, sw,  sizeof(sw));
+                memcpy(ctx.wnrm,  swn, sizeof(swn));
+                memcpy(ctx.rest,  sr,  sizeof(sr));
+                memcpy(ctx.rnrm,  srn, sizeof(srn));
+            }
+        }
+    }
+
+    if (!ctx.hit) return 0;
+    if (out_world)       memcpy(out_world, ctx.world,  3 * sizeof(float));
+    if (out_wnrm)        memcpy(out_wnrm,  ctx.wnrm,   3 * sizeof(float));
+    if (out_arm)         memcpy(out_arm,   ctx.arm_pt, 3 * sizeof(float));
+    if (out_rest)        memcpy(out_rest,  ctx.rest,   3 * sizeof(float));
+    if (out_rnrm)        memcpy(out_rnrm,  ctx.rnrm,   3 * sizeof(float));
+    if (out_zone)        *out_zone        = ctx.zone;
+    if (out_is_stocking) *out_is_stocking = ctx.is_stocking;
+    return 1;
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 

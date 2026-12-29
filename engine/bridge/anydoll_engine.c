@@ -140,6 +140,16 @@ struct AnyDollEngine {
     float    sp_vel[3];
     float    sp_strain;
     float    sp_cooldown;
+    int      hold_active;
+    int      hold_zone;
+    int      hold_is_stocking;
+    int      hold_soft_idx;
+    int      hold_bone_idx;
+    float    hold_depth;
+    float    hold_anchor_world[3];
+    float    hold_anchor_wnrm[3];
+    float    hold_anchor_arm[3];
+    float    hold_target_world[3];
     float    outer_peel;
     float    skirt_peel;
     float    shoe_pull_acc;
@@ -511,6 +521,35 @@ void anydoll_gl_release(AnyDollEngine *e) {
 void anydoll_step_and_render(AnyDollEngine *e, double dt) {
     if (!e || !e->gl_ready) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl && e->robin_app_ready) {
+        /* Apply continuous finger-hold pinning forces before stepping physics */
+        if (e->hold_active && dt > 0.0) {
+            float fdt = (float)(dt < 0.033 ? dt : 0.033);
+            float d[3] = {
+                e->hold_target_world[0] - e->hold_anchor_world[0],
+                e->hold_target_world[1] - e->hold_anchor_world[1],
+                e->hold_target_world[2] - e->hold_anchor_world[2]
+            };
+            float dlen = sqrtf(d[0]*d[0] + d[1]*d[1] + d[2]*d[2]);
+            if (dlen > 0.22f) {
+                float sc = 0.22f / dlen;
+                d[0] *= sc; d[1] *= sc; d[2] *= sc;
+            }
+            if (e->hold_bone_idx >= 0) {
+                float imp[3] = { d[0] * 14.0f * fdt, d[1] * 14.0f * fdt, d[2] * 14.0f * fdt };
+                live_app_phys_impulse_chain(&e->robin_app, e->hold_bone_idx, imp);
+            }
+            if (e->hold_soft_idx >= 0) {
+                float imp[3] = { d[0] * 16.0f * fdt, d[1] * 16.0f * fdt, d[2] * 16.0f * fdt };
+                live_app_phys_impulse_soft(&e->robin_app, e->hold_soft_idx, imp);
+            }
+            if (e->hold_zone == 1 && dlen > 0.005f) {
+                float up[3] = { 0.0f, 0.0f, 1.0f }, ax[3];
+                rphys_v3cross(ax, up, d);
+                live_app_phys_impulse_head(&e->robin_app, ax, 8.0f * fdt);
+            }
+            e->robin_app.repose = 1;
+            e->robin_app.dirty = 1;
+        }
         double asp = (double)e->width / (double)(e->height > 0 ? e->height : 1);
         live_app_step(&e->robin_app, dt, asp);
         draw_gl_set_soft_body(e->robin_gl, &e->robin_app.phys.state);
@@ -1251,6 +1290,9 @@ int anydoll_import_pose(AnyDollEngine *e, const float *buf, int count) {
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics             */
 /* -------------------------------------------------------------------------- */
 
+static void build_robin_ray(const AnyDollEngine *e, float nx, float ny, float ro[3], float rd[3]);
+static void world_vec_to_arm(const float arm[16], const float vw[3], float out_a[3]);
+
 int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px) {
     if (!e) return 0;
     float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
@@ -1263,6 +1305,24 @@ int anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px,
         if (dmag < 0.3f) return 0;
         for (int k = 0; k < 3; k++) drag_w[k] /= dmag;
         float strength = um_clampf(dmag * 0.0045f, 0.003f, 0.060f);
+
+        /* Global exact 3D Möller-Trumbore surface raycast: empty space returns 0 cleanly */
+        if (e->robin_gl) {
+            float ro[3], rd[3], world[3], wnrm[3], arm_pt[3], rest[3], rnrm[3];
+            int zone = 0, is_stock = 0;
+            build_robin_ray(e, norm_x, norm_y, ro, rd);
+            if (!draw_gl_pick_model_surface(e->robin_gl, ro, rd, world, wnrm, arm_pt, rest, rnrm, &zone, &is_stock)) {
+                return 0;
+            }
+            /* Inject exact localized 3D impulse around hit surface point */
+            if (zone == 3 && !e->robin_skirt_hidden) {
+                float pull_w[3] = { drag_w[0] * strength * 1.4f, drag_w[1] * strength * 1.4f, drag_w[2] * strength * 1.4f };
+                float pull_arm[3];
+                world_vec_to_arm(e->robin_app.fr.arm_world, pull_w, pull_arm);
+                live_app_set_skirt_hold(&e->robin_app, 1, arm_pt, pull_arm, 0.13f);
+                live_app_set_skirt_hold(&e->robin_app, 0, NULL, NULL, 0.0f);
+            }
+        }
         float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.40f;
         float rad = 0.135f * zoom_boost;
         float r2 = rad * rad;
@@ -2028,6 +2088,179 @@ void anydoll_stocking_grab_end(AnyDollEngine *e) {
     e->sp_tear_idx = -1;
     memset(e->sp_target_disp, 0, sizeof(e->sp_target_disp));
     if (e->sp_active && e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.dirty = 1;
+    }
+}
+
+static void world_vec_to_arm(const float arm[16], const float vw[3], float out_a[3]) {
+    /* arm_world upper-3x3 is orthonormal rotation (with optional uniform scale) */
+    for (int c = 0; c < 3; c++) {
+        float c0 = arm[4 * c + 0], c1 = arm[4 * c + 1], c2 = arm[4 * c + 2];
+        float s2 = c0*c0 + c1*c1 + c2*c2;
+        float inv = s2 > 1e-6f ? (1.0f / s2) : 1.0f;
+        out_a[c] = (c0 * vw[0] + c1 * vw[1] + c2 * vw[2]) * inv;
+    }
+}
+
+int anydoll_hold_begin(AnyDollEngine *e, float norm_x, float norm_y) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready || !e->robin_gl) return 0;
+    float ro[3], rd[3], world[3], wnrm[3], arm_pt[3], rest[3], rnrm[3];
+    int zone = 0, is_stock = 0;
+    build_robin_ray(e, norm_x, norm_y, ro, rd);
+    if (!draw_gl_pick_model_surface(e->robin_gl, ro, rd, world, wnrm, arm_pt, rest, rnrm, &zone, &is_stock)) {
+        return 0;
+    }
+
+    const float *M = e->robin_app.view.cam;
+    float d[3] = { world[0] - ro[0], world[1] - ro[1], world[2] - ro[2] };
+    float cz = -(d[0]*M[8] + d[1]*M[9] + d[2]*M[10]);
+    if (cz < 0.05f) cz = 0.05f;
+
+    e->hold_active      = 1;
+    e->hold_zone        = zone;
+    e->hold_is_stocking = is_stock;
+    e->hold_depth       = cz;
+    e->hold_soft_idx    = -1;
+    e->hold_bone_idx    = -1;
+    memcpy(e->hold_anchor_world, world,  sizeof(world));
+    memcpy(e->hold_anchor_wnrm,  wnrm,   sizeof(wnrm));
+    memcpy(e->hold_anchor_arm,   arm_pt, sizeof(arm_pt));
+    memcpy(e->hold_target_world, world,  sizeof(world));
+
+    /* Find nearest soft-body node in 3D world space */
+    float best_sd2 = 0.19f * 0.19f;
+    for (int si = 0; si < ROBIN_PHYS_SOFT_COUNT; si++) {
+        const RobinSoftNode *sn = &e->robin_app.phys.soft[si];
+        if (sn->anchor_bone < 0) continue;
+        float p_arm[3], p_w[3];
+        const float *D = e->robin_app.fr.deform + 16 * (size_t)sn->anchor_bone;
+        rphys_xform_pt(p_arm, D, sn->rest_center);
+        rphys_xform_pt(p_w, e->robin_app.fr.arm_world, p_arm);
+        float dx = p_w[0] - world[0], dy = p_w[1] - world[1], dz = p_w[2] - world[2];
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < best_sd2) { best_sd2 = d2; e->hold_soft_idx = si; }
+    }
+
+    /* Find nearest XPBD chain bone in 3D world space (hair/wings/ribbons/skirt) */
+    float best_bd2 = 0.25f * 0.25f;
+    for (uint32_t b = 0; b < e->robin_pk.n_bones; b++) {
+        if (!e->robin_app.phys.bone_to_node || e->robin_app.phys.bone_to_node[b] < 0) continue;
+        const char *bn = body_str(&e->robin_pk, e->robin_pk.bones[b].name);
+        if (zone == 3 && !(ci_has(bn, "Skirt") || ci_has(bn, "Ribbon") || ci_has(bn, "Dress") || ci_has(bn, "Cloth"))) continue;
+        if (zone == 1 && !(ci_has(bn, "Hair") || ci_has(bn, "Wing") || ci_has(bn, "Bang") || ci_has(bn, "Halo"))) continue;
+        float bw[16];
+        body_bone_world(&e->robin_pk, &e->robin_app.fr, (int)b, bw);
+        float dx = bw[12] - world[0], dy = bw[13] - world[1], dz = bw[14] - world[2];
+        float d2 = dx*dx + dy*dy + dz*dz;
+        if (d2 < best_bd2) { best_bd2 = d2; e->hold_bone_idx = (int)b; }
+    }
+
+    /* If grabbing skirt directly, engage per-vertex skirt hold-pinning */
+    if (zone == 3 && !e->robin_skirt_hidden) {
+        float z3[3] = { 0.0f, 0.0f, 0.0f };
+        live_app_set_skirt_hold(&e->robin_app, 1, arm_pt, z3, 0.155f);
+    }
+
+    /* If grabbing worn stocking, engage elastic pull tent (no auto-tear in Hold mode) */
+    if (is_stock && e->stocking_on) {
+        e->sp_grabbing = 1;
+        e->sp_active   = 1;
+        e->sp_tear_idx = -1;
+        memcpy(e->sp_anchor_world, world, sizeof(world));
+        memcpy(e->sp_anchor_wnrm,  wnrm,  sizeof(wnrm));
+        memcpy(e->sp_anchor_rest,  rest,  sizeof(rest));
+        memcpy(e->sp_anchor_rnrm,  rnrm,  sizeof(rnrm));
+        e->sp_grab_depth = cz;
+        e->sp_tent_r     = 0.052f + 0.046f * (1.0f - e->stocking_adhesion);
+        memset(e->sp_target_disp, 0, sizeof(e->sp_target_disp));
+    }
+
+    /* Subtle eye & head glance toward held finger position */
+    live_app_set_look(&e->robin_app, (norm_x - 0.5f) * 0.92f, (0.40f - norm_y) * 0.65f);
+    e->robin_app.repose = 1;
+    e->robin_app.dirty = 1;
+    return zone > 0 ? zone : 1;
+}
+
+int anydoll_hold_move(AnyDollEngine *e, float norm_x, float norm_y) {
+    if (!e || !e->hold_active || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready) return 0;
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+    float finger_w[3];
+    unproject_robin_at_depth(&e->robin_app.view, asp, norm_x, norm_y, e->hold_depth, finger_w);
+    memcpy(e->hold_target_world, finger_w, sizeof(finger_w));
+
+    float raw_d[3] = {
+        finger_w[0] - e->hold_anchor_world[0],
+        finger_w[1] - e->hold_anchor_world[1],
+        finger_w[2] - e->hold_anchor_world[2]
+    };
+
+    /* 1. Elastic stocking tent pull (capped safely below tear threshold in Hold mode) */
+    if (e->hold_is_stocking && e->sp_grabbing) {
+        const float *wn = e->sp_anchor_wnrm;
+        float n_comp = raw_d[0]*wn[0] + raw_d[1]*wn[1] + raw_d[2]*wn[2];
+        float tan_d[3] = {
+            raw_d[0] - wn[0] * n_comp,
+            raw_d[1] - wn[1] * n_comp,
+            raw_d[2] - wn[2] * n_comp
+        };
+        float tan_len = sqrtf(tan_d[0]*tan_d[0] + tan_d[1]*tan_d[1] + tan_d[2]*tan_d[2]);
+        float adh = e->stocking_adhesion;
+        float lift = (n_comp > 0.0f ? n_comp : 0.0f) + tan_len * (0.48f - 0.20f * adh);
+        float tan_gain = 0.68f - 0.24f * adh;
+        float tgt[3] = {
+            wn[0] * lift + tan_d[0] * tan_gain,
+            wn[1] * lift + tan_d[1] * tan_gain,
+            wn[2] * lift + tan_d[2] * tan_gain
+        };
+        float tlen = sqrtf(tgt[0]*tgt[0] + tgt[1]*tgt[1] + tgt[2]*tgt[2]);
+        float tear_th = (0.022f + 0.056f * e->stocking_toughness) / (0.75f + 0.25f * e->stocking_tension);
+        float max_safe = tear_th * 0.85f;
+        if (tlen > max_safe && tlen > 1e-6f) {
+            float sc = max_safe / tlen;
+            tgt[0] *= sc; tgt[1] *= sc; tgt[2] *= sc;
+            tlen = max_safe;
+        }
+        memcpy(e->sp_target_disp, tgt, sizeof(tgt));
+        e->sp_strain = tlen / (tear_th > 0.008f ? tear_th : 0.008f);
+        e->sp_active = 1;
+    }
+
+    /* 2. Skirt per-vertex hold-pinning (converted to armature space, clamped to physical cloth stretch) */
+    if (e->hold_zone == 3 && !e->robin_skirt_hidden) {
+        float pull_w[3] = { raw_d[0], raw_d[1], raw_d[2] };
+        float plen = sqrtf(pull_w[0]*pull_w[0] + pull_w[1]*pull_w[1] + pull_w[2]*pull_w[2]);
+        if (plen > 0.14f && plen > 1e-6f) {
+            float sc = 0.14f / plen;
+            pull_w[0] *= sc; pull_w[1] *= sc; pull_w[2] *= sc;
+        }
+        float pull_arm[3];
+        world_vec_to_arm(e->robin_app.fr.arm_world, pull_w, pull_arm);
+        live_app_set_skirt_hold(&e->robin_app, 1, e->hold_anchor_arm, pull_arm, 0.155f);
+    }
+
+    /* Smooth gaze tracking while dragging */
+    live_app_set_look(&e->robin_app, (norm_x - 0.5f) * 0.92f, (0.40f - norm_y) * 0.65f);
+    e->robin_app.repose = 1;
+    e->robin_app.dirty = 1;
+    return e->hold_zone > 0 ? e->hold_zone : 1;
+}
+
+void anydoll_hold_end(AnyDollEngine *e) {
+    if (!e) return;
+    if (e->hold_zone == 3 && e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        live_app_set_skirt_hold(&e->robin_app, 0, NULL, NULL, 0.0f);
+    }
+    if (e->hold_is_stocking) {
+        anydoll_stocking_grab_end(e);
+    }
+    e->hold_active      = 0;
+    e->hold_zone        = 0;
+    e->hold_is_stocking = 0;
+    e->hold_soft_idx    = -1;
+    e->hold_bone_idx    = -1;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.repose = 1;
         e->robin_app.dirty = 1;
     }
 }

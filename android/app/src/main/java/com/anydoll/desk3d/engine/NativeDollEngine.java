@@ -267,6 +267,15 @@ public final class NativeDollEngine {
     public synchronized void stockingGrabEnd() {
         if (handle != 0) nativeStockingGrabEnd(handle);
     }
+    public synchronized int holdBegin(float nx, float ny) {
+        return handle != 0 ? nativeHoldBegin(handle, nx, ny) : 0;
+    }
+    public synchronized int holdMove(float nx, float ny) {
+        return handle != 0 ? nativeHoldMove(handle, nx, ny) : 0;
+    }
+    public synchronized void holdEnd() {
+        if (handle != 0) nativeHoldEnd(handle);
+    }
     public synchronized int peelDrag(float nx, float ny, float dx, float dy) {
         return handle != 0 ? nativePeelDrag(handle, nx, ny, dx, dy) : 0;
     }
@@ -723,6 +732,9 @@ public final class NativeDollEngine {
     private static native int nativeStockingGrabBegin(long h, float nx, float ny);
     private static native int nativeStockingGrabMove(long h, float nx, float ny);
     private static native void nativeStockingGrabEnd(long h);
+    private static native int nativeHoldBegin(long h, float nx, float ny);
+    private static native int nativeHoldMove(long h, float nx, float ny);
+    private static native void nativeHoldEnd(long h);
     private static native int nativePeelDrag(long h, float nx, float ny, float dx, float dy);
     private static native void nativeSetStocking(long h, boolean enabled, float r, float g, float b,
                                                  float denier, int style, float leftLvl, float rightLvl);

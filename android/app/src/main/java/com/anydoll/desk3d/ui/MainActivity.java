@@ -88,11 +88,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
     private TextView poseMoveBtn, poseRotateBtn;
     private LinearLayout topBar, modeRow, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
-    private TextView interactTouchBtn, interactPeelBtn, interactTearBtn, interactHintLabel;
+    private TextView interactTouchBtn, interactHoldBtn, interactPeelBtn, interactTearBtn, interactHintLabel;
     private static final int INTERACT_SUB_TOUCH = 0;
     private static final int INTERACT_SUB_PEEL  = 1;
     private static final int INTERACT_SUB_TEAR  = 2;
+    private static final int INTERACT_SUB_HOLD  = 3;
     private int stockingGrabLeg = 0;
+    private int modelHoldZone = 0;
     private int interactSubMode = INTERACT_SUB_TOUCH;
     private TextView sheetTitle;
 
@@ -321,6 +323,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void setInteractSubMode(int sub) {
         interactSubMode = sub;
         if (interactTouchBtn != null) styleSegBtn(interactTouchBtn, sub == INTERACT_SUB_TOUCH);
+        if (interactHoldBtn != null) styleSegBtn(interactHoldBtn, sub == INTERACT_SUB_HOLD);
         if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, sub == INTERACT_SUB_PEEL);
         if (interactTearBtn != null) styleSegBtn(interactTearBtn, sub == INTERACT_SUB_TEAR);
         if (sub == INTERACT_SUB_TEAR && !options.stockingOn) {
@@ -332,17 +335,20 @@ public final class MainActivity extends Activity implements SensorEventListener 
             syncStockingToEngine(true);
         }
         if (interactHintLabel != null) {
-            if (sub == INTERACT_SUB_PEEL) {
+            if (sub == INTERACT_SUB_HOLD) {
+                interactHintLabel.setText("✊ 按住模型任意部位（头发/裙摆/身体/丝袜）不放并拖拽，松手后自然弹性回弹");
+            } else if (sub == INTERACT_SUB_PEEL) {
                 interactHintLabel.setText("🤏 捏住上衣上滑脱下 · 捏住裙摆/左右腿丝袜下滑脱到任意位置松手即停");
             } else if (sub == INTERACT_SUB_TEAR) {
-                interactHintLabel.setText("✂️ 直接在双腿丝袜上划动即可实时撕破破洞并拉出真实抽丝纹路");
+                interactHintLabel.setText("✂️ 按住双腿丝袜任意位置拖拽拉扯，超过韧性即可精准撕裂抽丝");
             } else {
-                interactHintLabel.setText("✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
+                interactHintLabel.setText("✨ 精准 3D 表面轻触：按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
             }
         }
-        if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
+        if (sub == INTERACT_SUB_HOLD) showFeedback("✊ 已切换【捏住不放】：指哪捏哪，全形态持续抓握拖拽并实时物理形变（点空白处可旋转）");
+        else if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
         else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【拉扯撕袜】：按住丝袜任意位置拖拽拉扯，超过韧性即精准撕裂（点空白处可旋转）");
-        else showFeedback("✨ 已切换【物理轻触】：拖动触发头发裙摆与身体软体物理");
+        else showFeedback("✨ 已切换【物理轻触】：精准 3D 表面拾取，拖动触发头发裙摆与身体软体物理");
     }
 
     private LinearLayout buildInteractMicroBar() {
@@ -362,9 +368,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         row.setGravity(Gravity.CENTER_VERTICAL);
 
         interactTouchBtn = makeSegBtn("✨ 轻触", true);
+        interactHoldBtn = makeSegBtn("✊ 捏住", false);
         interactPeelBtn = makeSegBtn("🤏 捏脱", false);
         interactTearBtn = makeSegBtn("✂️ 撕袜", false);
         interactTouchBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TOUCH));
+        interactHoldBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_HOLD));
         interactPeelBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_PEEL));
         interactTearBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TEAR));
 
@@ -387,6 +395,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
 
         row.addView(interactTouchBtn);
+        row.addView(interactHoldBtn);
         row.addView(interactPeelBtn);
         row.addView(interactTearBtn);
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(4), 1);
@@ -1321,10 +1330,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
             stockingGrabLeg = 0;
+            modelHoldZone = 0;
             if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_TEAR) {
                 stockingGrabLeg = renderer.stockingGrabBegin(downX / vw, downY / vh);
                 if (stockingGrabLeg != 0) {
                     gizmoOverlay.showTouchRipple(downX, downY);
+                }
+            } else if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_HOLD) {
+                modelHoldZone = renderer.holdBegin(downX / vw, downY / vh);
+                if (modelHoldZone != 0) {
+                    gizmoOverlay.showTouchRipple(downX, downY);
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                 }
             }
 
@@ -1359,6 +1375,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.stockingGrabEnd();
                 stockingGrabLeg = 0;
             }
+            if (modelHoldZone != 0) {
+                renderer.holdEnd();
+                modelHoldZone = 0;
+            }
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
             gizmoOverlay.setDragState(false, PoseGizmoOverlay.AXIS_FREE);
@@ -1380,7 +1400,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
                     gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 } else if (interactMode == MODE_INTERACT) {
-                    if (interactSubMode == INTERACT_SUB_TEAR) {
+                    if (interactSubMode == INTERACT_SUB_HOLD) {
+                        if (modelHoldZone != 0) {
+                            renderer.holdMove(nx, ny);
+                        } else {
+                            renderer.orbit(dx, dy);
+                        }
+                    } else if (interactSubMode == INTERACT_SUB_TEAR) {
                         if (stockingGrabLeg != 0) {
                             int res = renderer.stockingGrabMove(nx, ny);
                             if (res == 2) {
@@ -1438,6 +1464,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (stockingGrabLeg != 0) {
                 renderer.stockingGrabEnd();
                 stockingGrabLeg = 0;
+                return true;
+            }
+            if (modelHoldZone != 0) {
+                renderer.holdEnd();
+                modelHoldZone = 0;
                 return true;
             }
             /* Keep eye gaze on last touched point briefly (auto-relaxes smoothly in engine after 2.5s) */

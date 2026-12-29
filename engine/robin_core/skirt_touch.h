@@ -1,4 +1,4 @@
-/* skirt_touch.h: local skirt displacement around resting hands and forearms. */
+/* skirt_touch.h: local skirt displacement around hands, forearms, legs (anti-penetration), and finger hold-pinning. */
 #ifndef SKIRT_TOUCH_H
 #define SKIRT_TOUCH_H
 
@@ -11,6 +11,8 @@ typedef struct SkirtTouch SkirtTouch;
 SkirtTouch *skirt_touch_create(const BodyPack *pk, char *err, size_t errlen);
 void skirt_touch_free(SkirtTouch *st);
 int skirt_touch_forearm(SkirtTouch *st, int on);
+void skirt_touch_set_hold(SkirtTouch *st, int active, const float anchor_arm[3],
+                          const float pull_arm[3], float radius);
 void skirt_touch_apply(SkirtTouch *st, const BodyPack *pk, BodyFrame *fr, double dt);
 int skirt_touch_points(const SkirtTouch *st, const uint32_t **pts, const float **disp);
 

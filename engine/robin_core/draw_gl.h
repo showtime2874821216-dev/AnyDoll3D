@@ -55,6 +55,10 @@ void draw_gl_set_stocking_pull(DrawGL *d, const float anchor_rest[3], float tent
 int  draw_gl_pick_stocking_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
                                    float out_world[3], float out_wnrm[3],
                                    float out_rest[3], float out_rnrm[3]);
+int  draw_gl_pick_model_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
+                                float out_world[3], float out_wnrm[3],
+                                float out_arm[3], float out_rest[3], float out_rnrm[3],
+                                int *out_zone, int *out_is_stocking);
 
 /* Renders one frame. When pose_dirty == 0 and light is unchanged, skips CPU geometry,
  * dynamic VBO upload, and the shadow pass (0% CPU geometry / 0% shadow cost when paused). */

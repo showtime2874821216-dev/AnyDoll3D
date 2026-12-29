@@ -49,6 +49,7 @@ typedef struct LiveApp {
     int in_place, look_cam, blinks, mouth_on;
     float look_yaw_ov, look_pitch_ov;
     float cur_look_yaw, cur_look_pitch;
+    float cur_eye_yaw, cur_eye_pitch;
     double look_ov_until;
     uint32_t brng;
     double t, cam_t, next_blink, mouth_t0;
@@ -97,6 +98,8 @@ void live_app_phys_impulse_soft(LiveApp *a, int soft_idx, const float imp_world[
 void live_app_phys_impulse_head(LiveApp *a, const float axis_world[3], float omega_rad_s);
 void live_app_phys_impulse_chain(LiveApp *a, int bone_idx, const float imp_world[3]);
 void live_app_phys_swipe(LiveApp *a, const float vel_world[3]);
+void live_app_set_skirt_hold(LiveApp *a, int active, const float anchor_arm[3],
+                             const float pull_arm[3], float radius);
 void live_app_clear_bone_overrides(LiveApp *a);
 void live_app_repose_now(LiveApp *a);
 void live_app_status_text(const LiveApp *a, char *buf, size_t cap);

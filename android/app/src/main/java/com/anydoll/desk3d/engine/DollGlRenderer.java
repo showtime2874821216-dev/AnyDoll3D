@@ -139,6 +139,9 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public int stockingGrabBegin(float nx, float ny) { return engine.stockingGrabBegin(nx, ny); }
     public int stockingGrabMove(float nx, float ny) { return engine.stockingGrabMove(nx, ny); }
     public void stockingGrabEnd() { engine.stockingGrabEnd(); }
+    public int holdBegin(float nx, float ny) { return engine.holdBegin(nx, ny); }
+    public int holdMove(float nx, float ny) { return engine.holdMove(nx, ny); }
+    public void holdEnd() { engine.holdEnd(); }
     public int peelDrag(float nx, float ny, float dx, float dy) { return engine.peelDrag(nx, ny, dx, dy); }
     public void setStocking(boolean enabled, float r, float g, float b,
                             float denier, int style, float leftLvl, float rightLvl) {

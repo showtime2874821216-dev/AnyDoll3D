@@ -572,4 +572,25 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingGrabEnd(
     anydoll_stocking_grab_end(eng(h));
 }
 
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldBegin(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return (jint)anydoll_hold_begin(eng(h), nx, ny);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldMove(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return (jint)anydoll_hold_move(eng(h), nx, ny);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldEnd(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_hold_end(eng(h));
+}
+
 #endif /* __ANDROID__ */

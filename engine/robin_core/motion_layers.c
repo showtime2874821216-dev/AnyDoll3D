@@ -5,9 +5,12 @@
 
 #define LALLOC(p, n) do { (p) = calloc((size_t)(n) > 0 ? (size_t)(n) : 1, sizeof *(p)); if (!(p)) goto fail; } while (0)
 
-#define LOOK_HL          0.12
-#define LOOK_SLOW_HL     0.3
-#define LOOK_HEAD_SHARE  0.7
+#define LOOK_HL             0.14
+#define LOOK_HEAD_RETURN_HL 0.44
+#define LOOK_EYE_HL         0.042
+#define LOOK_EYE_RETURN_HL  0.14
+#define LOOK_SLOW_HL        0.3
+#define LOOK_HEAD_SHARE     0.58
 #define LOOK_MARGIN      3.0
 #define LOOK_KNEE        2.5
 #define LOOK_YIELD_LO    0.5
@@ -212,8 +215,8 @@ int ml_init(Motion *m, char *err, size_t errlen)
         }
     }
     m->lim.head_yaw = p99(ay, k); m->lim.head_pitch = p99(ap, k);
-    m->lim.eye_yaw = p99(by, k);  m->lim.eye_pitch = p99(bp, k);
-    m->lim.head_speed = p99(sh, ks); m->lim.eye_speed = p99(se, ks);
+    m->lim.eye_yaw = fmax(p99(by, k), 18.0);  m->lim.eye_pitch = fmax(p99(bp, k), 13.0);
+    m->lim.head_speed = p99(sh, ks); m->lim.eye_speed = fmax(p99(se, ks), m->lim.head_speed * 1.8);
     if (m->lim.eye_speed < 1.0) m->lim.eye_speed = m->lim.head_speed;
     free(acc); acc = NULL;
 
@@ -362,10 +365,13 @@ static void look_layer(Motion *m, double *chan)
         }
     }
     m->look_engaged = engaged;
-    follow(&m->lw, engaged ? 1.0 : 0.0, LOOK_HL, 0.0);
-    double hmax = L->head_speed / TICK_HZ, emax = L->eye_speed / TICK_HZ;
-    follow(&m->lf[0], gy[0], LOOK_HL, hmax); follow(&m->lf[1], gy[1], LOOK_HL, hmax);
-    follow(&m->lf[2], gy[2], LOOK_HL, emax); follow(&m->lf[3], gy[3], LOOK_HL, emax);
+    double head_hl = engaged ? LOOK_HL : LOOK_HEAD_RETURN_HL;
+    double eye_hl  = engaged ? LOOK_EYE_HL : LOOK_EYE_RETURN_HL;
+    follow(&m->lw, engaged ? 1.0 : 0.0, head_hl, 0.0);
+    double hmax = (L->head_speed / TICK_HZ) * (engaged ? 0.92 : 0.42);
+    double emax = (L->eye_speed / TICK_HZ) * (engaged ? 1.85 : 1.0);
+    follow(&m->lf[0], gy[0], head_hl, hmax); follow(&m->lf[1], gy[1], head_hl, hmax);
+    follow(&m->lf[2], gy[2], eye_hl,  emax); follow(&m->lf[3], gy[3], eye_hl,  emax);
     m->look_w = m->lw.x;
     double ay = head_total(hy, m->lf[0].x, L->head_yaw) - hy, ap = head_total(hp, m->lf[1].x, L->head_pitch) - hp;
     m->look_yaw_applied = ay + m->lf[2].x; m->look_pitch_applied = ap + m->lf[3].x;

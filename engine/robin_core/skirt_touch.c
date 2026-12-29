@@ -1,4 +1,5 @@
-/* skirt_touch.c: local skirt give around resting hands, wrist pieces, and forearms. */
+/* skirt_touch.c: local skirt give around resting hands/forearms, tapered leg capsule anti-penetration
+ * (KawaiiPhysics + XPBD 1-ring neighbor draping), and real-time finger hold-pinning. */
 #include "skirt_touch.h"
 #include "rmath.h"
 
@@ -26,6 +27,11 @@ enum { CAP_MAX = 40, WRIST_MAX = 4, PALM_STRIPS = 4, FIT_MIN_POINTS = 6 };
 #define GATE_FALL      0.5
 #define GATE_RISE      (1.0 / 30.0)
 
+/* Leg-skirt tapered capsule anti-penetration + XPBD draping constants */
+#define SKIRT_LEG_MARGIN  0.0115
+#define SKIRT_LEG_SOFT    0.0160
+#define SKIRT_LEG_PASSES  3
+
 typedef struct {
     int bone;
     float a[3], b[3], r;
@@ -40,12 +46,25 @@ typedef struct {
     double A[CAP_MAX][3], B[CAP_MAX][3], WA[WRIST_MAX][3], WB[WRIST_MAX][3], n[3], P[3], reach;
 } Hand;
 
+typedef struct {
+    int ok;
+    int thigh, calf, foot;
+    double r_hip, r_knee, r_ankle;
+} LegCol;
+
 struct SkirtTouch {
     int npt, fore;
     uint32_t *pt, *ring0, *ring;
     float *disp, *hv;
     double *dh;
     Hand h[2], f[2];
+    /* Tapered leg collision + XPBD 1-ring draping buffers */
+    LegCol leg[2];
+    float *leg_disp, *leg_tmp, *pin_w;
+    /* Direct finger hold-pinning state (armature space) */
+    int hold_on;
+    float hold_anchor[3], hold_target[3], hold_cur[3], hold_vel[3];
+    float hold_radius;
 };
 
 static double smooth01(double e0, double e1, double x)
@@ -228,6 +247,76 @@ static double seg_dist(const double *p, const double *a, const double *b)
     return v3d_len(d);
 }
 
+static void fit_leg_collider(const BodyPack *pk, int mesh, const uint8_t *part, int skirt_part,
+                             int side, const Hand *hand, LegCol *lg)
+{
+    memset(lg, 0, sizeof *lg);
+    lg->thigh = hand->thigh;
+    lg->calf  = hand->calf;
+    const char *pre = side ? "Bip001 R" : "Bip001 L";
+    char nm[64];
+    snprintf(nm, sizeof nm, "%s Foot", pre);
+    lg->foot = body_find_bone(pk, nm);
+    lg->r_hip   = 0.082;
+    lg->r_knee  = 0.058;
+    lg->r_ankle = 0.044;
+    if (lg->thigh < 0 || lg->calf < 0) return;
+
+    double hip[3], knee[3], ankle[3];
+    for (int k = 0; k < 3; k++) {
+        hip[k]  = pk->bones[lg->thigh].head[k];
+        knee[k] = pk->bones[lg->calf].head[k];
+        ankle[k] = (lg->foot >= 0) ? pk->bones[lg->foot].head[k] : pk->bones[lg->calf].tail[k];
+    }
+    double th_ab[3] = {knee[0] - hip[0], knee[1] - hip[1], knee[2] - hip[2]};
+    double cf_ab[3] = {ankle[0] - knee[0], ankle[1] - knee[1], ankle[2] - knee[2]};
+    double th_l2 = v3d_dot(th_ab, th_ab);
+    double cf_l2 = v3d_dot(cf_ab, cf_ab);
+    if (th_l2 < 1e-6 || cf_l2 < 1e-6) { lg->ok = 1; return; }
+
+    const BodyMesh *me = &pk->meshes[mesh];
+    double *rh = malloc(sizeof(double) * (me->n_points + 1));
+    double *rk = malloc(sizeof(double) * (me->n_points + 1));
+    double *ra = malloc(sizeof(double) * (me->n_points + 1));
+    if (rh && rk && ra) {
+        int nh = 0, nk = 0, na = 0;
+        for (uint32_t p = me->point0; p < me->point0 + me->n_points; p++) {
+            if (part[p] == skirt_part) continue;
+            int b = dominant_bone(pk, p);
+            if (b < 0) continue;
+            const char *bn = body_str(pk, pk->bones[b].name);
+            int is_th = (b == lg->thigh) || (strncmp(bn, pre, 8) == 0 && strstr(bn, "Thigh"));
+            int is_cf = (b == lg->calf)  || (strncmp(bn, pre, 8) == 0 && strstr(bn, "Calf"));
+            if (!is_th && !is_cf) continue;
+            double pt[3] = { pk->pt_pos[3 * (size_t)p + 0], pk->pt_pos[3 * (size_t)p + 1], pk->pt_pos[3 * (size_t)p + 2] };
+            if (is_th) {
+                double ap[3] = {pt[0] - hip[0], pt[1] - hip[1], pt[2] - hip[2]};
+                double t = v3d_dot(ap, th_ab) / th_l2;
+                if (t >= 0.12 && t <= 1.05) {
+                    double perp[3] = {ap[0] - t * th_ab[0], ap[1] - t * th_ab[1], ap[2] - t * th_ab[2]};
+                    double r = v3d_len(perp);
+                    if (t <= 0.48) rh[nh++] = r;
+                    else if (t >= 0.72) rk[nk++] = r;
+                }
+            } else if (is_cf) {
+                double ap[3] = {pt[0] - knee[0], pt[1] - knee[1], pt[2] - knee[2]};
+                double t = v3d_dot(ap, cf_ab) / cf_l2;
+                if (t >= 0.0 && t <= 0.92) {
+                    double perp[3] = {ap[0] - t * cf_ab[0], ap[1] - t * cf_ab[1], ap[2] - t * cf_ab[2]};
+                    double r = v3d_len(perp);
+                    if (t <= 0.25) rk[nk++] = r;
+                    else if (t >= 0.45) ra[na++] = r;
+                }
+            }
+        }
+        if (nh >= 8) lg->r_hip   = r_clampd(quant(rh, nh, 0.90), 0.064, 0.115);
+        if (nk >= 8) lg->r_knee  = r_clampd(quant(rk, nk, 0.90), 0.048, 0.085);
+        if (na >= 8) lg->r_ankle = r_clampd(quant(ra, na, 0.88), 0.036, 0.068);
+    }
+    free(rh); free(rk); free(ra);
+    lg->ok = 1;
+}
+
 static int fit_hand(const BodyPack *pk, int mesh, int side, Hand *h, char *err, size_t errlen)
 {
     const char *pre = side ? "Bip001 R" : "Bip001 L";
@@ -376,9 +465,29 @@ static int build_ring(const BodyPack *pk, int mesh, SkirtTouch *st)
     st->ring0 = calloc((size_t)st->npt + 1, sizeof(uint32_t));
     st->hv = calloc(2 * (size_t)st->npt + 1, sizeof(float));
     st->dh = calloc(2 * (size_t)st->npt + 1, sizeof(double));
-    if (!idx || !st->ring0 || !st->hv || !st->dh) { free(idx); return -1; }
+    st->leg_disp = calloc(3 * (size_t)st->npt + 3, sizeof(float));
+    st->leg_tmp  = calloc(3 * (size_t)st->npt + 3, sizeof(float));
+    st->pin_w    = calloc((size_t)st->npt + 1, sizeof(float));
+    if (!idx || !st->ring0 || !st->hv || !st->dh || !st->leg_disp || !st->leg_tmp || !st->pin_w) {
+        free(idx);
+        return -1;
+    }
     for (uint32_t p = 0; p < me->n_points; p++) idx[p] = -1;
     for (int i = 0; i < st->npt; i++) idx[st->pt[i] - me->point0] = i;
+
+    /* Compute vertical mobility weight per skirt vertex (armature Y-up: waist anchored, lower hem free to drape) */
+    double ymin = 1e9, ymax = -1e9;
+    for (int i = 0; i < st->npt; i++) {
+        double y = pk->pt_pos[3 * (size_t)st->pt[i] + 1];
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+    }
+    double yspan = fmax(ymax - ymin, 0.05);
+    for (int i = 0; i < st->npt; i++) {
+        double y = pk->pt_pos[3 * (size_t)st->pt[i] + 1];
+        double top_frac = r_clampd((ymax - y) / yspan, 0.0, 1.0);
+        st->pin_w[i] = (float)smooth01(0.02, 0.24, top_frac);
+    }
 
     for (int pass = 0; pass < 2; pass++) {
         uint32_t *fill = NULL;
@@ -446,11 +555,13 @@ SkirtTouch *skirt_touch_create(const BodyPack *pk, char *err, size_t errlen)
     for (int s = 0; s < 2; s++)
         if (fit_hand(pk, mesh, s, &st->h[s], err, errlen) != 0) { skirt_touch_free(st); return NULL; }
     for (int s = 0; s < 2; s++) fit_fore(pk, mesh, s, &st->h[s], &st->f[s]);
+    for (int s = 0; s < 2; s++) fit_leg_collider(pk, mesh, part, ps, s, &st->h[s], &st->leg[s]);
     if (build_ring(pk, mesh, st) != 0) {
         skirt_touch_free(st);
         snprintf(err, errlen, "skirt_touch: out of memory");
         return NULL;
     }
+    st->hold_radius = 0.14f;
     return st;
 }
 
@@ -458,6 +569,7 @@ void skirt_touch_free(SkirtTouch *st)
 {
     if (!st) return;
     free(st->pt); free(st->disp); free(st->ring0); free(st->ring); free(st->hv); free(st->dh);
+    free(st->leg_disp); free(st->leg_tmp); free(st->pin_w);
     free(st);
 }
 
@@ -467,6 +579,22 @@ int skirt_touch_forearm(SkirtTouch *st, int on)
     st->fore = on != 0;
     for (int s = 0; s < 2; s++) { st->f[s].gate = 1.0; st->f[s].have_prev = 0; }
     return 0;
+}
+
+void skirt_touch_set_hold(SkirtTouch *st, int active, const float anchor_arm[3],
+                          const float pull_arm[3], float radius)
+{
+    if (!st) return;
+    st->hold_on = active ? 1 : 0;
+    if (active && anchor_arm && pull_arm) {
+        for (int k = 0; k < 3; k++) {
+            st->hold_anchor[k] = anchor_arm[k];
+            st->hold_target[k] = pull_arm[k];
+        }
+        st->hold_radius = radius > 0.04f ? radius : 0.14f;
+    } else {
+        st->hold_target[0] = st->hold_target[1] = st->hold_target[2] = 0.0f;
+    }
 }
 
 static void bounds(double hA, double dh, double Lp2, double tc, double dp2, double r, double rr, double *lo, double *hi)
@@ -612,6 +740,213 @@ static inline int in_reach(const Hand *h, const double x[3])
     return v3d_dot(dx, dx) < h->reach * h->reach;
 }
 
+/* Tapered capsule SDF push-out (KawaiiPhysics + VRM SpringBone style) */
+static int tapered_cap_push(const double p[3], const double A[3], const double B[3],
+                            double rA, double rB, double soft_shell, double out_push[3])
+{
+    double ab[3] = {B[0] - A[0], B[1] - A[1], B[2] - A[2]};
+    double ap[3] = {p[0] - A[0], p[1] - A[1], p[2] - A[2]};
+    double l2 = v3d_dot(ab, ab);
+    double t = l2 > 1e-12 ? r_clampd(v3d_dot(ap, ab) / l2, 0.0, 1.0) : 0.0;
+    double diff[3] = {ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]};
+    double dist = v3d_len(diff);
+    double r = rA + t * (rB - rA);
+    if (dist >= r + soft_shell) return 0;
+
+    double n[3];
+    if (dist > 1e-7) {
+        n[0] = diff[0] / dist; n[1] = diff[1] / dist; n[2] = diff[2] / dist;
+    } else {
+        /* Degenerate centerline fallback: push outward along forward (+Z in Robin armature Y-up space) */
+        n[0] = 0.0; n[1] = 0.15; n[2] = 1.0;
+        v3d_norm(n);
+    }
+
+    double push_mag = 0.0;
+    if (dist < r) {
+        push_mag = (r - dist) + soft_shell * 0.28;
+    } else if (soft_shell > 1e-6) {
+        double u = 1.0 - (dist - r) / soft_shell;
+        push_mag = soft_shell * 0.28 * u * u;
+    }
+    if (push_mag <= 1e-7) return 0;
+    /* Add subtle cloth drape lift along +Y (armature up) when pushed horizontally by a raised leg */
+    double horiz = sqrt(n[0] * n[0] + n[2] * n[2]);
+    out_push[0] = n[0] * push_mag;
+    out_push[1] = n[1] * push_mag + horiz * push_mag * 0.16;
+    out_push[2] = n[2] * push_mag;
+    return 1;
+}
+
+static void apply_leg_and_hold(SkirtTouch *st, const BodyFrame *fr, double dt)
+{
+    if (!st || st->npt <= 0 || !st->leg_disp || !st->leg_tmp) return;
+    float *pos = fr->pos;
+
+    /* 1. Step finger hold-pinning spring-damper */
+    if (dt > 0.0) {
+        float fdt = (float)r_clampd(dt, 0.001, 0.04);
+        float stiff = st->hold_on ? 190.0f : 120.0f;
+        float damp  = st->hold_on ? 24.0f  : 14.5f;
+        for (int k = 0; k < 3; k++) {
+            float err = st->hold_target[k] - st->hold_cur[k];
+            float acc = stiff * err - damp * st->hold_vel[k];
+            st->hold_vel[k] += acc * fdt;
+            st->hold_cur[k] += st->hold_vel[k] * fdt;
+        }
+        float cur2 = st->hold_cur[0]*st->hold_cur[0] + st->hold_cur[1]*st->hold_cur[1] + st->hold_cur[2]*st->hold_cur[2];
+        float vel2 = st->hold_vel[0]*st->hold_vel[0] + st->hold_vel[1]*st->hold_vel[1] + st->hold_vel[2]*st->hold_vel[2];
+        if (!st->hold_on && cur2 < 1e-8f && vel2 < 1e-7f) {
+            st->hold_cur[0] = st->hold_cur[1] = st->hold_cur[2] = 0.0f;
+            st->hold_vel[0] = st->hold_vel[1] = st->hold_vel[2] = 0.0f;
+        }
+    }
+
+    int has_hold = (fabsf(st->hold_cur[0]) + fabsf(st->hold_cur[1]) + fabsf(st->hold_cur[2])) > 1e-5f;
+    if (has_hold) {
+        float rad = st->hold_radius > 0.04f ? st->hold_radius : 0.14f;
+        float inv2s2 = 1.0f / (2.0f * (rad * 0.52f) * (rad * 0.52f));
+        float r2max = (rad * 1.65f) * (rad * 1.65f);
+        for (int i = 0; i < st->npt; i++) {
+            float *pf = pos + 3 * (size_t)st->pt[i];
+            float dx = pf[0] - st->hold_anchor[0];
+            float dy = pf[1] - st->hold_anchor[1];
+            float dz = pf[2] - st->hold_anchor[2];
+            float d2 = dx*dx + dy*dy + dz*dz;
+            if (d2 >= r2max) continue;
+            float w = expf(-d2 * inv2s2) * (0.25f + 0.75f * st->pin_w[i]);
+            pf[0] += st->hold_cur[0] * w;
+            pf[1] += st->hold_cur[1] * w;
+            pf[2] += st->hold_cur[2] * w;
+        }
+    }
+
+    /* 2. Build live tapered leg capsules (left & right thigh + calf) */
+    double hip[2][3], knee[2][3], ankle[2][3];
+    int leg_ok[2] = {0, 0};
+    for (int s = 0; s < 2; s++) {
+        const LegCol *lg = &st->leg[s];
+        if (!lg->ok || lg->thigh < 0 || lg->calf < 0) continue;
+        const float *T = fr->pose + 16 * (size_t)lg->thigh;
+        const float *K = fr->pose + 16 * (size_t)lg->calf;
+        for (int k = 0; k < 3; k++) {
+            hip[s][k]  = T[12 + k];
+            knee[s][k] = K[12 + k];
+        }
+        if (lg->foot >= 0) {
+            const float *F = fr->pose + 16 * (size_t)lg->foot;
+            for (int k = 0; k < 3; k++) ankle[s][k] = F[12 + k];
+        } else {
+            for (int k = 0; k < 3; k++) ankle[s][k] = knee[s][k] + (knee[s][k] - hip[s][k]) * 0.92;
+        }
+        leg_ok[s] = 1;
+    }
+    if (!leg_ok[0] && !leg_ok[1]) return;
+
+    /* 3. Compute raw tapered-capsule SDF push-out per skirt vertex */
+    int any_hit = 0;
+    for (int i = 0; i < st->npt; i++) {
+        const float *pf = pos + 3 * (size_t)st->pt[i];
+        double p[3] = {pf[0], pf[1], pf[2]};
+        double want[3] = {0.0, 0.0, 0.0};
+        for (int s = 0; s < 2; s++) {
+            if (!leg_ok[s]) continue;
+            const LegCol *lg = &st->leg[s];
+            double dp[3];
+            if (tapered_cap_push(p, hip[s], knee[s],
+                                 lg->r_hip + SKIRT_LEG_MARGIN, lg->r_knee + SKIRT_LEG_MARGIN,
+                                 SKIRT_LEG_SOFT, dp)) {
+                want[0] += dp[0]; want[1] += dp[1]; want[2] += dp[2];
+                any_hit = 1;
+            }
+            if (tapered_cap_push(p, knee[s], ankle[s],
+                                 lg->r_knee + SKIRT_LEG_MARGIN, lg->r_ankle + SKIRT_LEG_MARGIN,
+                                 SKIRT_LEG_SOFT * 0.85, dp)) {
+                want[0] += dp[0]; want[1] += dp[1]; want[2] += dp[2];
+                any_hit = 1;
+            }
+        }
+        float *ld = st->leg_disp + 3 * (size_t)i;
+        if (dt > 0.0) {
+            double wlen = v3d_len(want);
+            double clen = sqrt((double)ld[0]*ld[0] + (double)ld[1]*ld[1] + (double)ld[2]*ld[2]);
+            /* Instant outward push to prevent clipping; smooth spring settle on release */
+            double alpha = (wlen >= clen) ? 1.0 : (1.0 - exp(-fmax(dt, 0.016) * 18.0));
+            for (int k = 0; k < 3; k++) ld[k] = (float)(ld[k] + (want[k] - ld[k]) * alpha);
+        } else {
+            for (int k = 0; k < 3; k++) ld[k] = (float)want[k];
+        }
+    }
+
+    if (!any_hit) {
+        /* Decay residual leg displacement smoothly if legs are no longer pressing skirt */
+        int any_rem = 0;
+        for (int i = 0; i < st->npt; i++) {
+            float *ld = st->leg_disp + 3 * (size_t)i;
+            if (fabsf(ld[0]) + fabsf(ld[1]) + fabsf(ld[2]) > 1e-5f) {
+                any_rem = 1;
+                float *pf = pos + 3 * (size_t)st->pt[i];
+                pf[0] += ld[0]; pf[1] += ld[1]; pf[2] += ld[2];
+            } else {
+                ld[0] = ld[1] = ld[2] = 0.0f;
+            }
+        }
+        if (!any_rem) return;
+        return;
+    }
+
+    /* 4. XPBD-style 1-ring neighbor draping relaxation (3 Jacobi passes) */
+    for (int pass = 0; pass < SKIRT_LEG_PASSES; pass++) {
+        for (int i = 0; i < st->npt; i++) {
+            uint32_t j0 = st->ring0[i], j1 = st->ring0[i + 1];
+            const float *cur = st->leg_disp + 3 * (size_t)i;
+            float *dst = st->leg_tmp + 3 * (size_t)i;
+            if (j1 <= j0) {
+                dst[0] = cur[0]; dst[1] = cur[1]; dst[2] = cur[2];
+                continue;
+            }
+            float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+            float inv = 1.0f / (float)(j1 - j0);
+            for (uint32_t j = j0; j < j1; j++) {
+                const float *nb = st->leg_disp + 3 * (size_t)st->ring[j];
+                sx += nb[0]; sy += nb[1]; sz += nb[2];
+            }
+            float mob = 0.25f + 0.75f * st->pin_w[i];
+            dst[0] = (0.56f * cur[0] + 0.44f * sx * inv) * mob;
+            dst[1] = (0.56f * cur[1] + 0.44f * sy * inv) * mob;
+            dst[2] = (0.56f * cur[2] + 0.44f * sz * inv) * mob;
+        }
+        memcpy(st->leg_disp, st->leg_tmp, 3 * (size_t)st->npt * sizeof(float));
+    }
+
+    /* 5. Apply smoothed draping + final hard capsule SDF projection so ZERO penetration remains */
+    for (int i = 0; i < st->npt; i++) {
+        float *pf = pos + 3 * (size_t)st->pt[i];
+        float *ld = st->leg_disp + 3 * (size_t)i;
+        double p[3] = {pf[0] + ld[0], pf[1] + ld[1], pf[2] + ld[2]};
+        for (int s = 0; s < 2; s++) {
+            if (!leg_ok[s]) continue;
+            const LegCol *lg = &st->leg[s];
+            double dp[3];
+            if (tapered_cap_push(p, hip[s], knee[s],
+                                 lg->r_hip + SKIRT_LEG_MARGIN, lg->r_knee + SKIRT_LEG_MARGIN,
+                                 0.0, dp)) {
+                p[0] += dp[0]; p[1] += dp[1]; p[2] += dp[2];
+                ld[0] += (float)dp[0]; ld[1] += (float)dp[1]; ld[2] += (float)dp[2];
+            }
+            if (tapered_cap_push(p, knee[s], ankle[s],
+                                 lg->r_knee + SKIRT_LEG_MARGIN, lg->r_ankle + SKIRT_LEG_MARGIN,
+                                 0.0, dp)) {
+                p[0] += dp[0]; p[1] += dp[1]; p[2] += dp[2];
+                ld[0] += (float)dp[0]; ld[1] += (float)dp[1]; ld[2] += (float)dp[2];
+            }
+        }
+        pf[0] = (float)p[0];
+        pf[1] = (float)p[1];
+        pf[2] = (float)p[2];
+    }
+}
+
 void skirt_touch_apply(SkirtTouch *st, const BodyPack *pk, BodyFrame *fr, double dt)
 {
     (void)pk;
@@ -622,6 +957,7 @@ void skirt_touch_apply(SkirtTouch *st, const BodyPack *pk, BodyFrame *fr, double
             if (d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f)
                 for (int k = 0; k < 3; k++) pos[3 * (size_t)st->pt[i] + k] += d[k];
         }
+        apply_leg_and_hold(st, fr, 0.0);
         return;
     }
     for (int s = 0; s < 2; s++) if (st->h[s].ok) pose_hand(&st->h[s], fr, dt);
@@ -682,6 +1018,8 @@ void skirt_touch_apply(SkirtTouch *st, const BodyPack *pk, BodyFrame *fr, double
         if (d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f)
             for (int k = 0; k < 3; k++) pf[k] += d[k];
     }
+
+    apply_leg_and_hold(st, fr, dt);
 }
 
 int skirt_touch_points(const SkirtTouch *st, const uint32_t **pts, const float **disp)
