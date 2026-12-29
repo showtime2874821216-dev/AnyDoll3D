@@ -128,6 +128,7 @@
 #endif
 
 #include "robin_bare_feet.h"
+#include "robin_std_toe_cap.h"
 #include "robin_v2_body.h"
 #include "robin_v2_native_keep.h"
 #include "robin_v2_outfit_keep.h"
@@ -140,6 +141,7 @@ enum {
 typedef struct StockSubdiv {
     uint32_t n_verts, n_indices;
     uint32_t *src_a, *src_b;
+    uint8_t *is_bdy;
     float *dyn_cpu;
     GLuint vao, vb_dyn, vb_rest, ib;
     int dyn_dirty;
@@ -163,7 +165,10 @@ struct DrawGL {
     GLuint vao_peel[2], ib_peel, ib_shell_peel;
     GLuint vb_body_rest, vb_feet_rest, tex_knit;
     GLuint vao_stock_body, vao_stock_body_lower, vao_stock_body_no_feet, vao_stock_body_lower_no_feet;
-    GLuint vao_stock_feet;
+    GLuint vao_stock_feet, ib_stock_feet_body, vao_stock_feet_std_cap;
+    GLuint vb_feet_std_cap, vb_feet_std_cap_rest, ib_feet_std_cap;
+    uint32_t n_stock_feet_body_idx;
+    BareFeetMesh feet_std_cap;
     StockSubdiv st_native_shoes, st_native_bare, st_shoe_feet_body;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
@@ -728,7 +733,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float a = clamp(stretched_d + stretched_d * (1.0 - stretched_d) * 1.15 * knit_cov, 0.01, 0.985);\n"
         "    float intact_a = 1.0 - pow(max(1.0 - a, 0.008), path);\n"
         "    a = clamp(intact_a * (1.0 - tear_ladder) + tear_strands * 0.22, 0.0, 0.975);\n"
-        "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.004), 1.65);\n"
+        "    float piled = 1.0 - pow(max(1.0 - intact_a, 0.005), 1.60);\n"
         "    a = mix(a, max(a, piled), tear_rim);\n"
         "    if (tear_open > 0.5) a = min(0.96, max(0.70, intact_a)) * tear_loose;\n"
         "    else a = max(a, tear_loose * intact_a);\n"
@@ -745,8 +750,9 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float luma = dot(uColor, vec3(0.2126, 0.7152, 0.0722));\n"
         "    float blackYarn = 1.0 - smoothstep(0.008, 0.030, luma);\n"
         "    /* Focused warm silk sheen along highlight ridge, deep velvety dark at rim */\n"
-        "    vec3 silkLight = vec3(sheen) * mix(vec3(1.0), vec3(0.78, 0.65, 0.60), blackYarn);\n"
+        "    vec3 silkLight = vec3(sheen) * mix(vec3(1.0), vec3(0.70, 0.595, 0.56), blackYarn);\n"
         "    vec3 col = uColor * (0.34 + 0.54 * diff + 0.12 * back_fill) + silkLight;\n"
+        "    col = (col - silkLight * tear_rim * 0.65) * (1.0 - tear_rim * 0.16);\n"
         "    /* Micro-knit relief contrast on dark nylon yarns */\n"
         "    float darkFibre = 1.0 - smoothstep(0.03, 0.22, luma);\n"
         "    float relief = 0.10 * darkFibre * (0.65 * (diff - max(dot(N, L), 0.0)) +\n"
@@ -1000,7 +1006,7 @@ static void stock_subdiv_free(StockSubdiv *st)
     if (st->vb_dyn) glDeleteBuffers(1, &st->vb_dyn);
     if (st->vb_rest) glDeleteBuffers(1, &st->vb_rest);
     if (st->ib) glDeleteBuffers(1, &st->ib);
-    free(st->src_a); free(st->src_b); free(st->dyn_cpu);
+    free(st->src_a); free(st->src_b); free(st->is_bdy); free(st->dyn_cpu);
     memset(st, 0, sizeof *st);
 }
 
@@ -1036,11 +1042,13 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
     while (hcap < max_v * 2) hcap <<= 1;
     uint64_t *hkey = (uint64_t *)malloc((size_t)hcap * sizeof(uint64_t));
     uint32_t *hval = (uint32_t *)malloc((size_t)hcap * sizeof(uint32_t));
+    uint16_t *hcnt = (uint16_t *)calloc((size_t)hcap, sizeof(uint16_t));
     uint32_t *sa   = (uint32_t *)malloc((size_t)max_v * sizeof(uint32_t));
     uint32_t *sb   = (uint32_t *)malloc((size_t)max_v * sizeof(uint32_t));
+    uint8_t  *bdy  = (uint8_t  *)calloc((size_t)max_v, sizeof(uint8_t));
     uint32_t *ib   = (uint32_t *)malloc((size_t)n_tris * 12 * sizeof(uint32_t));
-    if (!hkey || !hval || !sa || !sb || !ib) {
-        free(hkey); free(hval); free(sa); free(sb); free(ib);
+    if (!hkey || !hval || !hcnt || !sa || !sb || !bdy || !ib) {
+        free(hkey); free(hval); free(hcnt); free(sa); free(sb); free(bdy); free(ib);
         return -1;
     }
     memset(hkey, 0xFF, (size_t)hcap * sizeof(uint64_t));
@@ -1066,10 +1074,13 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
             uint32_t h = (uint32_t)((key * 11400714819323198485ULL) >> 32) & hmask;
             while (hkey[h] != UINT64_MAX && hkey[h] != key) h = (h + 1) & hmask;
             if (hkey[h] == UINT64_MAX) {
-                hkey[h] = key; hval[h] = nv;
+                hkey[h] = key; hval[h] = nv; hcnt[h] = 1;
                 sa[nv] = a; sb[nv] = b;
                 m[k] = nv++;
-            } else m[k] = hval[h];
+            } else {
+                if (hcnt[h] < 65535) hcnt[h]++;
+                m[k] = hval[h];
+            }
         }
         /* 4 sub-triangles */
         ib[ni++] = c[0]; ib[ni++] = m[0]; ib[ni++] = m[2];
@@ -1077,13 +1088,19 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
         ib[ni++] = m[2]; ib[ni++] = m[1]; ib[ni++] = c[2];
         ib[ni++] = m[0]; ib[ni++] = m[1]; ib[ni++] = m[2];
     }
-    free(hkey); free(hval);
-    if (nv == 0 || ni == 0) { free(sa); free(sb); free(ib); return -1; }
+    for (uint32_t h = 0; h < hcap; h++) {
+        if (hkey[h] != UINT64_MAX && hcnt[h] == 1) {
+            uint32_t vid = hval[h];
+            if (vid < nv && sa[vid] != sb[vid]) bdy[vid] = 1;
+        }
+    }
+    free(hkey); free(hval); free(hcnt);
+    if (nv == 0 || ni == 0) { free(sa); free(sb); free(bdy); free(ib); return -1; }
 
     float *rest = (float *)malloc((size_t)nv * 6 * sizeof(float));
     st->dyn_cpu = (float *)calloc((size_t)nv * 6, sizeof(float));
     if (!rest || !st->dyn_cpu) {
-        free(rest); free(st->dyn_cpu); free(sa); free(sb); free(ib);
+        free(rest); free(st->dyn_cpu); free(sa); free(sb); free(bdy); free(ib);
         memset(st, 0, sizeof *st);
         return -1;
     }
@@ -1091,6 +1108,15 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
         uint32_t a = sa[i], b = sb[i];
         if (a == b) {
             memcpy(rest + 6 * (size_t)i, nrest + 6 * (size_t)a, 6 * sizeof(float));
+        } else if (bdy[i]) {
+            /* Boundary edge midpoint stays strictly linear to weld watertightly onto bare_feet! */
+            const float *pa = nrest + 6 * (size_t)a, *pb = nrest + 6 * (size_t)b;
+            float *op = rest + 6 * (size_t)i;
+            op[0] = 0.5f * (pa[0] + pb[0]); op[1] = 0.5f * (pa[1] + pb[1]); op[2] = 0.5f * (pa[2] + pb[2]);
+            float nx = pa[3] + pb[3], ny = pa[4] + pb[4], nz = pa[5] + pb[5];
+            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-6f) { op[3] = nx / nl; op[4] = ny / nl; op[5] = nz / nl; }
+            else { op[3] = pa[3]; op[4] = pa[4]; op[5] = pa[5]; }
         } else {
             stock_subdiv_eval_phong(nrest + 6 * (size_t)a, nrest + 6 * (size_t)a + 3,
                                     nrest + 6 * (size_t)b, nrest + 6 * (size_t)b + 3,
@@ -1101,6 +1127,7 @@ static int stock_subdiv_build(StockSubdiv *st, const uint32_t *src_ib, uint32_t 
     st->n_indices = ni;
     st->src_a = sa;
     st->src_b = sb;
+    st->is_bdy = bdy;
     st->vb_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STATIC_DRAW);
     st->vb_dyn  = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)nv * 6 * sizeof(float)), rest, GL_STREAM_DRAW);
     st->ib      = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)ni * sizeof(uint32_t)), ib, GL_STATIC_DRAW);
@@ -1129,6 +1156,14 @@ static void stock_subdiv_skin(StockSubdiv *st, const float *dyn_cpu)
         const float *da = dyn_cpu + 13 * (size_t)a;
         if (a == b) {
             memcpy(st->dyn_cpu + 6 * (size_t)i, da, 6 * sizeof(float));
+        } else if (st->is_bdy && st->is_bdy[i]) {
+            const float *db = dyn_cpu + 13 * (size_t)b;
+            float *op = st->dyn_cpu + 6 * (size_t)i;
+            op[0] = 0.5f * (da[0] + db[0]); op[1] = 0.5f * (da[1] + db[1]); op[2] = 0.5f * (da[2] + db[2]);
+            float nx = da[3] + db[3], ny = da[4] + db[4], nz = da[5] + db[5];
+            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-6f) { op[3] = nx / nl; op[4] = ny / nl; op[5] = nz / nl; }
+            else { op[3] = da[3]; op[4] = da[4]; op[5] = da[5]; }
         } else {
             const float *db = dyn_cpu + 13 * (size_t)b;
             stock_subdiv_eval_phong(da, da + 3, db, db + 3,
@@ -1523,6 +1558,55 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet);
             glBindVertexArray(0);
         }
+        /* Split heel/arch/instep triangles (excluding sculpted 5 toes) for standard rounded-toe stockings */
+        uint32_t *fb_ib = (uint32_t *)malloc((size_t)d->feet.n_indices * sizeof(uint32_t));
+        uint32_t n_fb = 0;
+        if (fb_ib) {
+            for (uint32_t t = 0; t + 2 < d->feet.n_indices; t += 3) {
+                uint32_t i0 = d->feet.indices[t], i1 = d->feet.indices[t + 1], i2 = d->feet.indices[t + 2];
+                float mz = d->feet.verts[i0].pos[2];
+                if (d->feet.verts[i1].pos[2] < mz) mz = d->feet.verts[i1].pos[2];
+                if (d->feet.verts[i2].pos[2] < mz) mz = d->feet.verts[i2].pos[2];
+                if (mz < 0.064f) {
+                    fb_ib[n_fb++] = i0; fb_ib[n_fb++] = i1; fb_ib[n_fb++] = i2;
+                }
+            }
+            if (n_fb > 0) {
+                d->n_stock_feet_body_idx = n_fb;
+                d->ib_stock_feet_body = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)n_fb * sizeof(uint32_t)), fb_ib, GL_STATIC_DRAW);
+                glBindVertexArray(d->vao_stock_feet);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_stock_feet_body);
+                glBindVertexArray(0);
+            }
+            free(fb_ib);
+        }
+        if (std_toe_cap_init(&d->feet_std_cap, pk) == 0 && d->feet_std_cap.n_verts > 0 && d->feet_std_cap.n_indices > 0) {
+            float *crest = (float *)calloc((size_t)d->feet_std_cap.n_verts * 6, sizeof(float));
+            if (crest) {
+                for (uint32_t i = 0; i < d->feet_std_cap.n_verts; i++) {
+                    crest[6 * (size_t)i + 0] = d->feet_std_cap.verts[i].pos[0];
+                    crest[6 * (size_t)i + 1] = d->feet_std_cap.verts[i].pos[1];
+                    crest[6 * (size_t)i + 2] = d->feet_std_cap.verts[i].pos[2];
+                    crest[6 * (size_t)i + 3] = d->feet_std_cap.verts[i].nrm[0];
+                    crest[6 * (size_t)i + 4] = d->feet_std_cap.verts[i].nrm[1];
+                    crest[6 * (size_t)i + 5] = d->feet_std_cap.verts[i].nrm[2];
+                }
+                d->vb_feet_std_cap_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * 6 * sizeof(float)), crest, GL_STATIC_DRAW);
+                d->vb_feet_std_cap = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * ROBIN_BF_STRIDE_F * sizeof(float)), NULL, GL_STREAM_DRAW);
+                d->ib_feet_std_cap = make_buf(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->feet_std_cap.n_indices * sizeof(uint32_t)), d->feet_std_cap.indices, GL_STATIC_DRAW);
+                free(crest);
+                glGenVertexArrays(1, &d->vao_stock_feet_std_cap);
+                glBindVertexArray(d->vao_stock_feet_std_cap);
+                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap);
+                glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
+                glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
+                glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap_rest);
+                glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+                glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d->ib_feet_std_cap);
+                glBindVertexArray(0);
+            }
+        }
     }
     if (d->body.n_verts > 0 && d->vb_body && d->ib_body) {
         float *brest = (float *)calloc((size_t)d->body.n_verts * 6, sizeof(float));
@@ -1814,7 +1898,13 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_stock_body_lower) glDeleteVertexArrays(1, &d->vao_stock_body_lower);
     if (d->vao_stock_body_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_no_feet);
     if (d->vao_stock_body_lower_no_feet) glDeleteVertexArrays(1, &d->vao_stock_body_lower_no_feet);
+    bare_feet_free(&d->feet_std_cap);
     if (d->vao_stock_feet) glDeleteVertexArrays(1, &d->vao_stock_feet);
+    if (d->ib_stock_feet_body) glDeleteBuffers(1, &d->ib_stock_feet_body);
+    if (d->vao_stock_feet_std_cap) glDeleteVertexArrays(1, &d->vao_stock_feet_std_cap);
+    if (d->vb_feet_std_cap) glDeleteBuffers(1, &d->vb_feet_std_cap);
+    if (d->vb_feet_std_cap_rest) glDeleteBuffers(1, &d->vb_feet_std_cap_rest);
+    if (d->ib_feet_std_cap) glDeleteBuffers(1, &d->ib_feet_std_cap);
     free(d->ib_full_cpu); free(d->sh_full_cpu); free(d->ib_peel_cpu); free(d->sh_peel_cpu);
     free(d->tri_garment); free(d->tri_cy);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
@@ -2097,6 +2187,13 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet);
         glBufferData(GL_ARRAY_BUFFER, fsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, fsz, d->feet.dyn_cpu);
+        if (d->feet_std_cap.n_verts > 0 && d->vb_feet_std_cap) {
+            bare_feet_skin(&d->feet_std_cap, pk, fr, NULL);
+            GLsizeiptr csz = (GLsizeiptr)((size_t)d->feet_std_cap.n_verts * ROBIN_BF_STRIDE_F * sizeof(float));
+            glBindBuffer(GL_ARRAY_BUFFER, d->vb_feet_std_cap);
+            glBufferData(GL_ARRAY_BUFFER, csz, NULL, GL_STREAM_DRAW);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, csz, d->feet_std_cap.dyn_cpu);
+        }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->feet_vb_valid = 1;
     }
@@ -2333,7 +2430,12 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
                 glBindVertexArray(d->st_native_bare.vao);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->st_native_bare.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
-            if (d->vao_stock_feet && d->feet.n_indices > 0) {
+            if (d->vao_stock_feet && d->n_stock_feet_body_idx > 0 && d->vao_stock_feet_std_cap && d->feet_std_cap.n_indices > 0) {
+                glBindVertexArray(d->vao_stock_feet);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->n_stock_feet_body_idx, GL_UNSIGNED_INT, (const void *)0);
+                glBindVertexArray(d->vao_stock_feet_std_cap);
+                glDrawElements(GL_TRIANGLES, (GLsizei)d->feet_std_cap.n_indices, GL_UNSIGNED_INT, (const void *)0);
+            } else if (d->vao_stock_feet && d->feet.n_indices > 0) {
                 glBindVertexArray(d->vao_stock_feet);
                 glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
             }
