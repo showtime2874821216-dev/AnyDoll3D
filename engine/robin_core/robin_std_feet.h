@@ -2,7 +2,7 @@
  * (标准连体袜 / 圆头包趾袜) for ALL outfit modes:
  * - draw_feet (原生脱鞋漏足): robin_std_feet_data.h welded bit-exact onto Robin's calf seam.
  * - draw_body (裸体 / 下半身脱鞋): robin_v2_body + welded rounded-toe dome (0 open edges!).
- * Replaces the disconnected robin_std_toe_cap.h sleeve & per-pixel u_std_toe_cut completely.
+ * Replaces the disconnected sleeve & per-pixel cut completely.
  */
 #ifndef ROBIN_STD_FEET_H
 #define ROBIN_STD_FEET_H
@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Bit-exact match with robin_bare_feet.h ankle/foot/toe bone weights so draw_feet
+ * bare skin and standard stocking deform identically with zero ankle/Achilles poke-through. */
 static void sf_assign_foot_weights(BareFootVert *v, float px, float py, float pz,
                                    int b_lc, int b_rc, int b_lf, int b_lt, int b_rf, int b_rt)
 {
@@ -23,8 +25,8 @@ static void sf_assign_foot_weights(BareFootVert *v, float px, float py, float pz
     int bf = is_left ? b_lf : b_rf;
     int bt = is_left ? b_lt : b_rt;
 
-    float w_calf = bf_smoothstep(0.068f, 0.145f, py);
-    float w_toe  = bf_smoothstep(0.052f, 0.082f, pz) * (1.0f - bf_smoothstep(0.040f, 0.078f, py));
+    float w_calf = bf_smoothstep(0.090f, 0.158f, py);
+    float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
     float w_foot = 1.0f - w_calf - w_toe;
     if (w_foot < 0.0f) w_foot = 0.0f;
     float wsum = w_calf + w_foot + w_toe;
@@ -88,8 +90,6 @@ static int std_feet_init(BareFeetMesh *m, const BodyPack *pk)
 static void std_feet_skin(BareFeetMesh *m, const BodyPack *pk, const BodyFrame *fr, const float *robin_dyn)
 {
     if (!m || !m->verts || !m->dyn_cpu || !fr || !fr->deform) return;
-    /* Pass NULL for robin_dyn into bare_feet_skin so it doesn't apply ROBIN_BF_SEAM indices,
-     * then apply ROBIN_SF_SEAM indices below for bit-exact calf seam welding. */
     bare_feet_skin(m, pk, fr, NULL);
     if (robin_dyn) {
         for (uint32_t s = 0; s < ROBIN_SF_NSEAM; s++) {
@@ -159,7 +159,7 @@ static int std_body_stock_build_indices(const BareBodyMesh *body, int lower_only
     uint8_t *drop = (uint8_t *)calloc(n_tris, 1);
     if (!drop) return -1;
     for (uint32_t i = 0; i < ROBIN_SF_V2_NDROP; i++) {
-        uint32_t ti = (uint32_t)ROBIN_SF_V2_DROP_TRI[i];
+        uint32_t ti = (uint32_t)ROBIN_SF_V2_DROP_TRIS[i];
         if (ti < n_tris) drop[ti] = 1;
     }
 
@@ -183,10 +183,10 @@ static int std_body_stock_build_indices(const BareBodyMesh *body, int lower_only
     }
     free(drop);
 
-    /* Append welded rounded-toe dome triangles referencing body vertices (<0x8000) and dome vertices (>=0x8000) */
+    /* Append welded rounded-toe dome triangles referencing body vertices (<ROBIN_V2_NVERTS)
+     * and dome vertices (>=ROBIN_V2_NVERTS). */
     for (uint32_t i = 0; i < ROBIN_SF_DOME_NINDICES; i++) {
-        uint32_t raw = (uint32_t)ROBIN_SF_DOME_BODY_IDX[i];
-        ib[nc++] = (raw >= 0x8000u) ? (body->n_verts + (raw - 0x8000u)) : raw;
+        ib[nc++] = (uint32_t)ROBIN_SF_DOME_V2_IDX[i];
     }
     *out_ib = ib;
     *out_nidx = nc;
