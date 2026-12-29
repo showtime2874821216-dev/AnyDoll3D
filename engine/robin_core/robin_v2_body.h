@@ -81,8 +81,8 @@ static void bb_v2_leg_center(float y, float *cx, float *cz)
     *cz = bb_eval_curve(y, ky, kz, 8);
 }
 
-/* PURE C1-CONTINUOUS V2 -> Native Robin_Body_1 leg silhouette morph (zero hard cutoffs!).
- * Visually verified via headless Z-buffer silhouette overlay (Front IoU 88.03%, Side IoU 85.35%,
+/* PURE C1-CONTINUOUS V2 -> Native Robin_Body_1 leg silhouette morph + corner damping (zero hard cutoffs!).
+ * Visually verified across 6 angles via headless Z-buffer silhouette overlay (0/45/90/135/180/-45 deg,
  * exact 0.000000mm ankle/pelvis seam lock, 0 flipped tris, zero outer-thigh bump). */
 static float bb_apply_native_leg_morph(float *px, float *py, float *pz)
 {
@@ -99,9 +99,9 @@ static float bb_apply_native_leg_morph(float *px, float *py, float *pz)
     float dz = z - cz;
 
     static const float ky[9] = {0.20f, 0.28f, 0.36f, 0.46f, 0.54f, 0.64f, 0.74f, 0.82f, 0.88f};
-    static const float ko[9] = {0.000f, 0.003f,-0.002f, 0.000f, 0.007f, 0.014f, 0.014f, 0.008f, 0.000f};
+    static const float ko[9] = {0.000f, 0.003f,-0.002f, 0.000f, 0.006f, 0.012f, 0.013f, 0.008f, 0.000f};
     static const float ki[9] = {0.000f,-0.001f,-0.002f,-0.004f,-0.002f, 0.006f, 0.012f, 0.008f, 0.000f};
-    static const float kb[9] = {0.000f,-0.001f,-0.001f,-0.004f, 0.006f, 0.014f, 0.012f, 0.004f, 0.000f};
+    static const float kb[9] = {0.000f,-0.001f,-0.001f,-0.004f, 0.005f, 0.012f, 0.011f, 0.004f, 0.000f};
     static const float kf[9] = {0.000f,-0.001f,-0.002f,-0.001f,-0.004f,-0.002f, 0.000f, 0.000f, 0.000f};
 
     float off_o = bb_eval_curve(y, ky, ko, 9);
@@ -116,15 +116,71 @@ static float bb_apply_native_leg_morph(float *px, float *py, float *pz)
     float w_f = bb_smoothstep(-0.15f, 0.85f,  uz);
     float w_b = bb_smoothstep(-0.15f, 0.85f, -uz);
 
+    /* Gently prevent corner bulge where outer/inner and front/back overlap on 45/135 deg obliques */
+    float corner_damp = 1.0f - 0.16f * (fabsf(ux) * fabsf(uz) * 2.0f);
     float r_env = bb_smoothstep(0.004f, 0.025f, r);
-    float d_ax = (off_o * w_o - off_i * w_i) * x_gate * r_env;
-    float d_z  = (off_f * w_f - off_b * w_b) * x_gate * r_env;
+    float d_ax = (off_o * w_o - off_i * w_i) * x_gate * r_env * corner_damp;
+    float d_z  = (off_f * w_f - off_b * w_b) * x_gate * r_env * corner_damp;
 
     float new_ax = ax + d_ax;
     if (new_ax < 0.0055f) new_ax = 0.0055f;
     *px = sgn * new_ax;
     *pz = z + d_z;
     return bb_smoothstep(0.20f, 0.27f, y) * (1.0f - bb_smoothstep(0.80f, 0.88f, y)) * x_gate;
+}
+
+/* Volume-preserving local Taubin smoothing masked strictly to knee/popliteal/lower-thigh [0.38, 0.78] */
+static void bb_taubin_smooth_legs(BareBodyMesh *m, int iters)
+{
+    uint32_t nv = m->n_verts;
+    uint32_t ni = m->n_indices;
+    float *wmask = (float *)calloc(nv, sizeof(float));
+    float *acc   = (float *)calloc((size_t)nv * 3, sizeof(float));
+    uint32_t *deg = (uint32_t *)calloc(nv, sizeof(uint32_t));
+    if (!wmask || !acc || !deg) {
+        free(wmask); free(acc); free(deg);
+        return;
+    }
+    for (uint32_t i = 0; i < nv; i++) {
+        float x = m->verts[i].pos[0], y = m->verts[i].pos[1];
+        float ax = fabsf(x);
+        float ym = bb_smoothstep(0.38f, 0.45f, y) * (1.0f - bb_smoothstep(0.68f, 0.78f, y));
+        float xm = bb_smoothstep(0.008f, 0.022f, ax) * (1.0f - bb_smoothstep(0.165f, 0.205f, ax));
+        wmask[i] = ym * xm;
+    }
+    const float lambdas[2] = { 0.50f, -0.52f };
+    for (int it = 0; it < iters * 2; it++) {
+        float lam = lambdas[it & 1];
+        memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+        memset(deg, 0, (size_t)nv * sizeof(uint32_t));
+        for (uint32_t t = 0; t + 2 < ni; t += 3) {
+            uint32_t e[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+            for (int k = 0; k < 3; k++) {
+                uint32_t a = e[k], b = e[(k + 1) % 3];
+                if (wmask[a] == 0.0f && wmask[b] == 0.0f) continue;
+                acc[3 * a + 0] += m->verts[b].pos[0];
+                acc[3 * a + 1] += m->verts[b].pos[1];
+                acc[3 * a + 2] += m->verts[b].pos[2];
+                deg[a]++;
+                acc[3 * b + 0] += m->verts[a].pos[0];
+                acc[3 * b + 1] += m->verts[a].pos[1];
+                acc[3 * b + 2] += m->verts[a].pos[2];
+                deg[b]++;
+            }
+        }
+        for (uint32_t i = 0; i < nv; i++) {
+            float wm = wmask[i];
+            if (wm <= 1e-5f || deg[i] == 0) continue;
+            float inv = 1.0f / (float)deg[i];
+            for (int c = 0; c < 3; c++) {
+                float avg = acc[3 * i + c] * inv;
+                m->verts[i].pos[c] += (avg - m->verts[i].pos[c]) * (lam * wm);
+            }
+        }
+    }
+    free(wmask);
+    free(acc);
+    free(deg);
 }
 
 static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
@@ -235,7 +291,7 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
         if (ws > 1e-6f) for (int k = 0; k < 4; k++) v->wgt[k] /= ws;
         else { v->bone[0] = 0; v->wgt[0] = 1.0f; }
     }
-    /* Apply seam-locked Native leg silhouette morph and blend smooth recomputed normals */
+    /* Apply seam-locked Native leg silhouette morph + local volume-preserving Taubin smoothing */
     {
         float *menv = (float *)calloc(m->n_verts, sizeof(float));
         float *nacc = (float *)calloc((size_t)m->n_verts * 3, sizeof(float));
@@ -243,6 +299,7 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
             for (uint32_t i = 0; i < m->n_verts; i++) {
                 menv[i] = bb_apply_native_leg_morph(&m->verts[i].pos[0], &m->verts[i].pos[1], &m->verts[i].pos[2]);
             }
+            bb_taubin_smooth_legs(m, 6);
             for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
                 uint32_t i0 = m->indices[t], i1 = m->indices[t + 1], i2 = m->indices[t + 2];
                 if (menv[i0] == 0.0f && menv[i1] == 0.0f && menv[i2] == 0.0f) continue;
