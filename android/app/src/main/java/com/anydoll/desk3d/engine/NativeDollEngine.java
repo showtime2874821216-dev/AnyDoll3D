@@ -242,6 +242,22 @@ public final class NativeDollEngine {
         return handle != 0L && data != null && nativeImportPose(handle, data);
     }
 
+    public synchronized int peelDrag(float nx, float ny, float dx, float dy) {
+        return handle != 0 ? nativePeelDrag(handle, nx, ny, dx, dy) : 0;
+    }
+    public synchronized void setStocking(boolean enabled, float r, float g, float b,
+                                         float denier, int style, float leftLvl, float rightLvl) {
+        if (handle != 0) nativeSetStocking(handle, enabled, r, g, b, denier, style, leftLvl, rightLvl);
+    }
+    public synchronized float[] getStocking() {
+        return handle != 0 ? nativeGetStocking(handle) : new float[8];
+    }
+    public synchronized void setGarmentPeel(float outerPeel, float skirtPeel) {
+        if (handle != 0) nativeSetGarmentPeel(handle, outerPeel, skirtPeel);
+    }
+    public synchronized float[] getGarmentPeel() {
+        return handle != 0 ? nativeGetGarmentPeel(handle) : new float[2];
+    }
     public synchronized int grabDrag(float nx, float ny, float dx, float dy) {
         return handle != 0L ? nativeGrabDrag(handle, nx, ny, dx, dy) : 0;
     }
@@ -672,6 +688,12 @@ public final class NativeDollEngine {
     private static native void nativeClearDirectPose(long h);
     private static native float[] nativeExportPose(long h);
     private static native boolean nativeImportPose(long h, float[] data);
+    private static native int nativePeelDrag(long h, float nx, float ny, float dx, float dy);
+    private static native void nativeSetStocking(long h, boolean enabled, float r, float g, float b,
+                                                 float denier, int style, float leftLvl, float rightLvl);
+    private static native float[] nativeGetStocking(long h);
+    private static native void nativeSetGarmentPeel(long h, float outerPeel, float skirtPeel);
+    private static native float[] nativeGetGarmentPeel(long h);
     private static native int nativeGrabDrag(long h, float nx, float ny, float dx, float dy);
     private static native int nativePartCount(long h);
     private static native String nativePartName(long h, int idx);

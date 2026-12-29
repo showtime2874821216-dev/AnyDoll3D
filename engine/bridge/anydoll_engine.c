@@ -110,6 +110,16 @@ struct AnyDollEngine {
     int      robin_outer_hidden;
     int      robin_skirt_hidden;
     int      robin_inner_bare;
+    int      stocking_on;
+    float    stocking_rgb[3];
+    float    stocking_denier;
+    int      stocking_style;
+    float    stocking_l;
+    float    stocking_r;
+    float    outer_peel;
+    float    skirt_peel;
+    float    shoe_pull_acc;
+    int      peel_active_zone;
     RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
     int      n_robin_actions;
 
@@ -236,6 +246,16 @@ AnyDollEngine *anydoll_create(void) {
     e->physics_on = 1;
     e->auto_blink = 1;
     e->look_on = 1;
+    e->stocking_on = 0;
+    e->stocking_rgb[0] = 0.05f; e->stocking_rgb[1] = 0.045f; e->stocking_rgb[2] = 0.055f;
+    e->stocking_denier = 0.35f;
+    e->stocking_style = 0;
+    e->stocking_l = 0.82f;
+    e->stocking_r = 0.82f;
+    e->outer_peel = 0.0f;
+    e->skirt_peel = 0.0f;
+    e->shoe_pull_acc = 0.0f;
+    e->peel_active_zone = 0;
     e->quality_level = 1; /* Default 2K Crisp (1.20x SSAA + 2K shadow + 4x MSAA + CAS, sharp & cool!) */
     e->sharpen = 0.72f;
     return e;
@@ -463,6 +483,10 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         double asp = (double)e->width / (double)(e->height > 0 ? e->height : 1);
         live_app_step(&e->robin_app, dt, asp);
         draw_gl_set_soft_body(e->robin_gl, &e->robin_app.phys.state);
+        draw_gl_set_stocking(e->robin_gl, e->stocking_on,
+                             e->stocking_rgb[0], e->stocking_rgb[1], e->stocking_rgb[2],
+                             e->stocking_denier, e->stocking_style, e->stocking_l, e->stocking_r);
+        draw_gl_set_garment_peel(e->robin_gl, e->outer_peel, e->skirt_peel);
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) {
         uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
@@ -1514,6 +1538,206 @@ int anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y) {
     return UNI_ZONE_NONE;
 }
 
+
+void anydoll_set_stocking(AnyDollEngine *e, int enabled, float r, float g, float b,
+                          float denier, int style, float left_lvl, float right_lvl) {
+    if (!e) return;
+    e->stocking_on = enabled ? 1 : 0;
+    e->stocking_rgb[0] = um_clampf(r, 0.0f, 1.0f);
+    e->stocking_rgb[1] = um_clampf(g, 0.0f, 1.0f);
+    e->stocking_rgb[2] = um_clampf(b, 0.0f, 1.0f);
+    e->stocking_denier = um_clampf(denier, 0.0f, 1.0f);
+    e->stocking_style = (style < 0) ? 0 : (style > 3 ? 3 : style);
+    e->stocking_l = um_clampf(left_lvl, 0.0f, 1.0f);
+    e->stocking_r = um_clampf(right_lvl, 0.0f, 1.0f);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.dirty = 1;
+    }
+}
+
+void anydoll_get_stocking(const AnyDollEngine *e, float out8[8]) {
+    if (!out8) return;
+    if (!e) { memset(out8, 0, 8 * sizeof(float)); return; }
+    out8[0] = (float)e->stocking_on;
+    out8[1] = e->stocking_rgb[0];
+    out8[2] = e->stocking_rgb[1];
+    out8[3] = e->stocking_rgb[2];
+    out8[4] = e->stocking_denier;
+    out8[5] = (float)e->stocking_style;
+    out8[6] = e->stocking_l;
+    out8[7] = e->stocking_r;
+}
+
+void anydoll_set_garment_peel(AnyDollEngine *e, float outer_peel, float skirt_peel) {
+    if (!e) return;
+    e->outer_peel = um_clampf(outer_peel, 0.0f, 1.0f);
+    e->skirt_peel = um_clampf(skirt_peel, 0.0f, 1.0f);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.dirty = 1;
+    }
+}
+
+void anydoll_get_garment_peel(const AnyDollEngine *e, float out2[2]) {
+    if (!out2) return;
+    if (!e) { out2[0] = 0.0f; out2[1] = 0.0f; return; }
+    out2[0] = e->outer_peel;
+    out2[1] = e->skirt_peel;
+}
+
+static int robin_find_bone_exact(const BodyPack *pk, const char *name) {
+    for (uint32_t b = 0; b < pk->n_bones; b++) {
+        if (strcmp(body_str(pk, pk->bones[b].name), name) == 0) return (int)b;
+    }
+    return -1;
+}
+
+int anydoll_peel_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px) {
+    if (!e) return 0;
+    if (e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready || !e->robin_app.fr.pose) return 0;
+    float dmag = sqrtf(dx_px * dx_px + dy_px * dy_px);
+    if (dmag < 0.5f) return 0;
+
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+    float h_px = (e->height > 0) ? (float)e->height : 1600.0f;
+    float zoom_boost = 1.0f + um_clampf(e->robin_app.cam.o.zoom, 0.0f, 1.5f) * 0.40f;
+    float rad = 0.16f * zoom_boost;
+    float r2 = rad * rad;
+
+    static const struct { const char *bone; int zone; float bias; } SAMPLES[] = {
+        { "Bip001 Spine2",    1, 0.0f    },
+        { "Bip001 Spine1",    1, 0.0f    },
+        { "Bip001 L Clavicle",1, 0.001f  },
+        { "Bip001 R Clavicle",1, 0.001f  },
+        { "Bip001 L UpperArm",1, 0.002f  },
+        { "Bip001 R UpperArm",1, 0.002f  },
+        { "Bip001 Pelvis",    2, 0.0f    },
+        { "Bip001 Spine",     2, 0.0005f },
+        { "Bip001 L Thigh",   3, 0.0f    },
+        { "Bip001 L Calf",    3, 0.0f    },
+        { "Bip001 R Thigh",   4, 0.0f    },
+        { "Bip001 R Calf",    4, 0.0f    },
+        { "Bip001 L Foot",    5, 0.0008f },
+        { "Bip001 R Foot",    5, 0.0008f },
+        { "Bip001 L Toe0",    5, 0.0f    },
+        { "Bip001 R Toe0",    5, 0.0f    },
+    };
+
+    int best_zone = 0;
+    float best_score = r2;
+    float bone_pos[16][3];
+    int bone_ok[16];
+    memset(bone_ok, 0, sizeof(bone_ok));
+
+    for (int i = 0; i < (int)(sizeof(SAMPLES) / sizeof(SAMPLES[0])); i++) {
+        int bi = robin_find_bone_exact(&e->robin_pk, SAMPLES[i].bone);
+        if (bi < 0) continue;
+        float bw[16];
+        body_bone_world(&e->robin_pk, &e->robin_app.fr, bi, bw);
+        bone_pos[i][0] = bw[12]; bone_pos[i][1] = bw[13]; bone_pos[i][2] = bw[14];
+        bone_ok[i] = 1;
+        float sx, sy;
+        if (!project_robin_point(&e->robin_app.view, asp, bone_pos[i], &sx, &sy)) continue;
+        float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+        float d2 = ddx * ddx + ddy * ddy;
+        int z = SAMPLES[i].zone;
+        float score = d2 + SAMPLES[i].bias;
+        if (z == 5 && e->stocking_on && (e->stocking_l > 0.08f || e->stocking_r > 0.08f) && (i == 12 || i == 13)) {
+            z = (i == 12) ? 3 : 4;
+        }
+        if (d2 < r2 && score < best_score) {
+            best_score = score;
+            best_zone = z;
+        }
+    }
+
+    const int leg_pairs[4][3] = {
+        { 8,  9, 3 },
+        { 9, 12, 3 },
+        {10, 11, 4 },
+        {11, 13, 4 },
+    };
+    for (int p = 0; p < 4; p++) {
+        int a = leg_pairs[p][0], b = leg_pairs[p][1], z = leg_pairs[p][2];
+        if (!bone_ok[a] || !bone_ok[b]) continue;
+        for (int k = 1; k <= 2; k++) {
+            float t = (float)k / 3.0f;
+            float mp[3] = {
+                bone_pos[a][0] + (bone_pos[b][0] - bone_pos[a][0]) * t,
+                bone_pos[a][1] + (bone_pos[b][1] - bone_pos[a][1]) * t,
+                bone_pos[a][2] + (bone_pos[b][2] - bone_pos[a][2]) * t
+            };
+            float sx, sy;
+            if (!project_robin_point(&e->robin_app.view, asp, mp, &sx, &sy)) continue;
+            float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+            float d2 = ddx * ddx + ddy * ddy;
+            if (d2 < r2 && d2 < best_score) {
+                best_score = d2;
+                best_zone = z;
+            }
+        }
+    }
+
+    if (bone_ok[6] && bone_ok[8] && bone_ok[10]) {
+        float mp[3] = {
+            0.5f * bone_pos[6][0] + 0.25f * (bone_pos[8][0] + bone_pos[10][0]),
+            0.5f * bone_pos[6][1] + 0.25f * (bone_pos[8][1] + bone_pos[10][1]) - 0.08f,
+            0.5f * bone_pos[6][2] + 0.25f * (bone_pos[8][2] + bone_pos[10][2])
+        };
+        float sx, sy;
+        if (project_robin_point(&e->robin_app.view, asp, mp, &sx, &sy)) {
+            float ddx = (norm_x - sx) * asp, ddy = (norm_y - sy);
+            float d2 = ddx * ddx + ddy * ddy;
+            if (d2 < r2 && d2 < best_score) {
+                best_score = d2;
+                best_zone = 2;
+            }
+        }
+    }
+
+    if (best_zone == 0) return 0;
+
+    float dy_norm = dy_px / (0.36f * h_px);
+    if (best_zone == 1) {
+        if (e->robin_outer_hidden && dy_px > 2.0f) {
+            e->robin_outer_hidden = 0;
+            e->outer_peel = 0.96f;
+        }
+        e->outer_peel = um_clampf(e->outer_peel - dy_norm, 0.0f, 1.0f);
+        if (e->outer_peel >= 0.995f) e->outer_peel = 1.0f;
+        if (e->outer_peel <= 0.005f) e->outer_peel = 0.0f;
+    } else if (best_zone == 2) {
+        if (e->robin_skirt_hidden && dy_px < -2.0f) {
+            e->robin_skirt_hidden = 0;
+            e->skirt_peel = 0.96f;
+        }
+        e->skirt_peel = um_clampf(e->skirt_peel + dy_norm, 0.0f, 1.0f);
+        if (e->skirt_peel >= 0.995f) e->skirt_peel = 1.0f;
+        if (e->skirt_peel <= 0.005f) e->skirt_peel = 0.0f;
+    } else if (best_zone == 3) {
+        if (!e->stocking_on && dy_px < -2.0f) {
+            e->stocking_on = 1;
+            if (e->stocking_l < 0.04f) e->stocking_l = 0.04f;
+        }
+        if (e->stocking_on) {
+            e->stocking_l = um_clampf(e->stocking_l - dy_norm * 0.92f, 0.0f, 1.0f);
+        }
+    } else if (best_zone == 4) {
+        if (!e->stocking_on && dy_px < -2.0f) {
+            e->stocking_on = 1;
+            if (e->stocking_r < 0.04f) e->stocking_r = 0.04f;
+        }
+        if (e->stocking_on) {
+            e->stocking_r = um_clampf(e->stocking_r - dy_norm * 0.92f, 0.0f, 1.0f);
+        }
+    } else if (best_zone == 5) {
+        if (dy_px > 10.0f) e->robin_shoes_hidden = 1;
+        else if (dy_px < -10.0f) e->robin_shoes_hidden = 0;
+    }
+
+    e->robin_app.dirty = 1;
+    return best_zone;
+}
+
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
@@ -1767,8 +1991,14 @@ void anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible) {
 }
 
 void anydoll_reset_parts(AnyDollEngine *e) {
+    if (!e) return;
     int n = anydoll_part_count(e);
     for (int i = 0; i < n; i++) anydoll_set_part_visible(e, i, 1);
+    e->outer_peel = 0.0f;
+    e->skirt_peel = 0.0f;
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        e->robin_app.dirty = 1;
+    }
 }
 
 /* -------------------------------------------------------------------------- */

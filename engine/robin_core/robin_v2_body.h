@@ -342,7 +342,7 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         o[0] = px; o[1] = py; o[2] = pz;
         o[3] = nx; o[4] = ny; o[5] = nz;
         o[6] = nx; o[7] = ny; o[8] = nz;
-        o[9] = v->uv[0]; o[10] = v->uv[1];
+        o[9] = v->pos[0]; o[10] = v->pos[1];
         o[11] = v->blush; o[12] = vow;
     }
 }

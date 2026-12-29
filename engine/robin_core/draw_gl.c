@@ -134,7 +134,7 @@
 
 enum {
     P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE,
-    P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BARE_BODY, P_COUNT
+    P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BARE_BODY, P_STOCKING, P_COUNT
 };
 
 struct DrawGL {
@@ -143,6 +143,11 @@ struct DrawGL {
     int last_body_mode;
     float bg_rgba[4], render_scale, sharpen;
     int show_floor, want_alpha_rt, shoes_hidden, clothes_hidden, outer_hidden, skirt_hidden, inner_bare;
+    int stocking_enabled, stocking_style;
+    float stocking_rgb[3], stocking_denier, stocking_l, stocking_r;
+    float outer_peel, skirt_peel;
+    uint8_t *vert_garment;
+    float *vert_rest_y;
     float last_light[3], *dyn_cpu;
     uint32_t n_verts, n_shell_idx;
     GLuint vao[3], vao_bare[2], vao_nude[2], vb_static, vb_dyn;
@@ -165,6 +170,7 @@ struct DrawGL {
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
+    GLint loc_stocking_cfg, loc_stocking_col;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb;
     int norm_w, norm_h;
@@ -376,7 +382,97 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[19] = {
+    static const char *const VS_STOCKING =
+        "layout(location=0) in vec3 a_pos;\n"
+        "layout(location=1) in vec3 a_nrm;\n"
+        "layout(location=3) in vec2 a_uv;\n"
+        "uniform vec4 u_stocking_cfg;\n"
+        "out vec3 v_wpos, v_wn;\n"
+        "out vec4 v_st_info;\n"
+        "void main() {\n"
+        "    float rx = a_uv.x, ry = a_uv.y;\n"
+        "    float top_l = u_stocking_cfg.z * 0.94;\n"
+        "    float top_r = u_stocking_cfg.w * 0.94;\n"
+        "    float side = smoothstep(-0.022, 0.022, rx);\n"
+        "    float top_y = mix(top_r, top_l, side);\n"
+        "    float pull_amt = clamp((0.88 - top_y) / 0.55, 0.0, 1.0);\n"
+        "    float dc = (ry - (top_y - 0.015)) / 0.016;\n"
+        "    float cuff = exp(-dc * dc) * step(ry, top_y + 0.006) * smoothstep(0.02, 0.06, top_y);\n"
+        "    float wave = sin(ry * 260.0) * 0.00055 * cuff * (0.35 + 0.65 * pull_amt);\n"
+        "    float lift = 0.0014 + cuff * (0.0012 + 0.0038 * pull_amt) + wave;\n"
+        "    vec3 n_loc = normalize(a_nrm);\n"
+        "    vec3 pos_off = a_pos + n_loc * lift;\n"
+        "    vec3 wp = (g_arm * vec4(pos_off, 1.0)).xyz;\n"
+        "    v_wpos = wp;\n"
+        "    v_wn = mat3(g_arm) * n_loc;\n"
+        "    v_st_info = vec4(rx, ry, cuff, top_y);\n"
+        "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
+        "}\n";
+    static const char *const FS_STOCKING =
+        "uniform vec4 u_stocking_cfg;\n"
+        "uniform vec4 u_stocking_col;\n"
+        "in vec3 v_wpos, v_wn;\n"
+        "in vec4 v_st_info;\n"
+        "layout(location=0) out vec4 frag_color;\n"
+        "void main() {\n"
+        "    float rx = v_st_info.x, ry = v_st_info.y;\n"
+        "    float cuff = v_st_info.z, top_y = v_st_info.w;\n"
+        "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.955) discard;\n"
+        "    float edge_aa = 1.0 - smoothstep(top_y - 0.004, top_y + 0.002, ry);\n"
+        "    vec3 N = normalize(v_wn);\n"
+        "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
+        "    vec3 L = normalize(g_light.xyz);\n"
+        "    vec3 H = normalize(L + V);\n"
+        "    float ndv = abs(dot(N, V));\n"
+        "    /* Optical path from fabric-tear.vercel.app: grazing silhouette thickens naturally */\n"
+        "    float path = inversesqrt(ndv * ndv + 0.18 * (1.0 - ndv * ndv));\n"
+        "    float thickness = clamp(u_stocking_cfg.y, 0.0, 1.0);\n"
+        "    float style = u_stocking_col.w;\n"
+        "    float knee_mask = exp(-pow((ry - 0.44) / 0.075, 2.0));\n"
+        "    float base_d = (0.08 + 0.90 * thickness * sqrt(max(thickness, 1e-4))) * (1.0 - 0.12 * knee_mask);\n"
+        "    float band = smoothstep(top_y - 0.032, top_y - 0.015, ry);\n"
+        "    float toes = 1.0 - smoothstep(0.045, 0.095, ry);\n"
+        "    float density = mix(base_d, max(base_d, 0.88), band * 0.78);\n"
+        "    density = mix(density, max(density, 0.92), cuff * 0.72);\n"
+        "    density = mix(density, max(density, 0.56), toes * 0.55);\n"
+        "    /* Screen-space-filtered procedural nylon knit weave / rib / fishnet */\n"
+        "    float ang = atan(N.z, N.x);\n"
+        "    float fw = fwidth(ry) * 420.0;\n"
+        "    float lod = 1.0 - smoothstep(0.25, 0.95, fw);\n"
+        "    float knit = (sin(ang * 140.0 + sin(ry * 220.0) * 0.6) * sin(ry * 780.0)) * 0.5 * lod;\n"
+        "    if (style > 2.5) {\n"
+        "        /* Fishnet diamond mesh */\n"
+        "        float u1 = fract((ang * 9.5 + ry * 46.0) * 0.5);\n"
+        "        float u2 = fract((ang * 9.5 - ry * 46.0) * 0.5);\n"
+        "        float d1 = min(u1, 1.0 - u1), d2 = min(u2, 1.0 - u2);\n"
+        "        float net = 1.0 - smoothstep(0.055, 0.115, min(d1, d2));\n"
+        "        density = mix(0.06, 0.92, max(net, max(band * 0.85, toes * 0.65)));\n"
+        "    } else if (style > 1.5) {\n"
+        "        /* Ribbed mid-calf / knee socks */\n"
+        "        float rib = 0.5 + 0.5 * sin(ang * 56.0);\n"
+        "        density = clamp(density + (rib - 0.5) * 0.16 * lod, 0.10, 0.98);\n"
+        "    } else if (style > 0.5) {\n"
+        "        /* Thigh-high lace top trim */\n"
+        "        float lace = band * (0.5 + 0.5 * sin(ang * 36.0)) * (0.5 + 0.5 * sin(ry * 360.0));\n"
+        "        density = clamp(density + lace * 0.22, 0.05, 0.98);\n"
+        "    }\n"
+        "    float a = clamp(density + density * (1.0 - density) * 0.85 * knit, 0.02, 0.985);\n"
+        "    float alpha = (1.0 - pow(max(1.0 - a, 0.01), path)) * edge_aa;\n"
+        "    /* Warm anisotropic nylon silk sheen preserving dark nylon richness */\n"
+        "    vec3 ucol = u_stocking_col.rgb;\n"
+        "    float diff = max(dot(N, L), 0.0);\n"
+        "    float back_fill = max(dot(N, normalize(vec3(0.8, 1.1, -1.8))), 0.0);\n"
+        "    float spec = pow(max(dot(N, H), 0.0), 18.0) * (0.16 + 0.14 * (1.0 - ndv));\n"
+        "    float rim = pow(1.0 - ndv, 2.6) * 0.09;\n"
+        "    float luma = dot(ucol, vec3(0.2126, 0.7152, 0.0722));\n"
+        "    float black_yarn = 1.0 - smoothstep(0.008, 0.035, luma);\n"
+        "    vec3 silk_tint = mix(vec3(1.0), vec3(0.70, 0.595, 0.56), black_yarn);\n"
+        "    vec3 col = ucol * (0.58 + 0.44 * diff + 0.16 * back_fill) + (spec + rim) * silk_tint;\n"
+        "    /* Subtle rolled-cuff fold shading */\n"
+        "    col *= (1.0 - cuff * 0.14 * (0.5 + 0.5 * sin(ry * 260.0)));\n"
+        "    frag_color = vec4(col * alpha, alpha);\n"
+        "}\n";
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[21] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -395,14 +491,17 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_VERTEX_SHADER,   3, "vs_fshl",  {h, ROBIN_GL_UBO_FRAME, VS_FEET_SHELL, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 5, "fs_fout",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_FEET_OUTLINE}},
         {GL_FRAGMENT_SHADER, 2, "fs_norm",  {h, ROBIN_GL_FS_NORM, NULL, NULL, NULL}},
-        {GL_FRAGMENT_SHADER, 5, "fs_bbody", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_BARE_BODY}}
+        {GL_FRAGMENT_SHADER, 5, "fs_bbody", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_BARE_BODY}},
+        {GL_VERTEX_SHADER,   3, "vs_stock", {h, ROBIN_GL_UBO_FRAME, VS_STOCKING, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 3, "fs_stock", {h, ROBIN_GL_UBO_FRAME, FS_STOCKING, NULL, NULL}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
-        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}, {12,18,"bare_body"}
+        {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}, {12,18,"bare_body"},
+        {19,20,"stocking"}
     };
-    GLuint sh[19] = {0}; int rc = -1;
-    for (int i = 0; i < 19; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[21] = {0}; int rc = -1;
+    for (int i = 0; i < 21; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body         = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
@@ -413,9 +512,11 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
     d->loc_taps_bare_body    = glGetUniformLocation(d->prog[P_BARE_BODY], "u_shadow_taps");
+    d->loc_stocking_cfg      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_cfg");
+    d->loc_stocking_col      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_col");
     rc = 0;
 end:
-    for (int i = 0; i < 19; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 21; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -519,6 +620,31 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         for (int s = 0; s < d->sc.n_slots; s++) {
             const SlotDraw *sd = &d->sc.slots[s];
             if (sd->pass) for (uint32_t k = 0; k < sd->index_count; k++) sh_cpu[sd->index_start + k] += (uint32_t)sd->base_vertex;
+        }
+    }
+    /* Classify outfit vertices for continuous pinch-and-peel garment sliding */
+    d->vert_garment = (uint8_t *)calloc(nv, 1);
+    d->vert_rest_y  = (float *)calloc(nv, sizeof(float));
+    if (d->vert_garment && d->vert_rest_y) {
+        for (uint32_t m = 0; m < pk->n_meshes; m++) {
+            const BodyMesh *me = &pk->meshes[m];
+            for (uint32_t k = 0; k < me->n_verts; k++) {
+                uint32_t gv = me->vert0 + k;
+                uint32_t gp = pk->vt_point[gv];
+                if (gp < pk->n_points) d->vert_rest_y[gv] = pk->pt_pos[3 * (size_t)gp + 1];
+            }
+        }
+        for (uint32_t t = 0; t < pk->n_tris; t++) {
+            uint32_t i0 = ib_cpu[3 * t], i1 = ib_cpu[3 * t + 1], i2 = ib_cpu[3 * t + 2];
+            if (v2_native_keep(i0) && v2_native_keep(i1) && v2_native_keep(i2)) continue;
+            uint8_t g = 0;
+            if (v2_tri_bit(ROBIN_V2_TRI_OUTER_BITS, t)) g = 1;
+            else if (v2_tri_bit(ROBIN_V2_TRI_SKIRT_BITS, t)) g = 2;
+            if (g) {
+                if (i0 < nv && !v2_native_keep(i0)) d->vert_garment[i0] = g;
+                if (i1 < nv && !v2_native_keep(i1)) d->vert_garment[i1] = g;
+                if (i2 < nv && !v2_native_keep(i2)) d->vert_garment[i2] = g;
+            }
         }
     }
     d->vb_static = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 16 * sizeof(float)), sv, GL_STATIC_DRAW);
@@ -975,6 +1101,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->ib_body_lower_no_feet) glDeleteBuffers(1, &d->ib_body_lower_no_feet);
     bare_feet_free(&d->feet);
     bare_body_free(&d->body);
+    free(d->vert_garment); free(d->vert_rest_y);
     free(d->dyn_cpu); geom_scene_free(&d->sc); free(d);
 }
 
@@ -1154,6 +1281,34 @@ void draw_gl_set_soft_body(DrawGL *d, const RobinSoftBodyState *state)
         memset(&d->soft_body, 0, sizeof d->soft_body);
     }
 }
+
+void draw_gl_set_stocking(DrawGL *d, int enabled, float r, float g, float b,
+                          float denier, int style, float left_lvl, float right_lvl)
+{
+    if (!d) return;
+    d->stocking_enabled = enabled ? 1 : 0;
+    d->stocking_rgb[0] = r < 0.0f ? 0.0f : (r > 1.0f ? 1.0f : r);
+    d->stocking_rgb[1] = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
+    d->stocking_rgb[2] = b < 0.0f ? 0.0f : (b > 1.0f ? 1.0f : b);
+    d->stocking_denier = denier < 0.0f ? 0.0f : (denier > 1.0f ? 1.0f : denier);
+    d->stocking_style  = style < 0 ? 0 : (style > 3 ? 3 : style);
+    d->stocking_l      = left_lvl < 0.0f ? 0.0f : (left_lvl > 1.0f ? 1.0f : left_lvl);
+    d->stocking_r      = right_lvl < 0.0f ? 0.0f : (right_lvl > 1.0f ? 1.0f : right_lvl);
+}
+
+void draw_gl_set_garment_peel(DrawGL *d, float outer_peel, float skirt_peel)
+{
+    if (!d) return;
+    float op = outer_peel < 0.0f ? 0.0f : (outer_peel > 1.0f ? 1.0f : outer_peel);
+    float sp = skirt_peel < 0.0f ? 0.0f : (skirt_peel > 1.0f ? 1.0f : skirt_peel);
+    if (fabsf(op - d->outer_peel) > 1e-4f || fabsf(sp - d->skirt_peel) > 1e-4f) {
+        d->outer_peel = op;
+        d->skirt_peel = sp;
+        d->has_vb = 0;
+        d->shadow_valid = 0;
+        d->body_vb_valid = 0;
+    }
+}
 const RobinGpuCaps    *draw_gl_caps(const DrawGL *d)    { return d ? &d->caps : NULL; }
 const RobinGpuProfile *draw_gl_profile(const DrawGL *d) { return d ? &d->profile : NULL; }
 
@@ -1181,6 +1336,43 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     if (!d || !pk || !fr || !v) return -1;
     if (pose_dirty || !d->has_vb) {
         geom_scene_build_vb(&d->sc, pk, fr, d->dyn_cpu);
+        /* Continuous manual pinch-and-peel garment sliding (outer top & skirt stop at ANY height!) */
+        if ((d->outer_peel > 0.005f || d->skirt_peel > 0.005f) && d->vert_garment && d->vert_rest_y) {
+            float op = d->outer_peel;
+            float sp = d->skirt_peel;
+            float outer_cut = 1.28f - op * 0.44f; /* slides from shoulders (1.28m) down to waist (0.84m) */
+            float skirt_cut = 0.96f - sp * 0.56f; /* slides from waist (0.96m) down to knees/calves (0.40m) */
+            for (uint32_t v = 0; v < d->n_verts; v++) {
+                uint8_t g = d->vert_garment[v];
+                if (!g) continue;
+                float *o = d->dyn_cpu + (size_t)v * 13;
+                float ry = d->vert_rest_y[v];
+                if (g == 1 && op > 0.005f && !d->outer_hidden) {
+                    float drop = op * 0.24f;
+                    float over = ry - outer_cut;
+                    if (over > 0.0f) {
+                        /* Gather peeled upper fabric cleanly into the rolled-down hem ring */
+                        float gather = over * 0.88f;
+                        float flare = 0.016f * op * (1.0f - expf(-over * 12.0f));
+                        o[0] += o[3] * flare;
+                        o[1] -= (drop + gather);
+                        o[2] += o[5] * flare;
+                    } else {
+                        o[0] += o[3] * (0.008f * op);
+                        o[1] -= drop * 0.55f;
+                        o[2] += o[5] * (0.008f * op);
+                    }
+                } else if (g == 2 && sp > 0.005f && !d->skirt_hidden) {
+                    float drop = sp * 0.40f;
+                    float flare = 0.018f * sp;
+                    float over = ry - skirt_cut;
+                    float gather = (over > 0.0f) ? (over * 0.72f) : 0.0f;
+                    o[0] += o[3] * flare;
+                    o[1] -= (drop + gather);
+                    o[2] += o[5] * flare;
+                }
+            }
+        }
         GLsizeiptr vb_sz = (GLsizeiptr)((size_t)d->n_verts * 13 * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_dyn);
         glBufferData(GL_ARRAY_BUFFER, vb_sz, NULL, GL_STREAM_DRAW);
@@ -1189,10 +1381,14 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         d->has_vb = 1; d->shadow_valid = 0; d->feet_vb_valid = 0; d->body_vb_valid = 0;
     }
 
-    int hide_clothes = d->clothes_hidden || d->outer_hidden || d->skirt_hidden || d->inner_bare;
+    int peeling_outer = (d->outer_peel > 0.005f && !d->outer_hidden);
+    int peeling_skirt = (d->skirt_peel > 0.005f && !d->skirt_hidden);
+    int hide_clothes = d->clothes_hidden || d->outer_hidden || d->skirt_hidden || d->inner_bare || peeling_outer || peeling_skirt;
     int draw_body = (hide_clothes && d->vao_body && d->body.n_verts > 0 && d->body.n_indices > 0 && !d->mat_hidden[0]);
     int draw_feet = (!draw_body && d->shoes_hidden && d->vao_feet && d->feet.n_verts > 0 && d->feet.n_indices > 0 && !d->mat_hidden[0]);
-    int use_lower_body = (draw_body && !d->outer_hidden && d->vao_body_lower && d->n_body_lower_idx > 0);
+    int draw_stocking = (d->stocking_enabled && (d->stocking_l > 0.01f || d->stocking_r > 0.01f)
+                         && d->vao_body && d->body.n_verts > 0 && !d->mat_hidden[0]);
+    int use_lower_body = (draw_body && !d->outer_hidden && !peeling_outer && d->vao_body_lower && d->n_body_lower_idx > 0);
     int omit_bare_feet = (draw_body && !d->shoes_hidden && !d->inner_bare);
     GLuint   body_vao  = d->vao_body;
     uint32_t body_nidx = d->body.n_indices;
@@ -1213,9 +1409,12 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         d->feet_vb_valid = 1;
     }
-    if (draw_body && (!d->body_vb_valid || d->soft_body.active || d->last_body_mode != (use_lower_body | (omit_bare_feet << 1)))) {
-        d->last_body_mode = (use_lower_body | (omit_bare_feet << 1));
-        bare_body_skin(&d->body, pk, fr, &d->soft_body, use_lower_body, omit_bare_feet);
+    int need_body_skin = draw_body || draw_stocking;
+    int skin_lower_only = draw_body ? use_lower_body : 1;
+    int skin_omit_feet = draw_body ? omit_bare_feet : (!d->shoes_hidden);
+    if (need_body_skin && (!d->body_vb_valid || d->soft_body.active || d->last_body_mode != (skin_lower_only | (skin_omit_feet << 1)))) {
+        d->last_body_mode = (skin_lower_only | (skin_omit_feet << 1));
+        bare_body_skin(&d->body, pk, fr, &d->soft_body, skin_lower_only, skin_omit_feet);
         GLsizeiptr bsz = (GLsizeiptr)((size_t)d->body.n_verts * ROBIN_BB_STRIDE_F * sizeof(float));
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBufferData(GL_ARRAY_BUFFER, bsz, NULL, GL_STREAM_DRAW);
@@ -1241,9 +1440,14 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     GLuint main_vao  = d->vao[0];
     GLuint shell_vao = d->vao[1];
     if (draw_body) {
-        if (!d->outer_hidden && !d->skirt_hidden && d->inner_bare && d->vao_inner_bare[0]) {
-            main_vao  = d->vao_inner_bare[0];
-            shell_vao = d->vao_inner_bare[1];
+        if (!d->outer_hidden && !d->skirt_hidden && (d->inner_bare || peeling_outer || peeling_skirt)) {
+            if ((d->inner_bare || d->shoes_hidden) && d->vao_inner_bare[0]) {
+                main_vao  = d->vao_inner_bare[0];
+                shell_vao = d->vao_inner_bare[1];
+            } else {
+                main_vao  = d->vao[0];
+                shell_vao = d->vao[1];
+            }
         } else if (d->outer_hidden && !d->skirt_hidden && d->vao_no_outer[0]) {
             main_vao  = d->shoes_hidden ? d->vao_no_outer_bare[0] : d->vao_no_outer[0];
             shell_vao = d->shoes_hidden ? d->vao_no_outer_bare[1] : d->vao_no_outer[1];
@@ -1344,6 +1548,24 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
 
     glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    if (draw_stocking) {
+        GLuint st_vao = (!d->shoes_hidden && d->vao_body_lower_no_feet && d->n_body_lower_no_feet_idx > 0)
+                        ? d->vao_body_lower_no_feet
+                        : ((d->vao_body_lower && d->n_body_lower_idx > 0) ? d->vao_body_lower : d->vao_body);
+        uint32_t st_nidx = (!d->shoes_hidden && d->vao_body_lower_no_feet && d->n_body_lower_no_feet_idx > 0)
+                           ? d->n_body_lower_no_feet_idx
+                           : ((d->vao_body_lower && d->n_body_lower_idx > 0) ? d->n_body_lower_idx : d->body.n_indices);
+        apply_cull(CULL_BACK);
+        glUseProgram(d->prog[P_STOCKING]);
+        if (d->loc_stocking_cfg >= 0) {
+            glUniform4f(d->loc_stocking_cfg, 1.0f, d->stocking_denier, d->stocking_l, d->stocking_r);
+        }
+        if (d->loc_stocking_col >= 0) {
+            glUniform4f(d->loc_stocking_col, d->stocking_rgb[0], d->stocking_rgb[1], d->stocking_rgb[2], (float)d->stocking_style);
+        }
+        glBindVertexArray(st_vao);
+        glDrawElements(GL_TRIANGLES, (GLsizei)st_nidx, GL_UNSIGNED_INT, (const void *)0);
+    }
     if (v->floor && d->show_floor) { glDisable(GL_CULL_FACE); glUseProgram(d->prog[P_FLOOR]); glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 6); }
     glBindVertexArray(d->vao[0]);
     glUseProgram(d->prog[P_EYE]);

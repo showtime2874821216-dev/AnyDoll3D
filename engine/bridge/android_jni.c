@@ -467,4 +467,50 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSummary(JNIEnv *env, jclas
     return (*env)->NewStringUTF(env, buf);
 }
 
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativePeelDrag(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny, jfloat dx, jfloat dy) {
+    (void)env; (void)cls;
+    return (jint)anydoll_peel_drag(eng(h), nx, ny, dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStocking(
+        JNIEnv *env, jclass cls, jlong h, jboolean enabled,
+        jfloat r, jfloat g, jfloat b, jfloat denier, jint style,
+        jfloat leftLvl, jfloat rightLvl) {
+    (void)env; (void)cls;
+    anydoll_set_stocking(eng(h), enabled ? 1 : 0, r, g, b, denier, style, leftLvl, rightLvl);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetStocking(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float tmp[8] = {0};
+    anydoll_get_stocking(eng(h), tmp);
+    jfloatArray arr = (*env)->NewFloatArray(env, 8);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 8, tmp);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetGarmentPeel(
+        JNIEnv *env, jclass cls, jlong h, jfloat outerPeel, jfloat skirtPeel) {
+    (void)env; (void)cls;
+    anydoll_set_garment_peel(eng(h), outerPeel, skirtPeel);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetGarmentPeel(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float tmp[2] = {0};
+    anydoll_get_garment_peel(eng(h), tmp);
+    jfloatArray arr = (*env)->NewFloatArray(env, 2);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 2, tmp);
+    return arr;
+}
+
 #endif /* __ANDROID__ */

@@ -157,6 +157,28 @@ public final class ModelLibraryManager {
         public boolean hideOuter = false;
         public boolean hideSkirt = false;
         public boolean innerBare = false;
+        public boolean stockingOn = false;
+        public int stockingColorIdx = 0;   /* 0=黑丝, 1=肉丝, 2=白丝, 3=灰丝, 4=咖啡, 5=紫丝 */
+        public float stockingDenier = 0.42f;
+        public int stockingStyle = 0;      /* 0=连裤丝袜, 1=过膝蕾丝, 2=中筒竖纹, 3=菱形渔网 */
+        public float stockingLeft = 0.98f;
+        public float stockingRight = 0.98f;
+        public float outerPeel = 0.0f;
+        public float skirtPeel = 0.0f;
+    }
+
+    public static final float[][] STOCKING_PRESET_RGB = {
+            {0.06f, 0.055f, 0.065f}, /* 黑丝 */
+            {0.93f, 0.77f, 0.69f},   /* 肉丝 */
+            {0.96f, 0.95f, 0.97f},   /* 白丝 */
+            {0.36f, 0.36f, 0.40f},   /* 灰丝 */
+            {0.30f, 0.20f, 0.16f},   /* 咖啡 */
+            {0.30f, 0.18f, 0.46f},   /* 紫丝 */
+    };
+
+    public static float[] stockingRgb(int idx) {
+        if (idx < 0 || idx >= STOCKING_PRESET_RGB.length) idx = 0;
+        return STOCKING_PRESET_RGB[idx];
     }
 
     public static SharedPreferences prefs(Context ctx) {
@@ -193,6 +215,14 @@ public final class ModelLibraryManager {
         o.hideOuter = p.getBoolean("hide_outer", false);
         o.hideSkirt = p.getBoolean("hide_skirt", false);
         o.innerBare = p.getBoolean("inner_bare", false);
+        o.stockingOn = p.getBoolean("stocking_on", false);
+        o.stockingColorIdx = p.getInt("stocking_color_idx", 0);
+        o.stockingDenier = p.getFloat("stocking_denier", 0.42f);
+        o.stockingStyle = p.getInt("stocking_style", 0);
+        o.stockingLeft = p.getFloat("stocking_left", 0.98f);
+        o.stockingRight = p.getFloat("stocking_right", 0.98f);
+        o.outerPeel = p.getFloat("outer_peel", 0.0f);
+        o.skirtPeel = p.getFloat("skirt_peel", 0.0f);
         return o;
     }
 
@@ -226,6 +256,14 @@ public final class ModelLibraryManager {
                 .putBoolean("hide_outer", o.hideOuter)
                 .putBoolean("hide_skirt", o.hideSkirt)
                 .putBoolean("inner_bare", o.innerBare)
+                .putBoolean("stocking_on", o.stockingOn)
+                .putInt("stocking_color_idx", o.stockingColorIdx)
+                .putFloat("stocking_denier", o.stockingDenier)
+                .putInt("stocking_style", o.stockingStyle)
+                .putFloat("stocking_left", o.stockingLeft)
+                .putFloat("stocking_right", o.stockingRight)
+                .putFloat("outer_peel", o.outerPeel)
+                .putFloat("skirt_peel", o.skirtPeel)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

@@ -71,6 +71,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int SHEET_ACTION = 2;
     private static final int SHEET_PARTS = 3;
     private static final int SHEET_SETTINGS = 4;
+    private static final int SHEET_STOCKING = 5;
 
     private GLSurfaceView glView;
     private DollGlRenderer renderer;
@@ -86,7 +87,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView statusPill, feedbackPill, poseHintLabel;
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
     private TextView poseMoveBtn, poseRotateBtn;
-    private LinearLayout topBar, modeRow, poseMicroBar, studioSheet, sheetBody, bottomBar;
+    private LinearLayout topBar, modeRow, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
+    private TextView interactTouchBtn, interactPeelBtn, interactHintLabel;
+    private boolean peelSubMode = false;
     private TextView sheetTitle;
 
     private int interactMode = MODE_CAMERA;
@@ -205,6 +208,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         pmLp.bottomMargin = dp(8);
         bottomStack.addView(poseMicroBar, pmLp);
 
+        /* Tactile Interact / Manual Pinch-Peel Micro-Bar (visible only in MODE_INTERACT) */
+        interactMicroBar = buildInteractMicroBar();
+        interactMicroBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams imLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        imLp.bottomMargin = dp(8);
+        bottomStack.addView(interactMicroBar, imLp);
+
         /* Unified Slide-Up Glassmorphic Studio Sheet */
         studioSheet = buildStudioSheet();
         studioSheet.setVisibility(View.GONE);
@@ -245,6 +256,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         addNavBtn(bottomBar, "全网库", 0xFF7B3FE4, this::openModelHub);
         addNavBtn(bottomBar, "本地库", 0xFF1F6FEB, () -> toggleSheet(SHEET_LOCAL));
         addNavBtn(bottomBar, "动作",   0xFF28375E, () -> toggleSheet(SHEET_ACTION));
+        addNavBtn(bottomBar, "丝袜",   0xFFC7337B, () -> toggleSheet(SHEET_STOCKING));
         addNavBtn(bottomBar, "图层",   0xFF28375E, () -> toggleSheet(SHEET_PARTS));
         addNavBtn(bottomBar, "设置",   0xFF0FA968, () -> toggleSheet(SHEET_SETTINGS));
         bottomStack.addView(bottomBar);
@@ -288,6 +300,79 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     ? ("✥ 已切换【移动】工具 · " + nodeName)
                     : ("⟳ 已切换【旋转】工具 · " + nodeName));
         }
+    }
+
+    private void syncStockingToEngine(boolean save) {
+        float[] rgb = ModelLibraryManager.stockingRgb(options.stockingColorIdx);
+        renderer.setStocking(options.stockingOn, rgb[0], rgb[1], rgb[2],
+                options.stockingDenier, options.stockingStyle,
+                options.stockingLeft, options.stockingRight);
+        renderer.setGarmentPeel(options.outerPeel, options.skirtPeel);
+        if (save) ModelLibraryManager.saveOptions(this, options);
+    }
+
+    private void setPeelSubMode(boolean peel) {
+        peelSubMode = peel;
+        if (interactTouchBtn != null) styleSegBtn(interactTouchBtn, !peel);
+        if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, peel);
+        if (interactHintLabel != null) {
+            interactHintLabel.setText(peel
+                    ? "🤏 捏住上衣上滑脱下 · 捏住裙摆/左右腿丝袜下滑脱到任意位置松手即停"
+                    : "✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
+        }
+        showFeedback(peel
+                ? "🤏 已切换【手动捏脱】：上下拖动上衣/裙摆/丝袜可停在任意位置"
+                : "✨ 已切换【物理轻触】：拖动触发头发裙摆与身体软体物理");
+    }
+
+    private LinearLayout buildInteractMicroBar() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(10), dp(7), dp(10), dp(7));
+        box.setBackground(pillBg(0xDD0B1222, 0x55E85D9E, dp(16)));
+
+        interactHintLabel = new TextView(this);
+        interactHintLabel.setText("✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
+        interactHintLabel.setTextColor(0xFFFFD6EC);
+        interactHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        addBottomMargin(box, interactHintLabel, dp(6));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        interactTouchBtn = makeSegBtn("✨ 物理轻触", true);
+        interactPeelBtn = makeSegBtn("🤏 手动捏脱", false);
+        interactTouchBtn.setOnClickListener(v -> setPeelSubMode(false));
+        interactPeelBtn.setOnClickListener(v -> setPeelSubMode(true));
+
+        TextView stBtn = makeChip("🧦 丝袜", 0xFFC7337B, 0xFFFFFFFF);
+        stBtn.setOnClickListener(v -> toggleSheet(SHEET_STOCKING));
+
+        TextView rstBtn = makeChip("↺ 穿戴复原", 0xFF28375E, 0xFFEAF2FF);
+        rstBtn.setOnClickListener(v -> {
+            options.outerPeel = 0f;
+            options.skirtPeel = 0f;
+            if (options.stockingOn) {
+                options.stockingLeft = 0.98f;
+                options.stockingRight = 0.98f;
+            }
+            options.hideOuter = false;
+            options.hideSkirt = false;
+            options.hideShoes = false;
+            renderer.resetParts();
+            syncStockingToEngine(true);
+            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜位置");
+        });
+
+        row.addView(interactTouchBtn);
+        row.addView(interactPeelBtn);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(6), 1);
+        row.addView(new View(this), gap);
+        row.addView(stBtn);
+        row.addView(rstBtn);
+        box.addView(row);
+        return box;
     }
 
     private LinearLayout buildPoseMicroBar() {
@@ -383,6 +468,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         styleSegBtn(modeInteractBtn, mode == MODE_INTERACT);
         gizmoOverlay.setShowSkeleton(mode == MODE_POSE && hudVisible);
         poseMicroBar.setVisibility(mode == MODE_POSE && hudVisible ? View.VISIBLE : View.GONE);
+        if (interactMicroBar != null) {
+            interactMicroBar.setVisibility(mode == MODE_INTERACT && hudVisible ? View.VISIBLE : View.GONE);
+        }
         uiHandler.removeCallbacks(gizmoRefreshTask);
         if (mode == MODE_POSE) {
             toggleSheet(SHEET_NONE);
@@ -405,9 +493,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (!hudVisible) {
             studioSheet.setVisibility(View.GONE);
             poseMicroBar.setVisibility(View.GONE);
+            if (interactMicroBar != null) interactMicroBar.setVisibility(View.GONE);
             gizmoOverlay.setShowSkeleton(false);
         } else {
             poseMicroBar.setVisibility(interactMode == MODE_POSE ? View.VISIBLE : View.GONE);
+            if (interactMicroBar != null) {
+                interactMicroBar.setVisibility(interactMode == MODE_INTERACT ? View.VISIBLE : View.GONE);
+            }
             gizmoOverlay.setShowSkeleton(interactMode == MODE_POSE);
             if (interactMode == MODE_POSE) uiHandler.post(gizmoRefreshTask);
             if (activeSheet != SHEET_NONE) studioSheet.setVisibility(View.VISIBLE);
@@ -623,6 +715,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.hideOuter = false;
                 options.hideSkirt = false;
                 options.innerBare = false;
+                options.outerPeel = 0f;
+                options.skirtPeel = 0f;
+                renderer.setGarmentPeel(0f, 0f);
                 ModelLibraryManager.saveOptions(this, options);
                 refreshSheetContent();
                 showFeedback("✓ 已恢复显示所有模型图层");
@@ -685,6 +780,217 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 row.addView(sw);
                 addBottomMargin(sheetBody, row, dp(5));
             }
+        } else if (activeSheet == SHEET_STOCKING) {
+            sheetTitle.setText("丝袜实验室 · 光学尼龙 & 手动捏脱");
+
+            /* Top Quick Actions */
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView swBtn = makeGridChip(options.stockingOn ? "● 丝袜已穿戴" : "○ 开启丝袜",
+                    options.stockingOn ? 0xFFC7337B : 0xFF233252, 0xFFFFFFFF);
+            swBtn.setOnClickListener(v -> {
+                options.stockingOn = !options.stockingOn;
+                if (options.stockingOn && options.stockingLeft < 0.08f && options.stockingRight < 0.08f) {
+                    options.stockingLeft = 0.98f;
+                    options.stockingRight = 0.98f;
+                }
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.stockingOn ? "🧦 已穿上光学尼龙丝袜" : "已关闭丝袜图层");
+            });
+            TextView peelBtn = makeGridChip("🤏 进入手动捏脱", 0xFF7B3FE4, 0xFFFFFFFF);
+            peelBtn.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                setInteractMode(MODE_INTERACT);
+                setPeelSubMode(true);
+            });
+            topRow.addView(swBtn);
+            topRow.addView(peelBtn);
+            addBottomMargin(sheetBody, topRow, dp(8));
+
+            /* Quick Wear / Pull-Off Presets */
+            HorizontalScrollView qHs = new HorizontalScrollView(this);
+            qHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout qRow = new LinearLayout(this);
+            qRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] qLabels = {"全穿 (100%)", "大腿 (76%)", "过膝 (54%)", "脚踝 (18%)", "全脱 (0%)"};
+            float[] qLvls = {0.98f, 0.76f, 0.54f, 0.18f, 0.0f};
+            for (int qi = 0; qi < qLabels.length; qi++) {
+                final float lvl = qLvls[qi];
+                final String ql = qLabels[qi];
+                TextView qc = makeChip(ql, 0xFF1A2540, 0xFFEAF2FF);
+                qc.setOnClickListener(v -> {
+                    options.stockingOn = lvl > 0.01f;
+                    options.stockingLeft = lvl;
+                    options.stockingRight = lvl;
+                    syncStockingToEngine(true);
+                    refreshSheetContent();
+                    showFeedback("🧦 丝袜停靠位置：" + ql);
+                });
+                qRow.addView(qc);
+            }
+            qHs.addView(qRow);
+            addBottomMargin(sheetBody, qHs, dp(8));
+
+            /* 6 Color Presets */
+            addSectionLabel(sheetBody, "丝袜色系（含黑丝暖丝光 & 掠射增厚）");
+            HorizontalScrollView cHs = new HorizontalScrollView(this);
+            cHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout cRow = new LinearLayout(this);
+            cRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] cNames = {"黑丝", "肉丝", "白丝", "灰丝", "咖啡", "紫丝"};
+            int[] cBgs = {0xFF1A1A22, 0xFFB88872, 0xFFCDD4E0, 0xFF565B6B, 0xFF5C3E30, 0xFF5B3588};
+            for (int ci = 0; ci < cNames.length; ci++) {
+                final int cIdx = ci;
+                boolean act = options.stockingColorIdx == ci;
+                TextView cc = makeChip((act ? "✓ " : "") + cNames[ci],
+                        act ? 0xFFC7337B : cBgs[ci],
+                        (ci == 2 && !act) ? 0xFF101828 : 0xFFFFFFFF);
+                cc.setOnClickListener(v -> {
+                    options.stockingOn = true;
+                    options.stockingColorIdx = cIdx;
+                    syncStockingToEngine(true);
+                    refreshSheetContent();
+                    showFeedback("🧦 已切换为" + cNames[cIdx]);
+                });
+                cRow.addView(cc);
+            }
+            cHs.addView(cRow);
+            addBottomMargin(sheetBody, cHs, dp(8));
+
+            /* 4 Weave / Style Presets */
+            addSectionLabel(sheetBody, "织物款式");
+            HorizontalScrollView sHs = new HorizontalScrollView(this);
+            sHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout sRow = new LinearLayout(this);
+            sRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] sNames = {"连裤丝袜", "过膝蕾丝", "中筒竖纹", "菱形渔网"};
+            for (int si = 0; si < sNames.length; si++) {
+                final int sIdx = si;
+                boolean act = options.stockingStyle == si;
+                TextView sc = makeChip((act ? "✓ " : "") + sNames[si],
+                        act ? 0xFF1F6FEB : 0xFF1A2540, 0xFFFFFFFF);
+                sc.setOnClickListener(v -> {
+                    options.stockingOn = true;
+                    options.stockingStyle = sIdx;
+                    if (sIdx == 1 && options.stockingLeft > 0.80f) {
+                        options.stockingLeft = 0.74f;
+                        options.stockingRight = 0.74f;
+                    } else if (sIdx == 2 && options.stockingLeft > 0.56f) {
+                        options.stockingLeft = 0.44f;
+                        options.stockingRight = 0.44f;
+                    }
+                    syncStockingToEngine(true);
+                    refreshSheetContent();
+                    showFeedback("🧦 已切换款式：" + sNames[sIdx]);
+                });
+                sRow.addView(sc);
+            }
+            sHs.addView(sRow);
+            addBottomMargin(sheetBody, sHs, dp(8));
+
+            /* Denier Slider */
+            int dVal = Math.round(5 + options.stockingDenier * 115);
+            TextView dLbl = addSectionLabel(sheetBody, "丹尼尔厚度：" + dVal + "D（越低越透肉，越高越哑光）");
+            SeekBar dSb = new SeekBar(this);
+            dSb.setMax(100);
+            dSb.setProgress(Math.round(options.stockingDenier * 100f));
+            dSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingOn = true;
+                    options.stockingDenier = p / 100f;
+                    dLbl.setText("丹尼尔厚度：" + Math.round(5 + options.stockingDenier * 115) + "D（越低越透肉，越高越哑光）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, dSb, dp(8));
+
+            /* Left & Right Independent Stop-Height Sliders */
+            TextView lLbl = addSectionLabel(sheetBody, "左腿停靠高度：" + Math.round(options.stockingLeft * 100) + "%（可停在腿部任意位置）");
+            SeekBar lSb = new SeekBar(this);
+            lSb.setMax(100);
+            lSb.setProgress(Math.round(options.stockingLeft * 100f));
+            lSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingOn = true;
+                    options.stockingLeft = p / 100f;
+                    lLbl.setText("左腿停靠高度：" + p + "%（可停在腿部任意位置）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, lSb, dp(6));
+
+            TextView rLbl = addSectionLabel(sheetBody, "右腿停靠高度：" + Math.round(options.stockingRight * 100) + "%（可停在腿部任意位置）");
+            SeekBar rSb = new SeekBar(this);
+            rSb.setMax(100);
+            rSb.setProgress(Math.round(options.stockingRight * 100f));
+            rSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.stockingOn = true;
+                    options.stockingRight = p / 100f;
+                    rLbl.setText("右腿停靠高度：" + p + "%（可停在腿部任意位置）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, rSb, dp(8));
+
+            /* Garment Continuous Peel Progress Sliders */
+            TextView oLbl = addSectionLabel(sheetBody, "上衣手动脱下进度：" + Math.round(options.outerPeel * 100) + "%（支持半脱悬停）");
+            SeekBar oSb = new SeekBar(this);
+            oSb.setMax(100);
+            oSb.setProgress(Math.round(options.outerPeel * 100f));
+            oSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.outerPeel = p / 100f;
+                    oLbl.setText("上衣手动脱下进度：" + p + "%（支持半脱悬停）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, oSb, dp(6));
+
+            TextView kLbl = addSectionLabel(sheetBody, "裙摆手动脱下进度：" + Math.round(options.skirtPeel * 100) + "%（支持半脱悬停）");
+            SeekBar kSb = new SeekBar(this);
+            kSb.setMax(100);
+            kSb.setProgress(Math.round(options.skirtPeel * 100f));
+            kSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.skirtPeel = p / 100f;
+                    kLbl.setText("裙摆手动脱下进度：" + p + "%（支持半脱悬停）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, kSb, dp(8));
+
+            TextView rstWear = makeActionRowBtn("↺ 复原全部穿戴（丝袜100% · 上衣/裙摆归位）", 0xFF1F6FEB);
+            rstWear.setOnClickListener(v -> {
+                options.outerPeel = 0f;
+                options.skirtPeel = 0f;
+                options.stockingLeft = 0.98f;
+                options.stockingRight = 0.98f;
+                options.hideOuter = false;
+                options.hideSkirt = false;
+                options.hideShoes = false;
+                renderer.resetParts();
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("✓ 已复原全部服装与丝袜状态");
+            });
+            sheetBody.addView(rstWear);
         } else if (activeSheet == SHEET_SETTINGS) {
             sheetTitle.setText("镜头 · 2K 画质 · 壁纸同步");
 
@@ -888,9 +1194,33 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
                     gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 } else if (interactMode == MODE_INTERACT) {
-                    /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */
-                    int hit = renderer.grabDrag(nx, ny, dx, dy);
-                    if (hit != 0) gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                    if (peelSubMode) {
+                        /* Continuous Pinch-and-Peel for Top, Skirt, Left/Right Stockings, Shoes */
+                        int zone = renderer.peelDrag(nx, ny, dx, dy);
+                        if (zone != 0) {
+                            gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                            float[] st = renderer.getStocking();
+                            float[] gp = renderer.getGarmentPeel();
+                            if (st != null && st.length >= 8) {
+                                options.stockingOn = st[0] > 0.5f;
+                                options.stockingLeft = st[6];
+                                options.stockingRight = st[7];
+                            }
+                            if (gp != null && gp.length >= 2) {
+                                options.outerPeel = gp[0];
+                                options.skirtPeel = gp[1];
+                            }
+                            if (zone == 1) showFeedback("👕 捏脱上衣 " + Math.round(options.outerPeel * 100) + "%（松手即停）");
+                            else if (zone == 2) showFeedback("👗 捏脱裙摆 " + Math.round(options.skirtPeel * 100) + "%（松手即停）");
+                            else if (zone == 3) showFeedback("🧦 左腿丝袜 " + Math.round(options.stockingLeft * 100) + "%（松手即停）");
+                            else if (zone == 4) showFeedback("🧦 右腿丝袜 " + Math.round(options.stockingRight * 100) + "%（松手即停）");
+                            else if (zone == 5) showFeedback("👠 鞋子已切换");
+                        }
+                    } else {
+                        /* Direct Real-Time Cloth / Hair / Skirt / Body Physical Grab! */
+                        int hit = renderer.grabDrag(nx, ny, dx, dy);
+                        if (hit != 0) gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                    }
                     renderer.setLook((nx * 2f - 1f) * 0.72f, -(ny * 2f - 1f) * 0.52f);
                 } else {
                     /* Free 360° Orbit */
@@ -937,6 +1267,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     updatePoseHint();
                 }
                 return true;
+            }
+            if (interactMode == MODE_INTERACT && peelSubMode && movedMuch) {
+                ModelLibraryManager.saveOptions(this, options);
             }
             long dur = System.currentTimeMillis() - downTimeMs;
             if (!movedMuch && dur < 250L && interactMode != MODE_POSE) {
@@ -1235,13 +1568,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView tv = new TextView(this);
         tv.setText(title);
         tv.setTextColor(0xFFFFFFFF);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(6), dp(10), dp(6), dp(10));
+        tv.setPadding(dp(3), dp(10), dp(3), dp(10));
         tv.setBackground(pillBg(bg, 0x33FFFFFF, dp(13)));
         tv.setOnClickListener(v -> onClick.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp.leftMargin = dp(3); lp.rightMargin = dp(3);
+        lp.leftMargin = dp(2); lp.rightMargin = dp(2);
         row.addView(tv, lp);
     }
 
@@ -1308,6 +1642,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = m;
         row.addView(child, lp);
+    }
+
+    private TextView addSectionLabel(LinearLayout col, String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(0xFFB5C7E8);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        addBottomMargin(col, tv, dp(4));
+        return tv;
     }
 
     private void addBottomMargin(LinearLayout col, View child, int m) {

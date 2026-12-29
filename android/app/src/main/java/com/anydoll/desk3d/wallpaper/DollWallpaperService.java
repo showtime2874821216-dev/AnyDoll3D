@@ -443,6 +443,11 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.setPartVisible(engine.getPartCount() - 3, !full && !opts.hideOuter);
                     engine.setPartVisible(engine.getPartCount() - 2, !full && !opts.hideSkirt);
                     engine.setPartVisible(engine.getPartCount() - 1, !opts.innerBare);
+                    float[] stRgb = ModelLibraryManager.stockingRgb(opts.stockingColorIdx);
+                    engine.setStocking(opts.stockingOn, stRgb[0], stRgb[1], stRgb[2],
+                            opts.stockingDenier, opts.stockingStyle,
+                            opts.stockingLeft, opts.stockingRight);
+                    engine.setGarmentPeel(opts.outerPeel, opts.skirtPeel);
                 }
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);

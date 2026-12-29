@@ -78,6 +78,12 @@ int  anydoll_import_pose(AnyDollEngine *e, const float *buf, int count);
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics */
 int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
 int  anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px);
+int  anydoll_peel_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px);
+void anydoll_set_stocking(AnyDollEngine *e, int enabled, float r, float g, float b,
+                          float denier, int style, float left_lvl, float right_lvl);
+void anydoll_get_stocking(const AnyDollEngine *e, float out8[8]);
+void anydoll_set_garment_peel(AnyDollEngine *e, float outer_peel, float skirt_peel);
+void anydoll_get_garment_peel(const AnyDollEngine *e, float out2[2]);
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px);
 void anydoll_trigger_mood(AnyDollEngine *e, int mood_0_to_6);
 void anydoll_trigger_gesture(AnyDollEngine *e, int gesture_idx);

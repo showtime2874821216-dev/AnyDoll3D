@@ -128,6 +128,16 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void clearDirectPose() { engine.clearDirectPose(); }
     public float[] exportPose() { return engine.exportPose(); }
     public boolean importPose(float[] data) { return engine.importPose(data); }
+    public int peelDrag(float nx, float ny, float dx, float dy) { return engine.peelDrag(nx, ny, dx, dy); }
+    public void setStocking(boolean enabled, float r, float g, float b,
+                            float denier, int style, float leftLvl, float rightLvl) {
+        engine.setStocking(enabled, r, g, b, denier, style, leftLvl, rightLvl);
+    }
+    public float[] getStocking() { return engine.getStocking(); }
+    public void setGarmentPeel(float outerPeel, float skirtPeel) {
+        engine.setGarmentPeel(outerPeel, skirtPeel);
+    }
+    public float[] getGarmentPeel() { return engine.getGarmentPeel(); }
     public int grabDrag(float nx, float ny, float dx, float dy) { return engine.grabDrag(nx, ny, dx, dy); }
     public int getPartCount() { return engine.getPartCount(); }
     public String getPartName(int idx) { return engine.getPartName(idx); }
@@ -340,6 +350,11 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setPartVisible(engine.getPartCount() - 3, !full && !activeOptions.hideOuter);
                     engine.setPartVisible(engine.getPartCount() - 2, !full && !activeOptions.hideSkirt);
                     engine.setPartVisible(engine.getPartCount() - 1, !activeOptions.innerBare);
+                    float[] stRgb = ModelLibraryManager.stockingRgb(activeOptions.stockingColorIdx);
+                    engine.setStocking(activeOptions.stockingOn, stRgb[0], stRgb[1], stRgb[2],
+                            activeOptions.stockingDenier, activeOptions.stockingStyle,
+                            activeOptions.stockingLeft, activeOptions.stockingRight);
+                    engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
                 }
                 if (activeOptions.actionPreset >= 0 && (activeOptions.actionLoop || activeOptions.actionPreset > 0)) {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
