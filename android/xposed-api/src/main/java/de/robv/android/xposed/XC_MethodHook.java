@@ -30,4 +30,16 @@ public abstract class XC_MethodHook {
             return false;
         }
     }
+
+    public class Unhook {
+        public Member getHookedMethod() {
+            return null;
+        }
+
+        public XC_MethodHook getCallback() {
+            return XC_MethodHook.this;
+        }
+
+        public void unhook() {}
+    }
 }
