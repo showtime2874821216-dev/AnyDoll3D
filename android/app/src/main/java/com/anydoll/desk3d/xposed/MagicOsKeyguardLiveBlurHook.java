@@ -5,6 +5,7 @@ import android.app.WallpaperInfo;
 import android.app.WallpaperManager;
 import android.content.Context;
 import android.os.SystemClock;
+import android.util.Log;
 
 import java.lang.reflect.Method;
 
@@ -70,7 +71,9 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookReturnTrueWhenActive(sysUiUtilCls, "isKeyguardWindowBlurEnable");
         }
 
-        XposedBridge.log(TAG + "Loaded in SystemUI, hooks installed: " + hooked);
+        String loadedMsg = TAG + "Loaded in SystemUI, hooks installed: " + hooked;
+        XposedBridge.log(loadedMsg);
+        Log.i("AnyDollBlurHook", loadedMsg);
     }
 
     private static int hookReturnTrueWhenActive(Class<?> cls, String methodName) {

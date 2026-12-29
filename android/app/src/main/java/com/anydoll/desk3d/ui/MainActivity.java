@@ -1062,20 +1062,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
             LinearLayout wpSubRow = new LinearLayout(this);
             wpSubRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView lockSnapBtn = makeGridChip("🖼️ 同步锁屏/密码底图", 0xFF282048, 0xFFE5D4FF);
-            lockSnapBtn.setOnClickListener(v -> sync3dFrameToLockBackdrop());
             TextView sysPickBtn = makeGridChip("📱 系统预览", 0xFF162440, 0xFFDCEBFF);
             sysPickBtn.setOnClickListener(v -> launchLiveWallpaperPicker());
             TextView diagBtn = makeGridChip("🔧 Root诊断", 0xFF2A2618, 0xFFFFE4A8);
             diagBtn.setOnClickListener(v -> showRootWallpaperDiagnostics());
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f);
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             lp1.rightMargin = dp(5);
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
-            lp2.rightMargin = dp(5);
-            LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f);
-            wpSubRow.addView(lockSnapBtn, lp1);
-            wpSubRow.addView(sysPickBtn, lp2);
-            wpSubRow.addView(diagBtn, lp3);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            wpSubRow.addView(sysPickBtn, lp1);
+            wpSubRow.addView(diagBtn, lp2);
             addBottomMargin(sheetBody, wpSubRow, dp(8));
 
             /* Camera preset row */
@@ -1435,22 +1430,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 } else if (!res.lockLiveApplied && res.detailLog != null && !res.detailLog.isEmpty()) {
                     showRootApplyLog(res.detailLog);
                 }
-            });
-        }));
-    }
-
-    private void sync3dFrameToLockBackdrop() {
-        syncCurrentCameraToPrefs();
-        showFeedback("🖼️ 正在截取当前纯 3D 画面并同步到锁屏/密码页底图...");
-        renderer.requestCaptureBitmap(snap -> ioExec.execute(() -> {
-            boolean ok = RootWallpaperApplier.applyLockStaticBitmap(getApplicationContext(), snap, null);
-            if (snap != null && !snap.isRecycled()) snap.recycle();
-            runOnUiThread(() -> {
-                String msg = ok
-                        ? "✓ 锁屏与密码页底图已替换为当前 3D 知更鸟画面"
-                        : "⚠ 锁屏底图写入失败，请检查权限或使用 Root 一键直设";
-                showFeedback(msg);
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             });
         }));
     }

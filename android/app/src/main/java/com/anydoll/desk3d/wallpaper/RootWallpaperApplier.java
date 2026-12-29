@@ -158,7 +158,7 @@ public final class RootWallpaperApplier {
         } else if (homeBound && lockStaticSynced) {
             summary = "✓ 桌面动态壁纸已生效！荣耀锁屏/密码页底图已同步为当前 3D 知更鸟";
         } else if (homeBound) {
-            summary = "✓ Root 桌面动态壁纸已强制生效（若荣耀锁屏仍显示旧图，点下方「同步锁屏底图」或「诊断」）";
+            summary = "✓ Root 桌面动态壁纸已强制生效（可点「Root诊断」查看绑定与模糊状态）";
         } else {
             summary = "⚠ Root 执行未确认绑定成功，请点「Root 壁纸诊断」查看荣耀系统接口";
         }
