@@ -104,13 +104,8 @@ public final class RootWallpaperApplier {
         /* MagicOS SystemUI keeps drawing FLAG_LOCK ImageWallpaper while this key stays static_wallpaper. */
         script.append("settings put secure lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
         script.append("settings put system lockscreen_wallpaper_type live_wallpaper >/dev/null 2>&1\n");
-        /* Refresh existing static lockscreen files in-place (preserving inode/owner/SELinux label) so
-         * OEM apps like Honor Clock/Alarm that read static lock bitmap also display Robin without breaking live lock! */
-        if (!snapPath.isEmpty()) {
-            script.append("for f in /data/system/users/0/wallpaper_lock /data/system/users/0/wallpaper_lock_orig; do\n");
-            script.append("  if [ -f \"$f\" ]; then cat '").append(snapPath.replace("'", "'\\''")).append("' > \"$f\" 2>/dev/null && echo \"ALARM_BG_SYNC=$f\"; fi\n");
-            script.append("done\n");
-        }
+        /* Do NOT overwrite /data/system/users/0/wallpaper_lock* in-place: static lock bitmap residue
+         * causes MagicOS 11 Liquid Glass media cards & widgets to display a stale static frame even after uninstall. */
         script.append("echo \"LOCK_TYPE_SEC=$(settings get secure lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"LOCK_TYPE_SYS=$(settings get system lockscreen_wallpaper_type 2>/dev/null)\"\n");
         script.append("echo \"---DUMPSYS---\"\n");
@@ -188,6 +183,69 @@ public final class RootWallpaperApplier {
             return out.output.contains("SET_LOCK_FILE=true");
         }
         return false;
+    }
+
+
+    public static final class RepairResult {
+        public final boolean ok;
+        public final String summary;
+        public final String detailLog;
+
+        RepairResult(boolean ok, String summary, String detailLog) {
+            this.ok = ok;
+            this.summary = summary;
+            this.detailLog = detailLog;
+        }
+    }
+
+    /**
+     * Clears any stale static lockscreen wallpaper (FLAG_LOCK) and MagicOS blur caches left over
+     * from earlier versions' static lock-bitmap sync, then refreshes SystemUI (without rebooting)
+     * when Root is available so media cards / lockscreen widgets immediately drop the stale frame.
+     */
+    public static RepairResult repairAndClearLockStaticWallpaper(Context ctx) {
+        StringBuilder log = new StringBuilder();
+        boolean apiCleared = false;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
+                wm.clear(WallpaperManager.FLAG_LOCK);
+                apiCleared = true;
+                log.append("WallpaperManager.clear(FLAG_LOCK): OK\n");
+            }
+        } catch (Throwable t) {
+            log.append("WallpaperManager.clear(FLAG_LOCK) error: ").append(t).append("\n");
+        }
+        try {
+            File snap = new File(ctx.getCacheDir(), "robin_lock_sync.png");
+            if (snap.exists() && snap.delete()) {
+                log.append("Deleted app cache robin_lock_sync.png\n");
+            }
+        } catch (Throwable ignored) {
+        }
+
+        boolean rootOk = hasRootAccess();
+        if (rootOk) {
+            StringBuilder script = new StringBuilder();
+            script.append("set +e\n");
+            script.append("for f in /data/system/users/0/wallpaper_lock /data/system/users/0/wallpaper_lock_orig ");
+            script.append("/data/system/users/0/blurWallpaper /data/system/users/0/live_wallpaper_screenshot; do\n");
+            script.append("  if [ -e \"$f\" ]; then rm -f \"$f\" 2>/dev/null && echo \"REMOVED=$f\"; fi\n");
+            script.append("done\n");
+            script.append("killall com.android.systemui 2>/dev/null && echo \"SYSTEMUI_REFRESHED=1\"\n");
+            ShellOut out = runSu(script.toString(), 15000);
+            log.append(out.output);
+            return new RepairResult(true,
+                    "✓ 已清除锁屏残留静态底图与模糊缓存，并已自动刷新 SystemUI（无需重启）",
+                    log.toString());
+        } else if (apiCleared) {
+            return new RepairResult(true,
+                    "✓ 已通过系统接口重置 FLAG_LOCK 锁屏底图（未授 Root，如需立即清内存缓存请切换一次系统壁纸）",
+                    log.toString());
+        }
+        return new RepairResult(false,
+                "⚠ 清除锁屏静态底图失败，请授予 Root 权限或在系统设置中重新切换一次锁屏壁纸",
+                log.toString());
     }
 
     /** Runs full Honor MagicOS wallpaper diagnostics via root so exact OEM APIs and lockscreen states are visible. */

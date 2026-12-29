@@ -53,8 +53,8 @@ fi
   --java "$WORK_DIR/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 54 \
-  --version-name "3.9.72" \
+  --version-code 55 \
+  --version-name "3.9.73" \
   "${ASSETS_ARGS[@]}" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res_compiled/res.zip"
@@ -83,7 +83,7 @@ cp "$WORK_DIR/base.apk" "$WORK_DIR/unaligned.apk"
 (cd "$WORK_DIR/apk_root" && zip -q -0 "$WORK_DIR/unaligned.apk" lib/arm64-v8a/libanydoll_core.so)
 
 echo "[6/6] Zipaligning (16KB .so aligned for Android 15+) and signing APK..."
-KEYSTORE="${KEYSTORE_PATH:-$WORK_DIR/anydoll_debug.keystore}"
+KEYSTORE="${KEYSTORE_PATH:-$ROOT_DIR/android/anydoll_debug.keystore}"
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias androiddebugkey \
     -keypass android -keyalg RSA -keysize 2048 -validity 10000 \

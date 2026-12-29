@@ -1060,6 +1060,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             wpRootBtn.setOnClickListener(v -> applyRootFullWallpaper());
             sheetBody.addView(wpRootBtn);
 
+            /* Repair CTA: Clear stale FLAG_LOCK static wallpaper & MagicOS blur cache residue */
+            TextView repairLockBtn = makeActionRowBtn("🧹 修复/清除锁屏残留底图 (消除旧静态图缓存)", 0xFF8C4A1C);
+            repairLockBtn.setOnClickListener(v -> confirmAndRepairLockStaticResidue());
+            sheetBody.addView(repairLockBtn);
+
             LinearLayout wpSubRow = new LinearLayout(this);
             wpSubRow.setOrientation(LinearLayout.HORIZONTAL);
             TextView sysPickBtn = makeGridChip("📱 系统预览", 0xFF162440, 0xFFDCEBFF);
@@ -1455,6 +1460,25 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     }
                 })
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void confirmAndRepairLockStaticResidue() {
+        new AlertDialog.Builder(this)
+                .setTitle("修复/清除锁屏残留底图")
+                .setMessage("将清除早期版本残留的 FLAG_LOCK 静态锁屏底图与荣耀模糊缓存，并在已获 Root 时自动刷新 SystemUI（不重启手机、不掉临时 Root）。\n\n确认执行？")
+                .setPositiveButton("立即修复", (d, w) -> {
+                    showFeedback("🧹 正在清除锁屏残留静态底图与模糊缓存...");
+                    ioExec.execute(() -> {
+                        RootWallpaperApplier.RepairResult res =
+                                RootWallpaperApplier.repairAndClearLockStaticWallpaper(getApplicationContext());
+                        runOnUiThread(() -> {
+                            showFeedback(res.summary);
+                            Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
                 .show();
     }
 
