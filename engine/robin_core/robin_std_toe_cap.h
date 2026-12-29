@@ -1,7 +1,8 @@
 /* robin_std_toe_cap.h: Smooth rounded-toe stocking envelope (标准连体袜/圆头包趾袜).
  * Generates a watertight two-foot convex-envelope sleeve over Robin's sculpted 5 toes
- * directly from robin_bare_feet_data.h with strict radial clearance (zero skin poke-through)
- * and matching Foot/Toe0 bone weights so it follows every animation cleanly. */
+ * directly from robin_bare_feet_data.h with strict OUTWARD CCW winding (passes OpenGL
+ * back-face culling), strict radial clearance (zero skin poke-through), and matching
+ * Foot/Toe0 bone weights so it follows every animation cleanly across all outfit modes. */
 #ifndef ROBIN_STD_TOE_CAP_H
 #define ROBIN_STD_TOE_CAP_H
 
@@ -11,15 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ROBIN_SCAP_NZ 18
-#define ROBIN_SCAP_NT 40
+#define ROBIN_SCAP_NZ 22
+#define ROBIN_SCAP_NT 48
 
 static void scap_build_one_foot(BareFeetMesh *out, int is_left,
                                 uint32_t v_base, uint32_t *i_cursor,
                                 int b_foot, int b_toe)
 {
     const float z0 = 0.056f;
-    const float z1 = 0.1292f;
+    const float z1 = 0.1300f;
     const float fcx = is_left ? 0.118f : -0.118f;
     float r_grid[ROBIN_SCAP_NZ][ROBIN_SCAP_NT];
     float cx_z[ROBIN_SCAP_NZ], cy_z[ROBIN_SCAP_NZ], z_val[ROBIN_SCAP_NZ];
@@ -36,7 +37,7 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             float y = (float)ROBIN_BF_POS[3 * i + 1] * 1e-5f;
             float pz = (float)ROBIN_BF_POS[3 * i + 2] * 1e-5f;
             if ((is_left ? x : -x) < 0.0f) continue;
-            if (fabsf(pz - z) > win || y > 0.068f) continue;
+            if (fabsf(pz - z) > win || y > 0.095f) continue;
             cnt++;
             if (x < bx0) bx0 = x;
             if (x > bx1) bx1 = x;
@@ -51,7 +52,7 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             cy_z[s] = cy_z[s - 1];
         } else {
             cx_z[s] = fcx;
-            cy_z[s] = 0.018f;
+            cy_z[s] = 0.020f;
         }
         for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] = 0.0f;
         for (uint32_t i = 0; i < ROBIN_BF_NVERTS; i++) {
@@ -59,13 +60,14 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             float y = (float)ROBIN_BF_POS[3 * i + 1] * 1e-5f;
             float pz = (float)ROBIN_BF_POS[3 * i + 2] * 1e-5f;
             if ((is_left ? x : -x) < 0.0f) continue;
-            if (fabsf(pz - z) > win || y > 0.068f) continue;
+            if (fabsf(pz - z) > win || y > 0.095f) continue;
             float dx = x - cx_z[s], dy = y - cy_z[s];
             float ang = atan2f(dy, dx);
             if (ang < 0.0f) ang += 6.2831853f;
             float rad = sqrtf(dx * dx + dy * dy);
             int bin = (int)(ang / 6.2831853f * (float)ROBIN_SCAP_NT) % ROBIN_SCAP_NT;
-            for (int d = -2; d <= 2; d++) {
+            int spread = (s == 0) ? 0 : ((s == 1) ? 1 : 2);
+            for (int d = -spread; d <= spread; d++) {
                 int bb = (bin + d + ROBIN_SCAP_NT) % ROBIN_SCAP_NT;
                 float w = (d == 0) ? 1.0f : (abs(d) == 1 ? 0.992f : 0.975f);
                 if (rad * w > r_grid[s][bb]) r_grid[s][bb] = rad * w;
@@ -82,9 +84,9 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             memcpy(r_grid[s], tmp, sizeof(tmp));
         }
         if (s == ROBIN_SCAP_NZ - 1) {
-            for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] = 0.002f;
+            for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] = 0.0022f;
         } else if (s == ROBIN_SCAP_NZ - 2) {
-            for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] *= 0.72f;
+            for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] *= 0.78f;
         }
     }
 
@@ -92,7 +94,7 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
         float tmp[ROBIN_SCAP_NZ][ROBIN_SCAP_NT];
         for (int s = 0; s < ROBIN_SCAP_NZ; s++) {
             for (int a = 0; a < ROBIN_SCAP_NT; a++) {
-                float val = r_grid[s][a] * 0.5f
+                float val = r_grid[s][a] * 0.50f
                           + 0.15f * (r_grid[s][(a - 1 + ROBIN_SCAP_NT) % ROBIN_SCAP_NT] + r_grid[s][(a + 1) % ROBIN_SCAP_NT]);
                 if (s > 0 && s < ROBIN_SCAP_NZ - 1) val += 0.10f * (r_grid[s - 1][a] + r_grid[s + 1][a]);
                 else val += 0.20f * r_grid[s][a];
@@ -110,15 +112,17 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             float y = (float)ROBIN_BF_POS[3 * i + 1] * 1e-5f;
             float pz = (float)ROBIN_BF_POS[3 * i + 2] * 1e-5f;
             if ((is_left ? x : -x) < 0.0f) continue;
-            if (fabsf(pz - z) > 0.0055f || y > 0.068f) continue;
+            if (fabsf(pz - z) > 0.0055f || y > 0.095f) continue;
             float dx = x - cx_z[s], dy = y - cy_z[s];
             float ang = atan2f(dy, dx);
             if (ang < 0.0f) ang += 6.2831853f;
-            float rad = sqrtf(dx * dx + dy * dy) + 0.0012f;
+            float rad = sqrtf(dx * dx + dy * dy) + 0.0014f;
             int bin = (int)(ang / 6.2831853f * (float)ROBIN_SCAP_NT) % ROBIN_SCAP_NT;
             if (rad > r_grid[s][bin]) r_grid[s][bin] = rad;
         }
-        for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] += 0.0008f;
+        /* Smooth arch entry at s=0 hugs foot; toe box gets extra smooth clearance */
+        float clearance = (s == 0) ? 0.0002f : ((s == 1) ? 0.0005f : 0.0009f);
+        for (int a = 0; a < ROBIN_SCAP_NT; a++) r_grid[s][a] += clearance;
     }
 
     for (int s = 0; s < ROBIN_SCAP_NZ; s++) {
@@ -145,6 +149,7 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
     out->verts[tip].bone[1] = b_toe;  out->verts[tip].wgt[1] = 1.0f;
     out->verts[tip].bone[2] = b_foot; out->verts[tip].wgt[2] = 0.0f;
 
+    /* Strict OUTWARD CCW winding: (v0, v1, v2) and (v1, v3, v2), dome fan (vA, vA1, tip) */
     for (int s = 0; s < ROBIN_SCAP_NZ - 1; s++) {
         for (int a = 0; a < ROBIN_SCAP_NT; a++) {
             int a1 = (a + 1) % ROBIN_SCAP_NT;
@@ -152,15 +157,15 @@ static void scap_build_one_foot(BareFeetMesh *out, int is_left,
             uint32_t v1 = v_base + (uint32_t)(s * ROBIN_SCAP_NT + a1);
             uint32_t v2 = v_base + (uint32_t)((s + 1) * ROBIN_SCAP_NT + a);
             uint32_t v3 = v_base + (uint32_t)((s + 1) * ROBIN_SCAP_NT + a1);
-            out->indices[(*i_cursor)++] = v0; out->indices[(*i_cursor)++] = v2; out->indices[(*i_cursor)++] = v1;
-            out->indices[(*i_cursor)++] = v1; out->indices[(*i_cursor)++] = v2; out->indices[(*i_cursor)++] = v3;
+            out->indices[(*i_cursor)++] = v0; out->indices[(*i_cursor)++] = v1; out->indices[(*i_cursor)++] = v2;
+            out->indices[(*i_cursor)++] = v1; out->indices[(*i_cursor)++] = v3; out->indices[(*i_cursor)++] = v2;
         }
     }
     for (int a = 0; a < ROBIN_SCAP_NT; a++) {
         int a1 = (a + 1) % ROBIN_SCAP_NT;
         out->indices[(*i_cursor)++] = v_base + (uint32_t)((ROBIN_SCAP_NZ - 1) * ROBIN_SCAP_NT + a);
-        out->indices[(*i_cursor)++] = tip;
         out->indices[(*i_cursor)++] = v_base + (uint32_t)((ROBIN_SCAP_NZ - 1) * ROBIN_SCAP_NT + a1);
+        out->indices[(*i_cursor)++] = tip;
     }
 }
 

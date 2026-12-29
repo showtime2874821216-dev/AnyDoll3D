@@ -356,7 +356,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setPartVisible(engine.getPartCount() - 1, !activeOptions.innerBare);
                     float[] stRgb = ModelLibraryManager.stockingRgb(activeOptions.stockingColorIdx);
                     engine.setStocking(activeOptions.stockingOn, stRgb[0], stRgb[1], stRgb[2],
-                            activeOptions.stockingDenier, activeOptions.stockingStyle,
+                            activeOptions.stockingDenier, activeOptions.stockingStyle + (activeOptions.stockingToeMode == 1 ? 10 : 0),
                             activeOptions.stockingLeft, activeOptions.stockingRight);
                     engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
                     if (activeOptions.stockingTearPreset > 0) engine.presetStockingTears(activeOptions.stockingTearPreset);

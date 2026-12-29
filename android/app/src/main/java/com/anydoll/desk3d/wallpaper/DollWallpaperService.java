@@ -512,7 +512,7 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.setPartVisible(engine.getPartCount() - 1, !opts.innerBare);
                     float[] stRgb = ModelLibraryManager.stockingRgb(opts.stockingColorIdx);
                     engine.setStocking(opts.stockingOn, stRgb[0], stRgb[1], stRgb[2],
-                            opts.stockingDenier, opts.stockingStyle,
+                            opts.stockingDenier, opts.stockingStyle + (opts.stockingToeMode == 1 ? 10 : 0),
                             opts.stockingLeft, opts.stockingRight);
                     engine.setGarmentPeel(opts.outerPeel, opts.skirtPeel);
                     engine.presetStockingTears(opts.stockingTearPreset);

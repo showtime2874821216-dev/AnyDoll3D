@@ -308,7 +308,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void syncStockingToEngine(boolean save) {
         float[] rgb = ModelLibraryManager.stockingRgb(options.stockingColorIdx);
         renderer.setStocking(options.stockingOn, rgb[0], rgb[1], rgb[2],
-                options.stockingDenier, options.stockingStyle,
+                options.stockingDenier, options.stockingStyle + (options.stockingToeMode == 1 ? 10 : 0),
                 options.stockingLeft, options.stockingRight);
         renderer.setGarmentPeel(options.outerPeel, options.skirtPeel);
         if (save) ModelLibraryManager.saveOptions(this, options);
@@ -949,6 +949,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             sHs.addView(sRow);
             addBottomMargin(sheetBody, sHs, dp(8));
+
+            /* Toe Style Sub-Option: Standard Rounded-Toe vs 5-Toe (applies across ALL outfit modes!) */
+            addSectionLabel(sheetBody, "脚尖款式（全形态通用）");
+            LinearLayout toeRow = new LinearLayout(this);
+            toeRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] toeNames = {"标准连体袜", "五指袜"};
+            for (int ti = 0; ti < toeNames.length; ti++) {
+                final int tIdx = ti;
+                boolean act = options.stockingToeMode == ti;
+                TextView tc = makeChip((act ? "✓ " : "") + toeNames[ti],
+                        act ? 0xFF1F6FEB : 0xFF1A2540, 0xFFFFFFFF);
+                tc.setOnClickListener(v -> {
+                    options.stockingOn = true;
+                    options.stockingToeMode = tIdx;
+                    syncStockingToEngine(true);
+                    refreshSheetContent();
+                    showFeedback("🧦 已切换脚尖款式：" + toeNames[tIdx]);
+                });
+                toeRow.addView(tc);
+            }
+            addBottomMargin(sheetBody, toeRow, dp(8));
 
             /* Denier Slider */
             int dVal = Math.round(5 + options.stockingDenier * 115);
