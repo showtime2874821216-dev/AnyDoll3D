@@ -5,7 +5,6 @@ import android.app.KeyguardManager;
 import android.app.WallpaperInfo;
 import android.app.WallpaperManager;
 import android.content.Context;
-import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
@@ -18,6 +17,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -27,31 +27,49 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * LSPosed hook for Honor MagicOS 11 SystemUI (com.android.systemui).
- * Uses ONLY XposedBridge.hookAllMethods (100% compatible with LSPosed runtime)
+ * Uses ONLY XposedBridge.hookAllMethods (100% compatible with LSPosed API 82)
  * and resolves actual declaring classes along inheritance hierarchies so hook
  * counts are exact and inherited methods are never silently missed.
  *
- * Targets:
- * 1) KeyguardWallpaper + BokehDrawable: keep live 3D DollWallpaperService visible.
- * 2) HnBlurView (lockscreen media card Liquid Glass renderer holding mFloatingLightHelper):
- *    skip drawing the frozen/static refracted bitmap on lockscreen when AnyDoll3D is active
- *    and apply a subtle rounded dark translucent scrim so live 3D Robin penetrates cleanly
- *    while white media controls remain legible. Restores original background on unlock.
- * 3) MediaWindowBlurView / ShotBlurView (fallback legacy screenshot blur path): suppress on
- *    lockscreen only when AnyDoll3D is active, preserving original background on unlock.
+ * Targets (v3.9.71):
+ * 1) KeyguardWallpaper + BokehDrawable:
+ *    - Recognize AnyDoll3D as dynamic lockscreen wallpaper & transparent bg.
+ *    - Cut off frozen static wallpaper blur bitmap at the source
+ *      (getCurrentBlurBitmapForBg / getBlurForTextBitmap -> null) when AnyDoll3D
+ *      is active so Liquid Glass materials never sample a frozen skirt frame.
+ * 2) HnViewBlurControllerImpl.blurWallpaperBitmap:
+ *    - Skip pushing stale static wallpaper blur bitmaps to lockscreen card
+ *      hardware blur renderers when AnyDoll3D is active.
+ * 3) BlurParametersConfig.initBulrParams + NotificationBackgroundViewModel.turnOnViewBlur:
+ *    - Track lockscreen (isKeyguard=true) blur configs; intercept turnOnViewBlur
+ *      on lockscreen cards (including the lockscreen media card) when AnyDoll3D
+ *      is active, skipping hardware Liquid Glass static-bitmap attachment and
+ *      applying a subtle rounded translucent dark scrim (#4D121626) so live 3D
+ *      Robin penetrates cleanly while white media controls remain legible.
+ *    - Restores original background automatically when unlocked (shade / CC).
+ * 4) HnBlurView + MediaWindowBlurView (secondary fallback paths).
  */
 public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage {
     private static final String TAG = "[AnyDoll3D-MagicOSBlur] ";
     private static final String SYSTEMUI_PKG = "com.android.systemui";
     private static final String ANYDOLL_PKG = "com.anydoll.desk3d";
+
+    private static final String KG_WALLPAPER_CLS = "com.hihonor.keyguard.wallpaper.KeyguardWallpaper";
+    private static final String BOKEH_DRAWABLE_CLS = "com.hihonor.keyguard.view.effect.bokeh.BokehDrawable";
+    private static final String BPC_CLS = "com.hihonor.systemui.magic.blur.BlurParametersConfig";
+    private static final String NBVM_CLS = "com.android.magic.blur.NotificationBackgroundViewModel";
+    private static final String VIEW_BLUR_CTRL_IMPL_CLS = "com.hihonor.systemui.magic.blur.HnViewBlurControllerImpl";
     private static final String HN_BLUR_VIEW_CLS = "com.hihonor.systemui.magic.blur.HnBlurView";
     private static final String MEDIA_BLUR_CLS = "com.android.magic.blur.MediaWindowBlurView";
+
     private static final long ACTIVE_CACHE_MS = 1500L;
 
     /* Translucent dark scrim preserving text legibility over live 3D character */
     private static final int MEDIA_SCRIM_ARGB = 0x4D121626;
     private static final float MEDIA_SCRIM_CORNER_PX = 48f;
 
+    private static final Set<Object> sKeyguardBlurConfigs =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<Object, Boolean>()));
     private static final Map<View, Drawable> sSavedBackgrounds =
             Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
     private static final Map<View, Boolean> sScrimAppliedViews =
@@ -59,12 +77,24 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static final Map<View, Drawable> sSavedMediaViewBgs =
             Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
 
+    private static final AtomicBoolean sKgWallpaperHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sBokehHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sBpcHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sNbvmHooked = new AtomicBoolean(false);
+    private static final AtomicBoolean sViewBlurCtrlHooked = new AtomicBoolean(false);
+
     private static volatile Context sCachedContext;
     private static volatile long sLastCheckMs;
     private static volatile boolean sLastAnyDollActive;
-    private static volatile boolean sLoggedHnBlurDiagOnce;
-    private static volatile boolean sLoggedMediaDiagOnce;
+    private static volatile Class<?> sHnBlurClassRef;
     private static volatile Class<?> sMediaBlurClassRef;
+
+    private static volatile int sKgBitmapNullLogs;
+    private static volatile int sCtrlSkipLogs;
+    private static volatile int sBpcDiagLogs;
+    private static volatile int sNbvmDiagLogs;
+    private static volatile int sHnBlurDiagLogs;
+    private static volatile boolean sLoggedMediaDiagOnce;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -74,38 +104,199 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         ClassLoader cl = lpparam.classLoader;
         int hooked = 0;
 
-        /* 1) KeyguardWallpaper: recognize AnyDoll3D as dynamic lockscreen wallpaper */
-        Class<?> kgWallpaperCls = XposedHelpers.findClassIfExists(
-                "com.hihonor.keyguard.wallpaper.KeyguardWallpaper", cl);
-        if (kgWallpaperCls != null) {
-            hooked += hookReturnTrueAlongHierarchy(kgWallpaperCls, "isDynamicLockscreenWallpaper");
-            hooked += hookReturnTrueAlongHierarchy(kgWallpaperCls, "needTransparentBackground");
-        }
+        hooked += installKeyguardWallpaperHooks(cl);
+        hooked += installBokehHooks(cl);
+        hooked += installViewBlurControllerHooks(cl);
+        hooked += installBlurParamsConfigHooks(cl);
+        hooked += installNotificationBgVmHooks(cl);
 
-        /* 2) BokehDrawable: stop stale static blur bitmap from covering live 3D wallpaper */
-        Class<?> bokehCls = XposedHelpers.findClassIfExists(
-                "com.hihonor.keyguard.view.effect.bokeh.BokehDrawable", cl);
-        if (bokehCls != null) {
-            hooked += hookReturnTrueAlongHierarchy(bokehCls, "isDynamicLockscreenWallpaper");
-            hooked += hookSkipAlongHierarchy(bokehCls, "draw");
-        }
-
-        /* 3) HnBlurView: REAL MagicOS 11 lockscreen media card Liquid Glass / frozen bitmap renderer */
-        Class<?> hnBlurCls = XposedHelpers.findClassIfExists(HN_BLUR_VIEW_CLS, cl);
+        Class<?> hnBlurCls = loadClassSafe(cl, HN_BLUR_VIEW_CLS);
+        sHnBlurClassRef = hnBlurCls;
         if (hnBlurCls != null) {
             hooked += hookHnBlurView(hnBlurCls);
         }
 
-        /* 4) MediaWindowBlurView / ShotBlurView: secondary fallback for legacy screenshot blur path */
-        Class<?> mediaBlurCls = XposedHelpers.findClassIfExists(MEDIA_BLUR_CLS, cl);
+        Class<?> mediaBlurCls = loadClassSafe(cl, MEDIA_BLUR_CLS);
         sMediaBlurClassRef = mediaBlurCls;
         if (mediaBlurCls != null) {
             hooked += hookMediaWindowBlurView(mediaBlurCls);
         }
 
-        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.70 HnBlurView live media pass-through), exactHooks: " + hooked;
+        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.71 LiquidGlass bitmap cutoff + turnOnViewBlur pass-through), exactHooks: " + hooked;
         XposedBridge.log(loadedMsg);
         Log.i("AnyDollBlurHook", loadedMsg);
+    }
+
+    private static int installKeyguardWallpaperHooks(ClassLoader cl) {
+        Class<?> kgWallpaperCls = loadClassSafe(cl, KG_WALLPAPER_CLS);
+        if (kgWallpaperCls == null || !sKgWallpaperHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        int count = 0;
+        count += hookReturnTrueAlongHierarchy(kgWallpaperCls, "isDynamicLockscreenWallpaper");
+        count += hookReturnTrueAlongHierarchy(kgWallpaperCls, "needTransparentBackground");
+        count += hookMethodAlongHierarchy(kgWallpaperCls, "getCurrentBlurBitmapForBg", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    boolean active = isAnyDollActive(extractContext(param.thisObject));
+                    if (active) {
+                        Object prev = param.getResult();
+                        param.setResult(null);
+                        if (sKgBitmapNullLogs < 2) {
+                            sKgBitmapNullLogs++;
+                            XposedBridge.log(TAG + "KeyguardWallpaper.getCurrentBlurBitmapForBg -> null (was "
+                                    + (prev != null ? prev.getClass().getSimpleName() : "null") + ")");
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        return count;
+    }
+
+    private static int installBokehHooks(ClassLoader cl) {
+        Class<?> bokehCls = loadClassSafe(cl, BOKEH_DRAWABLE_CLS);
+        if (bokehCls == null || !sBokehHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        int count = 0;
+        count += hookReturnTrueAlongHierarchy(bokehCls, "isDynamicLockscreenWallpaper");
+        count += hookSkipAlongHierarchy(bokehCls, "draw");
+        count += hookMethodAlongHierarchy(bokehCls, "getBlurForTextBitmap", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    if (isAnyDollActive(extractContext(param.thisObject))) {
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        return count;
+    }
+
+    private static int installViewBlurControllerHooks(ClassLoader cl) {
+        Class<?> ctrlCls = loadClassSafe(cl, VIEW_BLUR_CTRL_IMPL_CLS);
+        if (ctrlCls == null || !sViewBlurCtrlHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        return hookMethodAlongHierarchy(ctrlCls, "blurWallpaperBitmap", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    Context ctx = null;
+                    if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                        ctx = (Context) param.args[0];
+                        updateCachedContext(ctx);
+                    }
+                    if (isAnyDollActive(ctx != null ? ctx : extractContext(param.thisObject))) {
+                        if (sCtrlSkipLogs < 2) {
+                            sCtrlSkipLogs++;
+                            XposedBridge.log(TAG + "HnViewBlurControllerImpl.blurWallpaperBitmap skipped (AnyDoll3D active)");
+                        }
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static int installBlurParamsConfigHooks(ClassLoader cl) {
+        Class<?> bpcCls = loadClassSafe(cl, BPC_CLS);
+        if (bpcCls == null || !sBpcHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        return hookMethodAlongHierarchy(bpcCls, "initBulrParams", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Object cfg = param.thisObject;
+                    if (cfg == null) {
+                        return;
+                    }
+                    /* Deferred app-CL hook installation if handleLoadPackage raced classloader init */
+                    ClassLoader appCl = cfg.getClass().getClassLoader();
+                    if (appCl != null) {
+                        if (!sKgWallpaperHooked.get()) {
+                            installKeyguardWallpaperHooks(appCl);
+                        }
+                        if (!sBokehHooked.get()) {
+                            installBokehHooks(appCl);
+                        }
+                        if (!sViewBlurCtrlHooked.get()) {
+                            installViewBlurControllerHooks(appCl);
+                        }
+                        if (!sNbvmHooked.get()) {
+                            installNotificationBgVmHooks(appCl);
+                        }
+                    }
+
+                    int caseType = (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer)
+                            ? ((Integer) param.args[0]).intValue() : -1;
+                    boolean isKeyguard = (param.args != null && param.args.length >= 3
+                            && Boolean.TRUE.equals(param.args[2]));
+                    if (isKeyguard) {
+                        sKeyguardBlurConfigs.add(cfg);
+                    }
+                    if (sBpcDiagLogs < 4) {
+                        sBpcDiagLogs++;
+                        XposedBridge.log(TAG + "initBulrParams diag: case=" + caseType
+                                + ", isKg=" + isKeyguard
+                                + ", argsLen=" + (param.args != null ? param.args.length : 0));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static int installNotificationBgVmHooks(ClassLoader cl) {
+        Class<?> nbvmCls = loadClassSafe(cl, NBVM_CLS);
+        if (nbvmCls == null || !sNbvmHooked.compareAndSet(false, true)) {
+            return 0;
+        }
+        return hookMethodAlongHierarchy(nbvmCls, "turnOnViewBlur", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.args[0];
+                    Object cfg = (param.args.length >= 2) ? param.args[1] : null;
+                    updateCachedContext(v.getContext());
+
+                    boolean isKgConfig = (cfg != null && sKeyguardBlurConfigs.contains(cfg));
+                    boolean active = isAnyDollActive(v.getContext());
+                    boolean locked = isKeyguardLockedState(v);
+                    boolean isControlCenter = isControlCenterHierarchy(v);
+
+                    if (sNbvmDiagLogs < 5) {
+                        sNbvmDiagLogs++;
+                        ViewParent p = v.getParent();
+                        XposedBridge.log(TAG + "turnOnViewBlur diag: view=" + v.getClass().getSimpleName()
+                                + ", size=" + v.getWidth() + "x" + v.getHeight()
+                                + ", isKgCfg=" + isKgConfig
+                                + ", active=" + active
+                                + ", locked=" + locked
+                                + ", cc=" + isControlCenter
+                                + ", parent=" + (p != null ? p.getClass().getSimpleName() : "null"));
+                    }
+
+                    if (active && !isControlCenter && (isKgConfig || locked)) {
+                        applyTranslucentMediaScrim(v);
+                        param.setResult(null);
+                    } else if (Boolean.TRUE.equals(sScrimAppliedViews.get(v))) {
+                        restoreOriginalBackground(v);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     private static int hookHnBlurView(Class<?> hnBlurCls) {
@@ -114,24 +305,27 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(hnBlurCls, "onDraw", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!HN_BLUR_VIEW_CLS.equals(v.getClass().getName())) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                boolean isMediaCard = isLockscreenMediaHnBlurView(v);
-                boolean active = isAnyDollActive(v.getContext());
-                boolean locked = isKeyguardLockedState(v);
-                logHnBlurDiagOnce(v, "onDraw", isMediaCard, active, locked);
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isHnBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    boolean isMediaCard = isLockscreenMediaHnBlurView(v);
+                    boolean active = isAnyDollActive(v.getContext());
+                    boolean locked = isKeyguardLockedState(v);
+                    logHnBlurDiag(v, "onDraw", isMediaCard, active, locked);
 
-                if (isMediaCard && active && locked) {
-                    applyTranslucentMediaScrim(v);
-                    param.setResult(null);
-                } else if (Boolean.TRUE.equals(sScrimAppliedViews.get(v))) {
-                    restoreOriginalBackground(v);
+                    if (isMediaCard && active && locked) {
+                        applyTranslucentMediaScrim(v);
+                        param.setResult(null);
+                    } else if (Boolean.TRUE.equals(sScrimAppliedViews.get(v))) {
+                        restoreOriginalBackground(v);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -139,18 +333,21 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(hnBlurCls, "onBlurredBitmapReady", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!HN_BLUR_VIEW_CLS.equals(v.getClass().getName())) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                if (isLockscreenMediaHnBlurView(v) && isAnyDollActive(v.getContext()) && isKeyguardLockedState(v)) {
-                    applyTranslucentMediaScrim(v);
-                    v.invalidate();
-                    param.setResult(null);
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isHnBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    if (isLockscreenMediaHnBlurView(v) && isAnyDollActive(v.getContext()) && isKeyguardLockedState(v)) {
+                        applyTranslucentMediaScrim(v);
+                        v.invalidate();
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -158,17 +355,24 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(hnBlurCls, "setBlurType", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!HN_BLUR_VIEW_CLS.equals(v.getClass().getName())) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                if (isLockscreenMediaHnBlurView(v) && isAnyDollActive(v.getContext()) && isKeyguardLockedState(v)) {
-                    applyTranslucentMediaScrim(v);
-                    v.invalidate();
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isHnBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    boolean isMediaCard = isLockscreenMediaHnBlurView(v);
+                    boolean active = isAnyDollActive(v.getContext());
+                    boolean locked = isKeyguardLockedState(v);
+                    logHnBlurDiag(v, "setBlurType", isMediaCard, active, locked);
+                    if (isMediaCard && active && locked) {
+                        applyTranslucentMediaScrim(v);
+                        v.invalidate();
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -182,23 +386,26 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(mediaBlurCls, "onShotBlurFinish", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!isMediaBlurInstance(v)) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                boolean active = isAnyDollActive(v.getContext());
-                boolean locked = isMediaWindowBlurOnLockscreen(v);
-                logMediaDiagOnce(v, "onShotBlurFinish", active, locked);
-                if (active && locked) {
-                    saveAndClearMediaBg(v);
-                    v.setAlpha(0f);
-                    param.setResult(null);
-                } else {
-                    restoreMediaBg(v);
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isMediaBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    boolean active = isAnyDollActive(v.getContext());
+                    boolean locked = isMediaWindowBlurOnLockscreen(v);
+                    logMediaDiagOnce(v, "onShotBlurFinish", active, locked);
+                    if (active && locked) {
+                        saveAndClearMediaBg(v);
+                        v.setAlpha(0f);
+                        param.setResult(null);
+                    } else {
+                        restoreMediaBg(v);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -206,20 +413,23 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(mediaBlurCls, "refresh", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!isMediaBlurInstance(v)) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
-                    saveAndClearMediaBg(v);
-                    v.setAlpha(0f);
-                    param.setResult(null);
-                } else {
-                    restoreMediaBg(v);
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isMediaBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
+                        saveAndClearMediaBg(v);
+                        v.setAlpha(0f);
+                        param.setResult(null);
+                    } else {
+                        restoreMediaBg(v);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -227,22 +437,25 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(mediaBlurCls, "setVisibility", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View) || param.args == null || param.args.length == 0) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!isMediaBlurInstance(v)) {
-                    return;
-                }
-                updateCachedContext(v.getContext());
-                if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
-                    Object arg0 = param.args[0];
-                    if (arg0 instanceof Integer && ((Integer) arg0) == View.VISIBLE) {
-                        param.args[0] = Integer.valueOf(View.INVISIBLE);
+                try {
+                    if (!(param.thisObject instanceof View) || param.args == null || param.args.length == 0) {
+                        return;
                     }
-                    v.setAlpha(0f);
-                } else if (v.getAlpha() == 0f) {
-                    restoreMediaBg(v);
+                    View v = (View) param.thisObject;
+                    if (!isMediaBlurInstance(v)) {
+                        return;
+                    }
+                    updateCachedContext(v.getContext());
+                    if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
+                        Object arg0 = param.args[0];
+                        if (arg0 instanceof Integer && ((Integer) arg0) == View.VISIBLE) {
+                            param.args[0] = Integer.valueOf(View.INVISIBLE);
+                        }
+                        v.setAlpha(0f);
+                    } else if (v.getAlpha() == 0f) {
+                        restoreMediaBg(v);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -250,15 +463,18 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         count += hookMethodAlongHierarchy(mediaBlurCls, "onDraw", new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof View)) {
-                    return;
-                }
-                View v = (View) param.thisObject;
-                if (!isMediaBlurInstance(v)) {
-                    return;
-                }
-                if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
-                    param.setResult(null);
+                try {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isMediaBlurInstance(v)) {
+                        return;
+                    }
+                    if (isAnyDollActive(v.getContext()) && isMediaWindowBlurOnLockscreen(v)) {
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -266,11 +482,24 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         return count;
     }
 
+    private static boolean isControlCenterHierarchy(View v) {
+        ViewParent p = (v != null) ? v.getParent() : null;
+        int depth = 0;
+        while (p != null && depth < 10) {
+            String pn = p.getClass().getName();
+            if (pn.contains("ControlCenter") || pn.contains("QuickSettings") || pn.contains("ControllerCenter")) {
+                return true;
+            }
+            p = p.getParent();
+            depth++;
+        }
+        return false;
+    }
+
     private static boolean isLockscreenMediaHnBlurView(View v) {
-        if (v == null) {
+        if (v == null || isControlCenterHierarchy(v)) {
             return false;
         }
-        /* Primary ground-truth marker discovered in HONORAAK-AN00 SystemUI.apk */
         try {
             Object helper = XposedHelpers.getObjectField(v, "mFloatingLightHelper");
             if (helper != null) {
@@ -278,14 +507,10 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             }
         } catch (Throwable ignored) {
         }
-        /* Secondary fallback: check immediate view hierarchy for lockscreen media player ancestry */
         ViewParent p = v.getParent();
         int depth = 0;
         while (p != null && depth < 8) {
             String pn = p.getClass().getName();
-            if (pn.contains("ControlCenter") || pn.contains("QuickSettings")) {
-                return false;
-            }
             if (pn.contains("Media") && (pn.contains("Card") || pn.contains("Panel")
                     || pn.contains("Player") || pn.contains("Carousel") || pn.contains("Host")
                     || pn.contains("Keyguard"))) {
@@ -295,6 +520,14 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             depth++;
         }
         return false;
+    }
+
+    private static boolean isHnBlurInstance(View v) {
+        Class<?> cls = sHnBlurClassRef;
+        if (cls != null) {
+            return cls.isInstance(v);
+        }
+        return HN_BLUR_VIEW_CLS.equals(v.getClass().getName());
     }
 
     private static boolean isMediaBlurInstance(View v) {
@@ -397,11 +630,11 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         return false;
     }
 
-    private static void logHnBlurDiagOnce(View v, String source, boolean isMedia, boolean active, boolean locked) {
-        if (sLoggedHnBlurDiagOnce) {
+    private static void logHnBlurDiag(View v, String source, boolean isMedia, boolean active, boolean locked) {
+        if (sHnBlurDiagLogs >= 2) {
             return;
         }
-        sLoggedHnBlurDiagOnce = true;
+        sHnBlurDiagLogs++;
         try {
             Object helper = null;
             Object blurType = null;
@@ -419,14 +652,15 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             } catch (Throwable ignored) {
             }
             ViewParent p = v.getParent();
-            XposedBridge.log(TAG + "HnBlurView diag (" + source + "): size=" + v.getWidth() + "x" + v.getHeight()
+            XposedBridge.log(TAG + "HnBlurView diag (" + source + "): cls=" + v.getClass().getSimpleName()
+                    + ", size=" + v.getWidth() + "x" + v.getHeight()
                     + ", isMedia=" + isMedia
                     + ", active=" + active
                     + ", locked=" + locked
                     + ", hasFloatingLight=" + (helper != null)
                     + ", blurType=" + blurType
                     + ", hasMaterialPair=" + (materialPair != null)
-                    + ", parent=" + (p != null ? p.getClass().getName() : "null"));
+                    + ", parent=" + (p != null ? p.getClass().getSimpleName() : "null"));
         } catch (Throwable ignored) {
         }
     }
@@ -451,12 +685,29 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         }
     }
 
+    private static Class<?> loadClassSafe(ClassLoader cl, String className) {
+        if (cl != null) {
+            try {
+                return cl.loadClass(className);
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            return XposedHelpers.findClassIfExists(className, cl);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static int hookReturnTrueAlongHierarchy(Class<?> cls, final String methodName) {
         return hookMethodAlongHierarchy(cls, methodName, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (isAnyDollActive(extractContext(param.thisObject))) {
-                    param.setResult(Boolean.TRUE);
+                try {
+                    if (isAnyDollActive(extractContext(param.thisObject))) {
+                        param.setResult(Boolean.TRUE);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
@@ -466,17 +717,20 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         return hookMethodAlongHierarchy(cls, methodName, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (isAnyDollActive(extractContext(param.thisObject))) {
-                    param.setResult(null);
+                try {
+                    if (isAnyDollActive(extractContext(param.thisObject))) {
+                        param.setResult(null);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         });
     }
 
     /**
-     * Walks the class hierarchy to find the class(es) actually declaring methodName,
+     * Walks the class hierarchy to find the class actually declaring methodName,
      * invokes XposedBridge.hookAllMethods on the first declaring class, and returns
-     * the exact number of hooked methods (0 if not found — never lies).
+     * the exact number of hooked methods (0 if not found).
      */
     private static int hookMethodAlongHierarchy(Class<?> startCls, String methodName, XC_MethodHook callback) {
         Class<?> c = startCls;
@@ -550,7 +804,6 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
     private static boolean isAnyDollActive(Context ctx) {
         Context c = (ctx != null) ? ctx : sCachedContext;
         if (c == null) {
-            /* Do NOT latch false into the TTL cache when context is unavailable */
             return sLastAnyDollActive;
         }
         long now = SystemClock.uptimeMillis();
