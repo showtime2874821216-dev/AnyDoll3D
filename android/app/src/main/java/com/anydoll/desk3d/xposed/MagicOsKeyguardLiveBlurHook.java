@@ -16,8 +16,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -28,11 +30,12 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * LSPosed hook for Honor MagicOS SystemUI (com.android.systemui).
- * 1) Keeps the keyguard & PIN bouncer backdrop transparent so the live 3D DollWallpaperService
- *    renders in real time behind the PIN keypad.
- * 2) Suppresses the dark rectangular button blur / shadow layer on NumPadKey (HnNumberButton /
- *    HnBlurSwitch / DynamicBlurAdapter / ButtonViewModel) and clips each NumPadKey to its
- *    circular getBgRect() outline so no overlapping dark squares appear around digits 0-9.
+ * Uses ONLY XposedBridge.hookAllMethods (compatible with LSPosed runtime signatures;
+ * avoids XposedBridge.hookMethod Unhook return-type mismatch).
+ * 1) Keeps keyguard & PIN bouncer backdrop transparent for live 3D DollWallpaperService.
+ * 2) Suppresses dark overlapping rectangular blur/transparency boxes on NumPadKey
+ *    (HnNumberButton.onBlur, HnBlurSwitch, DynamicBlurAdapter, mTransEngineAdapter,
+ *    ButtonViewModel) and clips each NumPadKey to its circular getBgRect() outline.
  */
 public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage {
     private static final String TAG = "[AnyDoll3D-MagicOSBlur] ";
@@ -44,6 +47,8 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
     private static final Map<View, Boolean> sClippedKeypadViews =
             Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Set<String> sHookedHelperClasses =
+            Collections.synchronizedSet(new HashSet<String>());
 
     private static volatile Context sCachedContext;
     private static volatile long sLastCheckMs;
@@ -58,7 +63,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         ClassLoader cl = lpparam.classLoader;
         int hooked = 0;
 
-        /* 1) KeyguardWallpaper: recognize AnyDoll3D as dynamic lockscreen wallpaper with transparent backdrop */
+        /* 1) KeyguardWallpaper: live dynamic wallpaper with transparent backdrop */
         Class<?> kgWallpaperCls = XposedHelpers.findClassIfExists(
                 "com.hihonor.keyguard.wallpaper.KeyguardWallpaper", cl);
         if (kgWallpaperCls != null) {
@@ -66,7 +71,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookReturnTrueWhenActive(kgWallpaperCls, "needTransparentBackground");
         }
 
-        /* 2) BokehDrawable: stop stale static blur bitmap from drawing over live 3D wallpaper on PIN bouncer */
+        /* 2) BokehDrawable: stop stale static blur bitmap from drawing over live 3D wallpaper */
         Class<?> bokehCls = XposedHelpers.findClassIfExists(
                 "com.hihonor.keyguard.view.effect.bokeh.BokehDrawable", cl);
         if (bokehCls != null) {
@@ -74,7 +79,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookSkipWhenActive(bokehCls, "draw");
         }
 
-        /* 3) ButtonViewModel: prevent rectangular blur attachment on PIN keypad views only */
+        /* 3) ButtonViewModel: skip rectangular blur binding on PIN keypad views only */
         Class<?> btnVmCls = XposedHelpers.findClassIfExists(
                 "com.android.magic.blur.ButtonViewModel", cl);
         if (btnVmCls != null) {
@@ -82,28 +87,61 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             hooked += hookButtonViewModel(btnVmCls, "register");
         }
 
-        /* 4) NumPadKey: suppress inner shadow & rectangular HnBlurSwitch, clip to circular getBgRect() */
+        /* 4) HnNumberButton: intercept onBlur for NumPadKey instances */
+        Class<?> hnNumberBtnCls = XposedHelpers.findClassIfExists(
+                "com.hihonor.uikit.hnnumberbutton.HnNumberButton", cl);
+        if (hnNumberBtnCls != null) {
+            hooked += hookHnNumberButton(hnNumberBtnCls);
+        }
+
+        /* 5) NumPadKey: suppress inner shadow, track blur/trans adapters, apply circular clip */
         Class<?> numPadKeyCls = XposedHelpers.findClassIfExists(
                 "com.hihonor.keyguard.NumPadKey", cl);
         if (numPadKeyCls != null) {
             hooked += hookNumPadKey(numPadKeyCls);
         }
 
-        /* 5) HnBlurSwitch & DynamicBlurAdapter: suppress blur ONLY for tracked NumPadKey instances */
+        /* 6) HnBlurSwitch & DynamicBlurAdapter: hook via hookAllMethods (LSPosed-safe) */
         Class<?> blurSwitchCls = XposedHelpers.findClassIfExists(
                 "com.hihonor.uikit.hnblurswitch.widget.HnBlurSwitch", cl);
         if (blurSwitchCls != null) {
-            hooked += hookBlurHelperClass(blurSwitchCls);
+            hooked += hookBlurHelperClassSafe(blurSwitchCls);
         }
         Class<?> dynamicBlurCls = XposedHelpers.findClassIfExists(
                 "com.hihonor.uikit.hnblurswitch.widget.DynamicBlurAdapter", cl);
         if (dynamicBlurCls != null) {
-            hooked += hookBlurHelperClass(dynamicBlurCls);
+            hooked += hookBlurHelperClassSafe(dynamicBlurCls);
         }
 
-        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.67 keypad circular clip + blur suppress), hooks: " + hooked;
+        String loadedMsg = TAG + "Loaded in SystemUI (v3.9.68 hookAllMethods + HnNumberButton.onBlur + TransEngine), hooks: " + hooked;
         XposedBridge.log(loadedMsg);
         Log.i("AnyDollBlurHook", loadedMsg);
+    }
+
+    private static int hookHnNumberButton(Class<?> hnNumberBtnCls) {
+        int count = 0;
+        try {
+            XposedBridge.hookAllMethods(hnNumberBtnCls, "onBlur", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!(param.thisObject instanceof View)) {
+                        return;
+                    }
+                    View v = (View) param.thisObject;
+                    if (!isKeypadButtonView(v)) {
+                        return;
+                    }
+                    trackAndHookBlurFields(v);
+                    if (isAnyDollActive(v.getContext())) {
+                        suppressMethodByReturnType(param);
+                    }
+                }
+            });
+            count++;
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + "Failed hooking HnNumberButton.onBlur: " + t);
+        }
+        return count;
     }
 
     private static int hookButtonViewModel(Class<?> btnVmCls, String methodName) {
@@ -160,6 +198,7 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                         return;
                     }
                     sKeypadBlurTargets.put(blurSwitch, Boolean.TRUE);
+                    hookBlurHelperClassSafe(blurSwitch.getClass());
                     Context ctx = null;
                     if (param.thisObject instanceof View) {
                         ctx = ((View) param.thisObject).getContext();
@@ -182,17 +221,19 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                 if (!(param.thisObject instanceof View)) {
                     return;
                 }
-                View v = (View) param.thisObject;
-                trackBlurFields(v);
+                final View v = (View) param.thisObject;
+                trackAndHookBlurFields(v);
                 boolean active = isAnyDollActive(v.getContext());
                 if (active) {
                     disableTrackedBlurFields(v);
-                    tryDisableViewBlur(v);
+                    tryDisableViewBlurAndShadows(v);
+                    suppressSeparateBlurView(v, true);
                     ensureCircularClip(v);
-                    logKeypadDiagnosticsOnce(v);
+                    scheduleDiagnosticsOnce(v);
                 } else if (Boolean.TRUE.equals(sClippedKeypadViews.get(v))) {
                     try {
                         v.setClipToOutline(false);
+                        suppressSeparateBlurView(v, false);
                     } catch (Throwable ignored) {
                     }
                 }
@@ -216,84 +257,147 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         return count;
     }
 
-    private static int hookBlurHelperClass(Class<?> cls) {
+    /**
+     * Dynamically hooks blur/transparency helper classes using XposedBridge.hookAllMethods
+     * (never XposedBridge.hookMethod) so LSPosed runtime never throws NoSuchMethodError.
+     */
+    private static int hookBlurHelperClassSafe(Class<?> cls) {
+        if (cls == null || cls == Object.class) {
+            return 0;
+        }
+        String clsName = cls.getName();
+        if (clsName.startsWith("java.") || clsName.startsWith("android.")) {
+            return 0;
+        }
+        if (!sHookedHelperClasses.add(clsName)) {
+            return 0;
+        }
+
         int count = 0;
+        Set<String> targetMethodNames = new HashSet<String>();
         try {
-            Method[] methods = cls.getDeclaredMethods();
-            for (Method m : methods) {
+            for (Method m : cls.getDeclaredMethods()) {
                 int mods = m.getModifiers();
                 if (Modifier.isAbstract(mods) || Modifier.isStatic(mods)) {
                     continue;
                 }
-                String lower = m.getName().toLowerCase(Locale.ROOT);
-                Class<?> ret = m.getReturnType();
-                Class<?>[] params = m.getParameterTypes();
+                String name = m.getName();
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (isDisableOrCleanupName(lower)) {
+                    continue;
+                }
+                if (isBlurOrTransActionName(lower)) {
+                    targetMethodNames.add(name);
+                }
+            }
 
-                if ((ret == boolean.class || ret == Boolean.class)
-                        && (lower.contains("blurenable") || lower.contains("supportblur")
-                        || lower.contains("canblur") || lower.equals("isblur")
-                        || lower.equals("isenable") || lower.equals("isenabled"))) {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (isTrackedKeypadBlur(param.thisObject) && isAnyDollActive(extractContext(param.thisObject))) {
-                                param.setResult(Boolean.FALSE);
-                            }
-                        }
-                    });
-                    count++;
-                } else if (ret == void.class && params.length == 1
-                        && (params[0] == boolean.class || params[0] == Boolean.class)
-                        && (lower.contains("blurenable") || lower.contains("enableblur")
-                        || lower.equals("setenable") || lower.equals("setenabled")
-                        || lower.equals("setblur"))) {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+            for (String methodName : targetMethodNames) {
+                try {
+                    XposedBridge.hookAllMethods(cls, methodName, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isTrackedKeypadBlur(param.thisObject) && isAnyDollActive(extractContext(param.thisObject))) {
+                            if (!isTrackedKeypadBlur(param.thisObject)) {
+                                return;
+                            }
+                            if (!isAnyDollActive(extractContext(param.thisObject))) {
+                                return;
+                            }
+                            if (!(param.method instanceof Method)) {
+                                return;
+                            }
+                            Method m = (Method) param.method;
+                            String lower = m.getName().toLowerCase(Locale.ROOT);
+                            Class<?> ret = m.getReturnType();
+                            Class<?>[] pTypes = m.getParameterTypes();
+
+                            if (ret == void.class && pTypes.length == 1
+                                    && (pTypes[0] == boolean.class || pTypes[0] == Boolean.class)
+                                    && (lower.contains("enable") || lower.contains("open")
+                                    || lower.contains("show") || lower.contains("blur")
+                                    || lower.contains("trans"))) {
                                 param.args[0] = Boolean.FALSE;
+                                return;
                             }
-                        }
-                    });
-                    count++;
-                } else if (ret == void.class
-                        && (lower.startsWith("drawblur") || lower.startsWith("turnon")
-                        || lower.startsWith("applyblur") || lower.startsWith("addblur")
-                        || lower.startsWith("startblur") || lower.startsWith("updateblur")
-                        || lower.equals("enableblur"))) {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isTrackedKeypadBlur(param.thisObject) && isAnyDollActive(extractContext(param.thisObject))) {
+                            if (ret == boolean.class || ret == Boolean.class) {
+                                param.setResult(Boolean.FALSE);
+                                return;
+                            }
+                            if (ret == void.class) {
                                 param.setResult(null);
                             }
                         }
                     });
                     count++;
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + "Failed hookAllMethods " + clsName + "." + methodName + ": " + t);
                 }
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + "Failed scanning blur helper " + cls.getName() + ": " + t);
+            XposedBridge.log(TAG + "Failed scanning helper " + clsName + ": " + t);
+        }
+
+        Class<?> sup = cls.getSuperclass();
+        if (sup != null && sup != Object.class
+                && !sup.getName().startsWith("java.")
+                && !sup.getName().startsWith("android.")) {
+            count += hookBlurHelperClassSafe(sup);
         }
         return count;
+    }
+
+    private static boolean isDisableOrCleanupName(String lower) {
+        return lower.contains("disable") || lower.contains("clear")
+                || lower.contains("close") || lower.contains("remove")
+                || lower.contains("detach") || lower.contains("destroy")
+                || lower.contains("release") || lower.contains("reset")
+                || lower.contains("unregister") || lower.contains("turnoff")
+                || lower.contains("cancel") || lower.contains("stop");
+    }
+
+    private static boolean isBlurOrTransActionName(String lower) {
+        return lower.contains("blur") || lower.contains("trans")
+                || lower.contains("shadow") || lower.contains("draw")
+                || lower.contains("render") || lower.contains("apply")
+                || lower.contains("turnon") || lower.contains("enable")
+                || lower.contains("open") || lower.contains("show")
+                || lower.contains("update") || lower.contains("start");
+    }
+
+    private static void suppressMethodByReturnType(XC_MethodHook.MethodHookParam param) {
+        if (!(param.method instanceof Method)) {
+            param.setResult(null);
+            return;
+        }
+        Class<?> ret = ((Method) param.method).getReturnType();
+        if (ret == void.class) {
+            param.setResult(null);
+        } else if (ret == boolean.class || ret == Boolean.class) {
+            param.setResult(Boolean.FALSE);
+        }
     }
 
     private static boolean isTrackedKeypadBlur(Object obj) {
         return obj != null && Boolean.TRUE.equals(sKeypadBlurTargets.get(obj));
     }
 
-    private static void trackBlurFields(View v) {
+    private static void trackAndHookBlurFields(View v) {
         Class<?> c = v.getClass();
         while (c != null && c != View.class && c != Object.class) {
             try {
                 for (Field f : c.getDeclaredFields()) {
                     String typeName = f.getType().getName();
+                    String fieldName = f.getName();
                     if (typeName.contains("BlurSwitch") || typeName.contains("BlurAdapter")
-                            || typeName.contains("BlurController")) {
+                            || typeName.contains("BlurController") || typeName.contains("Trans")
+                            || fieldName.contains("Blur") || fieldName.contains("TransEngine")) {
+                        if (f.getType().isPrimitive() || typeName.startsWith("java.") || typeName.startsWith("android.")) {
+                            continue;
+                        }
                         f.setAccessible(true);
                         Object val = f.get(v);
                         if (val != null) {
                             sKeypadBlurTargets.put(val, Boolean.TRUE);
+                            hookBlurHelperClassSafe(val.getClass());
                         }
                     }
                 }
@@ -309,7 +413,13 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
             try {
                 for (Field f : c.getDeclaredFields()) {
                     String typeName = f.getType().getName();
-                    if (typeName.contains("BlurSwitch") || typeName.contains("BlurAdapter")) {
+                    String fieldName = f.getName();
+                    if (f.getType().isPrimitive() || typeName.startsWith("java.") || typeName.startsWith("android.")) {
+                        continue;
+                    }
+                    if (typeName.contains("BlurSwitch") || typeName.contains("BlurAdapter")
+                            || typeName.contains("Trans") || fieldName.contains("Blur")
+                            || fieldName.contains("TransEngine")) {
                         f.setAccessible(true);
                         Object val = f.get(v);
                         if (val != null) {
@@ -337,15 +447,17 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                 Class<?>[] params = m.getParameterTypes();
                 if (params.length == 1 && params[0] == boolean.class
                         && (lower.contains("blurenable") || lower.contains("enableblur")
-                        || lower.equals("setenable") || lower.equals("setenabled")
-                        || lower.equals("setblur"))) {
+                        || lower.contains("transenable") || lower.equals("setenable")
+                        || lower.equals("setenabled") || lower.equals("setblur")
+                        || lower.equals("setopen"))) {
                     try {
                         m.invoke(blurObj, Boolean.FALSE);
                     } catch (Throwable ignored) {
                     }
                 } else if (params.length == 0
                         && (lower.equals("disableblur") || lower.equals("clearblur")
-                        || lower.equals("turnoffblur") || lower.equals("closeblur"))) {
+                        || lower.equals("turnoffblur") || lower.equals("closeblur")
+                        || lower.equals("clear") || lower.equals("disable"))) {
                     try {
                         m.invoke(blurObj);
                     } catch (Throwable ignored) {
@@ -356,7 +468,18 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         }
     }
 
-    private static void tryDisableViewBlur(View v) {
+    private static void tryDisableViewBlurAndShadows(View v) {
+        try {
+            v.setElevation(0f);
+            v.setTranslationZ(0f);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Method setRenderEffect = View.class.getMethod("setRenderEffect",
+                    Class.forName("android.graphics.RenderEffect"));
+            setRenderEffect.invoke(v, new Object[]{null});
+        } catch (Throwable ignored) {
+        }
         try {
             for (Method m : v.getClass().getMethods()) {
                 if (Modifier.isStatic(m.getModifiers())) {
@@ -367,12 +490,26 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
                 if (params.length == 1 && params[0] == boolean.class
                         && (lower.equals("setblurenabled") || lower.equals("setblurenable")
                         || lower.equals("sethwblurenabled") || lower.equals("sethnblurenabled")
-                        || lower.equals("setbackdropblurenabled") || lower.equals("setviewblurenabled"))) {
+                        || lower.equals("setbackdropblurenabled") || lower.equals("setviewblurenabled")
+                        || lower.equals("settransparentenabled") || lower.equals("settransparencyenabled"))) {
                     try {
                         m.invoke(v, Boolean.FALSE);
                     } catch (Throwable ignored) {
                     }
                 }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void suppressSeparateBlurView(View v, boolean suppress) {
+        try {
+            Method m = v.getClass().getMethod("getBlurView");
+            Object res = m.invoke(v);
+            if (res instanceof View && res != v) {
+                View bv = (View) res;
+                bv.setAlpha(suppress ? 0f : 1f);
+                bv.setVisibility(suppress ? View.INVISIBLE : View.VISIBLE);
             }
         } catch (Throwable ignored) {
         }
@@ -466,18 +603,40 @@ public final class MagicOsKeyguardLiveBlurHook implements IXposedHookLoadPackage
         return false;
     }
 
-    private static void logKeypadDiagnosticsOnce(View v) {
+    private static void scheduleDiagnosticsOnce(final View v) {
         if (sLoggedDiagOnce) {
             return;
         }
         sLoggedDiagOnce = true;
         try {
-            Rect r = queryBgRect(v);
-            Object bg = v.getBackground();
-            XposedBridge.log(TAG + "NumPadKey diag: size=" + v.getWidth() + "x" + v.getHeight()
-                    + ", bgRect=" + r
-                    + ", bg=" + (bg != null ? bg.getClass().getName() : "null")
-                    + ", trackedBlurCount=" + sKeypadBlurTargets.size());
+            v.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Rect r = queryBgRect(v);
+                        Object bg = v.getBackground();
+                        Object trans = null;
+                        try {
+                            trans = XposedHelpers.getObjectField(v, "mTransEngineAdapter");
+                        } catch (Throwable ignored) {
+                        }
+                        Object bv = null;
+                        try {
+                            bv = v.getClass().getMethod("getBlurView").invoke(v);
+                        } catch (Throwable ignored) {
+                        }
+                        XposedBridge.log(TAG + "NumPadKey post-layout diag: size=" + v.getWidth() + "x" + v.getHeight()
+                                + ", bgRect=" + r
+                                + ", bg=" + (bg != null ? bg.getClass().getName() : "null")
+                                + ", blurViewSame=" + (bv == v)
+                                + ", blurView=" + (bv != null ? bv.getClass().getName() : "null")
+                                + ", transAdapter=" + (trans != null ? trans.getClass().getName() : "null")
+                                + ", hookedHelpers=" + sHookedHelperClasses.size()
+                                + ", trackedTargets=" + sKeypadBlurTargets.size());
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         } catch (Throwable ignored) {
         }
     }
