@@ -90,7 +90,11 @@ public final class RootWallpaperApplier {
         script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put system \"$k\" 0 2>/dev/null; echo \"MAG_OFF_SYS=$k\"; fi\n");
         script.append("  v=$(settings get secure \"$k\" 2>/dev/null)\n");
         script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put secure \"$k\" 0 2>/dev/null; echo \"MAG_OFF_SEC=$k\"; fi\n");
+        script.append("  v=$(settings get global \"$k\" 2>/dev/null)\n");
+        script.append("  if [ \"$v\" = \"1\" ] || [ \"$v\" = \"true\" ]; then settings put global \"$k\" 0 2>/dev/null; echo \"MAG_OFF_GLB=$k\"; fi\n");
         script.append("done\n");
+        /* Clear stale MagicOS static blur wallpaper screenshots so SystemUI never paints an old static frame */
+        script.append("rm -f /data/system/users/0/blurWallpaper /data/system/users/0/live_wallpaper_screenshot 2>/dev/null\n");
         /* 3) Root-only setup is done. IWallpaperManager calls must run as uid=1000 so
          * callingPackage "android" passes enforcePackageBelongsToUid. */
         appendSystemHelperLaunch(script, apkPath, "apply_both " + pkg + " " + svc, true);
