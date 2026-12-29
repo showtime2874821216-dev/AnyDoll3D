@@ -1,8 +1,12 @@
 package com.anydoll.desk3d.wallpaper;
 
 import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.PowerManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
@@ -50,7 +54,24 @@ public final class DollWallpaperService extends WallpaperService {
         private long lastTapMs = 0L, downMs = 0L;
         private float downX = 0f, downY = 0f, prevX = 0f, prevY = 0f;
         private boolean movedMuch = false;
+        private boolean wmVisible = true;
+        private boolean screenReceiverRegistered = false;
         private int surfaceW = 1080, surfaceH = 1920;
+
+        private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getAction() == null) return;
+                String act = intent.getAction();
+                if (Intent.ACTION_SCREEN_ON.equals(act) || Intent.ACTION_USER_PRESENT.equals(act)) {
+                    /* Honor MagicOS Keyguard/Bouncer often wakes directly into lockscreen without
+                     * re-sending onVisibilityChanged(true). Wake RenderThread immediately on SCREEN_ON! */
+                    updateEffectiveVisibility(wmVisible || isScreenAwakeOnKeyguard() || Intent.ACTION_USER_PRESENT.equals(act));
+                } else if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                    updateEffectiveVisibility(false);
+                }
+            }
+        };
 
         @Override
         public void onCreate(SurfaceHolder surfaceHolder) {
@@ -61,10 +82,28 @@ public final class DollWallpaperService extends WallpaperService {
                 gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
             }
             ModelLibraryManager.prefs(DollWallpaperService.this).registerOnSharedPreferenceChangeListener(this);
+            try {
+                IntentFilter f = new IntentFilter();
+                f.addAction(Intent.ACTION_SCREEN_ON);
+                f.addAction(Intent.ACTION_SCREEN_OFF);
+                f.addAction(Intent.ACTION_USER_PRESENT);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(screenStateReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                } else {
+                    registerReceiver(screenStateReceiver, f);
+                }
+                screenReceiverRegistered = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed registering screenStateReceiver", t);
+            }
         }
 
         @Override
         public void onDestroy() {
+            if (screenReceiverRegistered) {
+                try { unregisterReceiver(screenStateReceiver); } catch (Throwable ignored) {}
+                screenReceiverRegistered = false;
+            }
             stopSensors();
             ModelLibraryManager.prefs(DollWallpaperService.this).unregisterOnSharedPreferenceChangeListener(this);
             stopRenderThread();
@@ -94,6 +133,15 @@ public final class DollWallpaperService extends WallpaperService {
             super.onSurfaceDestroyed(holder);
         }
 
+        private boolean isScreenInteractive() {
+            try {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                return pm != null && pm.isInteractive();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
         private boolean isScreenAwakeOnKeyguard() {
             try {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -104,11 +152,7 @@ public final class DollWallpaperService extends WallpaperService {
             }
         }
 
-        @Override
-        public void onVisibilityChanged(boolean visible) {
-            /* On Honor MagicOS PIN/Face bouncer, SystemUI may briefly report visible=false while blurring the live surface.
-             * Keep rendering smoothly while the screen is awake on keyguard so the unlock backdrop stays dynamically alive! */
-            boolean effectiveVisible = visible || isScreenAwakeOnKeyguard();
+        private void updateEffectiveVisibility(boolean effectiveVisible) {
             if (thread != null) {
                 if (effectiveVisible) thread.requestReloadConfig();
                 thread.setVisible(effectiveVisible);
@@ -118,16 +162,28 @@ public final class DollWallpaperService extends WallpaperService {
         }
 
         @Override
+        public void onVisibilityChanged(boolean visible) {
+            wmVisible = visible;
+            /* On Honor MagicOS Lockscreen & PIN/Face bouncer, SystemUI may report visible=false while showing
+             * the live wallpaper surface behind lockscreen widgets or bouncer blur. Keep rendering whenever
+             * the screen is awake on keyguard so the 3D model stays dynamically alive! */
+            boolean effectiveVisible = (visible && isScreenInteractive()) || isScreenAwakeOnKeyguard() || visible;
+            if (!isScreenInteractive() && !visible) effectiveVisible = false;
+            updateEffectiveVisibility(effectiveVisible);
+        }
+
+        @Override
         public android.os.Bundle onCommand(String action, int x, int y, int z, android.os.Bundle extras, boolean resultRequested) {
             if (thread != null && action != null) {
                 String low = action.toLowerCase();
                 if (low.contains("goingtosleep") || low.contains("sleep")) {
-                    thread.setVisible(false);
-                    stopSensors();
+                    /* Only pause if the screen is actually turning off (not an out-of-order wake/keyguard event) */
+                    if (!isScreenAwakeOnKeyguard()) {
+                        updateEffectiveVisibility(false);
+                    }
                 } else if (low.contains("wakingup") || low.contains("keyguard") || low.contains("unlock")
                         || low.contains("bouncer") || low.contains("screen_on") || low.contains("dream")) {
-                    thread.setVisible(true);
-                    startSensorsIfEnabled();
+                    updateEffectiveVisibility(true);
                 }
             }
             return super.onCommand(action, x, y, z, extras, resultRequested);
@@ -300,7 +356,18 @@ public final class DollWallpaperService extends WallpaperService {
                 while (running) {
                     synchronized (lock) {
                         while (running && !visible) {
-                            try { lock.wait(); } catch (InterruptedException ignored) {}
+                            /* Self-heal if screen is awake on Keyguard (e.g. missed OEM wake callback) */
+                            try {
+                                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                                KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                                if (pm != null && pm.isInteractive() && km != null && km.isKeyguardLocked()) {
+                                    visible = true;
+                                    break;
+                                }
+                                lock.wait((pm != null && pm.isInteractive()) ? 350L : 0L);
+                            } catch (Throwable ignored) {
+                                try { lock.wait(500L); } catch (InterruptedException ignored2) {}
+                            }
                             lastNs = System.nanoTime();
                         }
                     }
