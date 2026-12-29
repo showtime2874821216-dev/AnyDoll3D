@@ -27,10 +27,11 @@ enum { CAP_MAX = 40, WRIST_MAX = 4, PALM_STRIPS = 4, FIT_MIN_POINTS = 6 };
 #define GATE_FALL      0.5
 #define GATE_RISE      (1.0 / 30.0)
 
-/* Leg-skirt tapered capsule anti-penetration + XPBD draping constants */
-#define SKIRT_LEG_MARGIN  0.0115
-#define SKIRT_LEG_SOFT    0.0160
-#define SKIRT_LEG_PASSES  3
+/* Leg-skirt tapered capsule anti-penetration + double-layer (outer/inner) separation constants */
+#define SKIRT_LEG_MARGIN_INNER 0.0040
+#define SKIRT_LEG_MARGIN_OUTER 0.0215
+#define SKIRT_LEG_SOFT         0.0180
+#define SKIRT_LEG_PASSES       3
 
 typedef struct {
     int bone;
@@ -58,9 +59,9 @@ struct SkirtTouch {
     float *disp, *hv;
     double *dh;
     Hand h[2], f[2];
-    /* Tapered leg collision + XPBD 1-ring draping buffers */
+    /* Tapered leg collision + double-layer margin + XPBD 1-ring draping buffers */
     LegCol leg[2];
-    float *leg_disp, *leg_tmp, *pin_w;
+    float *leg_disp, *leg_tmp, *pin_w, *layer_margin;
     /* Direct finger hold-pinning state (armature space) */
     int hold_on;
     float hold_anchor[3], hold_target[3], hold_cur[3], hold_vel[3];
@@ -309,9 +310,9 @@ static void fit_leg_collider(const BodyPack *pk, int mesh, const uint8_t *part, 
                 }
             }
         }
-        if (nh >= 8) lg->r_hip   = r_clampd(quant(rh, nh, 0.90), 0.064, 0.115);
-        if (nk >= 8) lg->r_knee  = r_clampd(quant(rk, nk, 0.90), 0.048, 0.085);
-        if (na >= 8) lg->r_ankle = r_clampd(quant(ra, na, 0.88), 0.036, 0.068);
+        if (nh >= 8) lg->r_hip   = r_clampd(quant(rh, nh, 0.94), 0.068, 0.118);
+        if (nk >= 8) lg->r_knee  = r_clampd(quant(rk, nk, 0.94), 0.052, 0.088);
+        if (na >= 8) lg->r_ankle = r_clampd(quant(ra, na, 0.90), 0.038, 0.070);
     }
     free(rh); free(rk); free(ra);
     lg->ok = 1;
@@ -465,10 +466,11 @@ static int build_ring(const BodyPack *pk, int mesh, SkirtTouch *st)
     st->ring0 = calloc((size_t)st->npt + 1, sizeof(uint32_t));
     st->hv = calloc(2 * (size_t)st->npt + 1, sizeof(float));
     st->dh = calloc(2 * (size_t)st->npt + 1, sizeof(double));
-    st->leg_disp = calloc(3 * (size_t)st->npt + 3, sizeof(float));
-    st->leg_tmp  = calloc(3 * (size_t)st->npt + 3, sizeof(float));
-    st->pin_w    = calloc((size_t)st->npt + 1, sizeof(float));
-    if (!idx || !st->ring0 || !st->hv || !st->dh || !st->leg_disp || !st->leg_tmp || !st->pin_w) {
+    st->leg_disp     = calloc(3 * (size_t)st->npt + 3, sizeof(float));
+    st->leg_tmp      = calloc(3 * (size_t)st->npt + 3, sizeof(float));
+    st->pin_w        = calloc((size_t)st->npt + 1, sizeof(float));
+    st->layer_margin = calloc((size_t)st->npt + 1, sizeof(float));
+    if (!idx || !st->ring0 || !st->hv || !st->dh || !st->leg_disp || !st->leg_tmp || !st->pin_w || !st->layer_margin) {
         free(idx);
         return -1;
     }
@@ -510,6 +512,100 @@ static int build_ring(const BodyPack *pk, int mesh, SkirtTouch *st)
                 }
         }
         free(fill);
+    }
+
+    /* Classify outer white skirt vs inner purple lining using rest-pose radial normal & cylindrical envelope */
+    {
+        float *vn = calloc(3 * (size_t)st->npt + 3, sizeof(float));
+        if (vn) {
+            for (uint32_t t = 0; t < me->n_tris; t++) {
+                const uint32_t *tv = pk->tris + 3 * (size_t)(me->tri0 + t);
+                int q[3];
+                for (int c = 0; c < 3; c++) q[c] = idx[pk->vt_point[me->vert0 + tv[c]]];
+                if (q[0] < 0 || q[1] < 0 || q[2] < 0) continue;
+                const float *a = pk->pt_pos + 3 * (size_t)st->pt[q[0]];
+                const float *b = pk->pt_pos + 3 * (size_t)st->pt[q[1]];
+                const float *c = pk->pt_pos + 3 * (size_t)st->pt[q[2]];
+                float e1[3] = {b[0]-a[0], b[1]-a[1], b[2]-a[2]};
+                float e2[3] = {c[0]-a[0], c[1]-a[1], c[2]-a[2]};
+                float fn[3] = {
+                    e1[1]*e2[2] - e1[2]*e2[1],
+                    e1[2]*e2[0] - e1[0]*e2[2],
+                    e1[0]*e2[1] - e1[1]*e2[0]
+                };
+                for (int k = 0; k < 3; k++) {
+                    vn[3 * (size_t)q[k] + 0] += fn[0];
+                    vn[3 * (size_t)q[k] + 1] += fn[1];
+                    vn[3 * (size_t)q[k] + 2] += fn[2];
+                }
+            }
+            /* Compute skirt axis center (cx, cz) from pelvis or skirt mean */
+            double cx = 0.0, cz = 0.0;
+            int pb = body_find_bone(pk, "Bip001 Pelvis");
+            if (pb >= 0) {
+                cx = pk->bones[pb].head[0];
+                cz = pk->bones[pb].head[2];
+            } else {
+                for (int i = 0; i < st->npt; i++) {
+                    cx += pk->pt_pos[3 * (size_t)st->pt[i] + 0];
+                    cz += pk->pt_pos[3 * (size_t)st->pt[i] + 2];
+                }
+                if (st->npt > 0) { cx /= st->npt; cz /= st->npt; }
+            }
+            /* Build 16 (height) x 32 (azimuth) outer-shell max radius grid */
+            enum { NY = 16, NT = 32 };
+            double rmax[NY][NT];
+            for (int iy = 0; iy < NY; iy++)
+                for (int it = 0; it < NT; it++) rmax[iy][it] = 0.0;
+            for (int i = 0; i < st->npt; i++) {
+                const float *p = pk->pt_pos + 3 * (size_t)st->pt[i];
+                double rx = p[0] - cx, rz = p[2] - cz;
+                double r = sqrt(rx*rx + rz*rz);
+                const float *n = vn + 3 * (size_t)i;
+                double nl = sqrt((double)n[0]*n[0] + (double)n[1]*n[1] + (double)n[2]*n[2]) + 1e-12;
+                double ndot = (r > 1e-5) ? ((n[0]*rx + n[2]*rz) / (nl * r)) : 1.0;
+                if (ndot < -0.15) continue; /* only outward-facing vertices define the outer envelope */
+                int iy = (int)floor(r_clampd((p[1] - ymin) / yspan, 0.0, 0.9999) * NY);
+                double ang = atan2(rx, rz); /* [-pi, pi] */
+                int it = (int)floor(((ang + 3.14159265358979323846) / (2.0 * 3.14159265358979323846)) * NT);
+                if (it < 0) it = 0;
+                if (it >= NT) it = NT - 1;
+                if (r > rmax[iy][it]) rmax[iy][it] = r;
+            }
+            /* Assign per-vertex layered margin: outer white skirt gets OUTER margin, inner lining gets INNER margin */
+            for (int i = 0; i < st->npt; i++) {
+                const float *p = pk->pt_pos + 3 * (size_t)st->pt[i];
+                double rx = p[0] - cx, rz = p[2] - cz;
+                double r = sqrt(rx*rx + rz*rz);
+                const float *n = vn + 3 * (size_t)i;
+                double nl = sqrt((double)n[0]*n[0] + (double)n[1]*n[1] + (double)n[2]*n[2]) + 1e-12;
+                double ndot = (r > 1e-5) ? ((n[0]*rx + n[2]*rz) / (nl * r)) : 1.0;
+                int iy = (int)floor(r_clampd((p[1] - ymin) / yspan, 0.0, 0.9999) * NY);
+                double ang = atan2(rx, rz);
+                int it = (int)floor(((ang + 3.14159265358979323846) / (2.0 * 3.14159265358979323846)) * NT);
+                if (it < 0) it = 0;
+                if (it >= NT) it = NT - 1;
+                /* Local outer envelope across immediate azimuth neighbors to avoid bin-edge jumps */
+                double env = rmax[iy][it];
+                double env_l = rmax[iy][(it + NT - 1) % NT];
+                double env_r = rmax[iy][(it + 1) % NT];
+                if (env_l > env) env = env_l;
+                if (env_r > env) env = env_r;
+                double depth = env - r;
+                if (ndot < 0.08) {
+                    /* Inward-facing or tangent lining/backface: strictly inner layer */
+                    st->layer_margin[i] = (float)SKIRT_LEG_MARGIN_INNER;
+                } else {
+                    /* Strict outer-vs-inner separation: anything recessed > 2mm inside outer shell is inner lining */
+                    double t_in = smooth01(0.0015, 0.0045, depth);
+                    st->layer_margin[i] = (float)(SKIRT_LEG_MARGIN_OUTER * (1.0 - t_in) +
+                                                  SKIRT_LEG_MARGIN_INNER * t_in);
+                }
+            }
+            free(vn);
+        } else {
+            for (int i = 0; i < st->npt; i++) st->layer_margin[i] = (float)SKIRT_LEG_MARGIN_OUTER;
+        }
     }
     free(idx);
     return 0;
@@ -569,7 +665,7 @@ void skirt_touch_free(SkirtTouch *st)
 {
     if (!st) return;
     free(st->pt); free(st->disp); free(st->ring0); free(st->ring); free(st->hv); free(st->dh);
-    free(st->leg_disp); free(st->leg_tmp); free(st->pin_w);
+    free(st->leg_disp); free(st->leg_tmp); free(st->pin_w); free(st->layer_margin);
     free(st);
 }
 
@@ -849,19 +945,21 @@ static void apply_leg_and_hold(SkirtTouch *st, const BodyFrame *fr, double dt)
         const float *pf = pos + 3 * (size_t)st->pt[i];
         double p[3] = {pf[0], pf[1], pf[2]};
         double want[3] = {0.0, 0.0, 0.0};
+        double lm = st->layer_margin ? (double)st->layer_margin[i] : SKIRT_LEG_MARGIN_OUTER;
+        double soft_s = (lm < 0.010) ? (SKIRT_LEG_SOFT * 0.45) : SKIRT_LEG_SOFT;
         for (int s = 0; s < 2; s++) {
             if (!leg_ok[s]) continue;
             const LegCol *lg = &st->leg[s];
             double dp[3];
             if (tapered_cap_push(p, hip[s], knee[s],
-                                 lg->r_hip + SKIRT_LEG_MARGIN, lg->r_knee + SKIRT_LEG_MARGIN,
-                                 SKIRT_LEG_SOFT, dp)) {
+                                 lg->r_hip + lm, lg->r_knee + lm,
+                                 soft_s, dp)) {
                 want[0] += dp[0]; want[1] += dp[1]; want[2] += dp[2];
                 any_hit = 1;
             }
             if (tapered_cap_push(p, knee[s], ankle[s],
-                                 lg->r_knee + SKIRT_LEG_MARGIN, lg->r_ankle + SKIRT_LEG_MARGIN,
-                                 SKIRT_LEG_SOFT * 0.85, dp)) {
+                                 lg->r_knee + lm, lg->r_ankle + lm,
+                                 soft_s * 0.85, dp)) {
                 want[0] += dp[0]; want[1] += dp[1]; want[2] += dp[2];
                 any_hit = 1;
             }
@@ -924,18 +1022,19 @@ static void apply_leg_and_hold(SkirtTouch *st, const BodyFrame *fr, double dt)
         float *pf = pos + 3 * (size_t)st->pt[i];
         float *ld = st->leg_disp + 3 * (size_t)i;
         double p[3] = {pf[0] + ld[0], pf[1] + ld[1], pf[2] + ld[2]};
+        double lm = st->layer_margin ? (double)st->layer_margin[i] : SKIRT_LEG_MARGIN_OUTER;
         for (int s = 0; s < 2; s++) {
             if (!leg_ok[s]) continue;
             const LegCol *lg = &st->leg[s];
             double dp[3];
             if (tapered_cap_push(p, hip[s], knee[s],
-                                 lg->r_hip + SKIRT_LEG_MARGIN, lg->r_knee + SKIRT_LEG_MARGIN,
+                                 lg->r_hip + lm, lg->r_knee + lm,
                                  0.0, dp)) {
                 p[0] += dp[0]; p[1] += dp[1]; p[2] += dp[2];
                 ld[0] += (float)dp[0]; ld[1] += (float)dp[1]; ld[2] += (float)dp[2];
             }
             if (tapered_cap_push(p, knee[s], ankle[s],
-                                 lg->r_knee + SKIRT_LEG_MARGIN, lg->r_ankle + SKIRT_LEG_MARGIN,
+                                 lg->r_knee + lm, lg->r_ankle + lm,
                                  0.0, dp)) {
                 p[0] += dp[0]; p[1] += dp[1]; p[2] += dp[2];
                 ld[0] += (float)dp[0]; ld[1] += (float)dp[1]; ld[2] += (float)dp[2];

@@ -215,7 +215,8 @@ int ml_init(Motion *m, char *err, size_t errlen)
         }
     }
     m->lim.head_yaw = p99(ay, k); m->lim.head_pitch = p99(ap, k);
-    m->lim.eye_yaw = fmax(p99(by, k), 18.0);  m->lim.eye_pitch = fmax(p99(bp, k), 13.0);
+    /* Clamp anime iris-card eye bones to safe orbital bounds (<=6 deg yaw, <=3.8 deg pitch) to prevent sclera burial */
+    m->lim.eye_yaw = r_clampd(p99(by, k), 4.0, 6.0);  m->lim.eye_pitch = r_clampd(p99(bp, k), 2.8, 3.8);
     m->lim.head_speed = p99(sh, ks); m->lim.eye_speed = fmax(p99(se, ks), m->lim.head_speed * 1.8);
     if (m->lim.eye_speed < 1.0) m->lim.eye_speed = m->lim.head_speed;
     free(acc); acc = NULL;
@@ -360,8 +361,13 @@ static void look_layer(Motion *m, double *chan)
             double yl = 1.0 - ml_smooth(r_clampd((s - LOOK_YIELD_LO) / (LOOK_YIELD_HI - LOOK_YIELD_LO), 0.0, 1.0));
             gy[0] = (hdy - m->lslow[0].x) * yl; gy[1] = (hdp - m->lslow[1].x) * yl;
             double hfy = head_total(hy, m->lf[0].x, L->head_yaw), hfp = head_total(hp, m->lf[1].x, L->head_pitch);
-            gy[2] = r_clampd(ty - hfy, -L->eye_yaw, L->eye_yaw) - m->lslow[2].x;
-            gy[3] = r_clampd(tp - hfp, -L->eye_pitch, L->eye_pitch) - m->lslow[3].x;
+            double ex = r_clampd(ty - hfy, -L->eye_yaw, L->eye_yaw);
+            double ep2 = r_clampd(tp - hfp, -L->eye_pitch, L->eye_pitch);
+            double enx = ex / L->eye_yaw, eny = ep2 / L->eye_pitch;
+            double erad = sqrt(enx * enx + eny * eny);
+            if (erad > 1.0) { ex /= erad; ep2 /= erad; }
+            gy[2] = ex - m->lslow[2].x;
+            gy[3] = ep2 - m->lslow[3].x;
         }
     }
     m->look_engaged = engaged;

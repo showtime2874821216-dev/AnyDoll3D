@@ -388,10 +388,10 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
     rphys_add_capsule(w, w->b_pelvis,       -0.02f,  0.00f,  0.00f,   0.11f,  0.01f,  0.00f, 0.094f, 3); /* Pelvis core */
     rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f, 0.066f, -0.046f,-0.058f, 0.067f, 0.066f, 3); /* L Glute */
     rphys_add_capsule(w, w->b_pelvis,       -0.046f,-0.058f,-0.066f, -0.046f,-0.058f,-0.067f, 0.066f, 3); /* R Glute */
-    rphys_add_capsule(w, w->b_l_thigh,       0.03f,  0.00f,  0.00f,   0.35f,  0.00f,  0.00f, 0.068f, 3); /* L Thigh */
-    rphys_add_capsule(w, w->b_r_thigh,       0.03f,  0.00f,  0.00f,   0.35f,  0.00f,  0.00f, 0.068f, 3); /* R Thigh */
-    rphys_add_capsule(w, w->b_l_calf,        0.03f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.048f, 3); /* L Calf */
-    rphys_add_capsule(w, w->b_r_calf,        0.03f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.048f, 3); /* R Calf */
+    rphys_add_capsule(w, w->b_l_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.086f, 3); /* L Thigh */
+    rphys_add_capsule(w, w->b_r_thigh,       0.02f,  0.00f,  0.00f,   0.37f,  0.00f,  0.00f, 0.086f, 3); /* R Thigh */
+    rphys_add_capsule(w, w->b_l_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.058f, 3); /* L Calf */
+    rphys_add_capsule(w, w->b_r_calf,        0.02f,  0.00f,  0.00f,   0.34f,  0.00f,  0.00f, 0.058f, 3); /* R Calf */
     rphys_add_capsule(w, w->b_l_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* L UpperArm */
     rphys_add_capsule(w, w->b_r_uarm,        0.02f,  0.00f,  0.00f,   0.20f,  0.00f,  0.00f, 0.036f, 3); /* R UpperArm */
     rphys_add_capsule(w, w->b_l_farm,        0.02f,  0.00f,  0.00f,   0.18f,  0.00f,  0.00f, 0.030f, 3); /* L Forearm */
@@ -505,12 +505,16 @@ static int robin_phys_init(RobinPhysWorld *w, const BodyPack *pk) {
             nd->vel_damp   = 0.25f;
             nd->max_ang    = 0.22f;
         } else { /* RPHYS_GRP_CLOTH */
+            const char *cbn = body_str(pk, pk->bones[b].name);
+            int is_skirt = rphys_has_ci(cbn, "Skirt") || rphys_has_ci(cbn, "Dress");
             nd->inv_mass   = 1.0f / (0.082f * (1.0f - 0.35f * depth_t));
-            nd->compliance = 0.0075f + 0.016f * depth_t;
-            nd->drag       = 18.0f;
-            nd->vel_damp   = 0.62f;
-            /* Allow skirt panels to lift naturally over a raised thigh while keeping high fiber damping */
-            nd->max_ang    = nd->depth == 0 ? 0.28f : (nd->depth == 1 ? 0.42f : 0.52f);
+            nd->compliance = is_skirt ? (0.014f + 0.024f * depth_t) : (0.0075f + 0.016f * depth_t);
+            nd->drag       = 16.0f;
+            nd->vel_damp   = 0.58f;
+            /* Allow skirt bone chains to lift freely over a raised thigh (KawaiiPhysics / VRM SpringBone style) */
+            nd->max_ang    = is_skirt
+                ? (nd->depth == 0 ? 1.05f : (nd->depth == 1 ? 0.90f : 0.80f))
+                : (nd->depth == 0 ? 0.28f : (nd->depth == 1 ? 0.42f : 0.52f));
         }
     }
     free(first_child);
@@ -1201,7 +1205,9 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
         }
     }
 
-    /* Bake solved XPBD chain orientations back into bone local quaternions using TRUE rest_dir_loc */
+    /* Hierarchical parent-to-child FK bake so parent skirt/hair rotations propagate to children
+     * cleanly without double-rotating child segments! */
+    float delta_rot[256][9]; /* accumulated world delta rotation 3x3 (col-major) per node */
     for (int i = 0; i < n_cap; i++) {
         RobinXpbdNode *nd = &w->nodes[i];
         const float *M = fr->pose + 16 * (size_t)nd->bone;
@@ -1209,15 +1215,59 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
         if (nd->parent_node >= 0 && nd->parent_node < n_cap) memcpy(anchor, w->nodes[nd->parent_node].pos, sizeof anchor);
         else { anchor[0] = M[12]; anchor[1] = M[13]; anchor[2] = M[14]; }
 
+        /* Compute bone's current world 3x3 rotation after parent's delta_rot: R_cur = R_pdelta * R_M */
+        float R_cur[9];
+        if (nd->parent_node >= 0 && nd->parent_node < i) {
+            const float *Pd = delta_rot[nd->parent_node];
+            for (int col = 0; col < 3; col++) {
+                float mx = M[col*4+0], my = M[col*4+1], mz = M[col*4+2];
+                R_cur[col*3+0] = Pd[0]*mx + Pd[3]*my + Pd[6]*mz;
+                R_cur[col*3+1] = Pd[1]*mx + Pd[4]*my + Pd[7]*mz;
+                R_cur[col*3+2] = Pd[2]*mx + Pd[5]*my + Pd[8]*mz;
+            }
+        } else {
+            for (int col = 0; col < 3; col++) {
+                R_cur[col*3+0] = M[col*4+0];
+                R_cur[col*3+1] = M[col*4+1];
+                R_cur[col*3+2] = M[col*4+2];
+            }
+        }
+
         float solved_dir[3] = { nd->pos[0] - anchor[0], nd->pos[1] - anchor[1], nd->pos[2] - anchor[2] };
-        float sd_loc[3];
-        rphys_xform_dir_T(sd_loc, M, solved_dir);
+        /* Transform solved_dir into bone's updated local frame via R_cur^T */
+        float sd_loc[3] = {
+            R_cur[0]*solved_dir[0] + R_cur[1]*solved_dir[1] + R_cur[2]*solved_dir[2],
+            R_cur[3]*solved_dir[0] + R_cur[4]*solved_dir[1] + R_cur[5]*solved_dir[2],
+            R_cur[6]*solved_dir[0] + R_cur[7]*solved_dir[1] + R_cur[8]*solved_dir[2]
+        };
         float dq[4];
         rphys_q_between(dq, nd->rest_dir_loc, sd_loc, nd->max_ang);
         if (fabsf(1.0f - dq[0]) > 1e-6f) {
             float *cq = fr->chan + 10 * nd->bone + 3;
             rphys_qmul(cq, cq, dq);
             w->active = 1;
+        }
+        /* Compute local 3x3 of dq, then R_solved = R_cur * R_dq, then delta_rot[i] = R_solved * R_M^T */
+        float qw = dq[0], qx = dq[1], qy = dq[2], qz = dq[3];
+        float Rdq[9] = {
+            1.0f - 2.0f*(qy*qy + qz*qz), 2.0f*(qx*qy + qw*qz),        2.0f*(qx*qz - qw*qy),
+            2.0f*(qx*qy - qw*qz),        1.0f - 2.0f*(qx*qx + qz*qz), 2.0f*(qy*qz + qw*qx),
+            2.0f*(qx*qz + qw*qy),        2.0f*(qy*qz - qw*qx),        1.0f - 2.0f*(qx*qx + qy*qy)
+        };
+        float R_sol[9];
+        for (int col = 0; col < 3; col++) {
+            float dx = Rdq[col*3+0], dy = Rdq[col*3+1], dz = Rdq[col*3+2];
+            R_sol[col*3+0] = R_cur[0]*dx + R_cur[3]*dy + R_cur[6]*dz;
+            R_sol[col*3+1] = R_cur[1]*dx + R_cur[4]*dy + R_cur[7]*dz;
+            R_sol[col*3+2] = R_cur[2]*dx + R_cur[5]*dy + R_cur[8]*dz;
+        }
+        /* delta_rot[i] = R_sol * R_M^T */
+        for (int col = 0; col < 3; col++) {
+            for (int row = 0; row < 3; row++) {
+                delta_rot[i][col*3+row] = R_sol[0*3+row]*M[0*4+col]
+                                        + R_sol[1*3+row]*M[1*4+col]
+                                        + R_sol[2*3+row]*M[2*4+col];
+            }
         }
     }
     (void)pk;

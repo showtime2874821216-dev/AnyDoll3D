@@ -50,28 +50,12 @@ static void live_place(LiveApp *a, BodyFrame *fr, int track_off) {
 static void frame_finish(const BodyPack *pk, BodyFrame *fr) { body_skin(pk, fr); body_attach_world(pk, fr); }
 
 static void live_pre(LiveApp *a, const float *campos) {
-    if (a->t < a->look_ov_until && a->pk && a->fr.pose) {
-        /* Real-time finger-follow eye tracking target in world space relative to camera basis */
-        const float *M = a->view.cam;
-        float cam_r[3] = { M[0], M[1], M[2] };
-        float cam_u[3] = { M[4], M[5], M[6] };
-        float cam_f[3] = { -M[8], -M[9], -M[10] };
-        int hb = body_find_bone(a->pk, "Bip001 Head");
-        float head_w[3] = { 0.0f, 0.0f, 1.35f };
-        if (hb >= 0) {
-            float bw[16];
-            body_bone_world(a->pk, &a->fr, hb, bw);
-            head_w[0] = bw[12]; head_w[1] = bw[13]; head_w[2] = bw[14];
-        }
-        float dist = 1.6f;
-        float sx = sinf(a->look_yaw_ov) * dist;
-        float sy = sinf(a->look_pitch_ov) * dist;
-        float p[3] = {
-            head_w[0] - cam_f[0] * dist + cam_r[0] * sx + cam_u[0] * sy + a->off[0],
-            head_w[1] - cam_f[1] * dist + cam_r[1] * sx + cam_u[1] * sy + a->off[1],
-            head_w[2] - cam_f[2] * dist + cam_r[2] * sx + cam_u[2] * sy + a->off[2]
-        };
-        motion_look_at(a->m, p);
+    int direct_gaze_active = (a->t < a->look_ov_until) ||
+        (fabsf(a->cur_look_yaw) > 1e-2f || fabsf(a->cur_look_pitch) > 1e-2f ||
+         fabsf(a->cur_eye_yaw)  > 1e-2f || fabsf(a->cur_eye_pitch)  > 1e-2f);
+    if (direct_gaze_active) {
+        /* Sole-authority direct gaze in live_app.c: suspend motion_look_at to prevent double eye rotation */
+        motion_look_at(a->m, NULL);
     } else if (a->look_cam && campos) {
         float p[3] = { campos[0] + a->off[0], campos[1] + a->off[1], campos[2] + a->off[2] };
         motion_look_at(a->m, p);
@@ -209,18 +193,34 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                     touched = 1;
                 }
             }
-            /* Sensitive direct eye & highlight bone tracking (supports both Robin Skn_* and generic Eye_L/R) */
+            /* Orbital-clamped direct eye tracking with forward anti-burial compensation.
+             * Note: Skn_L/R_Highlights are children of Skn_L/R_Eye in Robin's rig, so only
+             * drive the parent eye bones (avoiding double-rotation of highlights). Because
+             * Hoyoverse-style iris cards pivot ~5.3 cm behind the cornea, large rotations
+             * pull the card behind the sclera; clamp to an elliptical socket boundary and
+             * compensate chordal Z-recession along the cornea forward axis. */
             if (fabsf(a->cur_eye_yaw) > 1e-3f || fabsf(a->cur_eye_pitch) > 1e-3f) {
-                const char *eye_bones[6] = {
-                    "Skn_L_Eye", "Skn_R_Eye", "Skn_L_Highlights", "Skn_R_Highlights",
-                    "Eye_L", "Eye_R"
-                };
-                /* Residual eye lead: eyes lead the head immediately and keep expressive angle */
-                float ey_y = a->cur_eye_yaw   * 0.56f;
-                float ey_p = a->cur_eye_pitch * 0.46f;
-                for (int ei = 0; ei < 6; ei++) {
+                if (touched) body_pose(a->pk, &a->fr);
+                const char *eye_bones[4] = { "Skn_L_Eye", "Skn_R_Eye", "Eye_L", "Eye_R" };
+                for (int ei = 0; ei < 4; ei++) {
                     int eb = body_find_bone(a->pk, eye_bones[ei]);
                     if (eb < 0) continue;
+                    int is_skn = (ei < 2);
+                    /* Responsive initial gain with smooth tanh saturation into elliptical orbital bounds */
+                    float max_y  = is_skn ? 0.092f : 0.240f;
+                    float max_pu = is_skn ? 0.052f : 0.160f;
+                    float max_pd = is_skn ? 0.055f : 0.160f;
+                    float ey_y = max_y * tanhf(a->cur_eye_yaw * (is_skn ? 2.2f : 1.4f));
+                    float max_p = (a->cur_eye_pitch >= 0.0f) ? max_pu : max_pd;
+                    float ey_p = max_p * tanhf(a->cur_eye_pitch * (is_skn ? 2.2f : 1.4f));
+                    /* Elliptical orbital socket clamp so diagonal gazes never clip corners */
+                    float nx = ey_y / max_y;
+                    float ny = ey_p / max_p;
+                    float rad = sqrtf(nx * nx + ny * ny);
+                    if (rad > 1.0f) {
+                        ey_y /= rad;
+                        ey_p /= rad;
+                    }
                     float bw[16];
                     body_bone_world(a->pk, &a->fr, eb, bw);
                     float ax_y[3] = {
@@ -239,6 +239,15 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                     float *cq = a->fr.chan + 10 * eb + 3;
                     q_mul4(cq, cq, qy);
                     q_mul4(cq, cq, qp);
+                    /* Camera-independent anti-burial forward compensation along cornea normal (+local X
+                     * for Robin Skn_L/R_Eye) so the curved iris patch never sinks behind the sclera */
+                    if (is_skn) {
+                        const float R_iris = 0.053f;
+                        float dz = R_iris * (1.0f - cosf(ey_y) * cosf(ey_p)) + 0.00035f * rad;
+                        if (dz > 0.0022f) dz = 0.0022f;
+                        float *ct = a->fr.chan + 10 * eb;
+                        ct[0] += dz;
+                    }
                     touched = 1;
                 }
             }
