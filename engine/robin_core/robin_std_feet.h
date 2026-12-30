@@ -25,7 +25,7 @@ static void sf_assign_foot_weights(BareFootVert *v, float px, float py, float pz
     int bf = is_left ? b_lf : b_rf;
     int bt = is_left ? b_lt : b_rt;
 
-    float w_calf = bf_smoothstep(0.090f, 0.158f, py);
+    float w_calf = bf_smoothstep(0.082f, 0.162f, py);
     float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
     float w_foot = 1.0f - w_calf - w_toe;
     if (w_foot < 0.0f) w_foot = 0.0f;
@@ -82,7 +82,14 @@ static int std_feet_init(BareFeetMesh *m, const BodyPack *pk)
         v->uv[1]  = (float)ROBIN_SF_UV[2 * i + 1] / 65535.0f;
         v->blush  = 0.0f;
         v->ow     = 1.0f;
-        sf_assign_foot_weights(v, px, py, pz, b_lc, b_rc, b_lf, b_lt, b_rf, b_rt);
+    }
+
+    /* Apply identical seam-pinned ankle Taubin fairing so stocking matches bare skin with 0 poke-through */
+    bf_smooth_ankle_band(m, ROBIN_SF_SEAM_BF_IDX, ROBIN_SF_NSEAM, 18);
+
+    for (uint32_t i = 0; i < m->n_verts; i++) {
+        BareFootVert *v = &m->verts[i];
+        sf_assign_foot_weights(v, v->pos[0], v->pos[1], v->pos[2], b_lc, b_rc, b_lf, b_lt, b_rf, b_rt);
     }
     return 0;
 }

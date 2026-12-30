@@ -393,6 +393,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
         "layout(location=2) in vec3 a_rest;\n"
+        "layout(location=4) in vec3 a_nat_uv;\n"
         "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
@@ -400,55 +401,39 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 n0 = normalize(v_wn);\n"
         "    vec3 t0 = abs(n0.y) < 0.99 ? normalize(cross(vec3(0.0, 1.0, 0.0), n0)) : normalize(cross(vec3(1.0, 0.0, 0.0), n0));\n"
         "    v_wt = vec4(t0, 1.0);\n"
-        "    v_uv = vec4(a_rest.xy, 1.0, 0.0);\n"
+        "    v_uv = vec4(a_nat_uv.xy, a_nat_uv.z, 0.0);\n"
         "    v_misc = vec4(a_rest, 1.0);\n"
         "    v_misc2 = vec4(0.0); v_etint = vec4(1.0);\n"
         "    gl_Position = g_proj * (g_view * vec4(wp, 1.0));\n"
         "}\n";
     static const char *const FS_BARE_BODY =
         "void main() {\n"
-        "    /* Sample Robin_Body_Map1_D at clean porcelain skin texel (0.318, 0.728)\n"
-        "     * (zero native thigh horizontal band) + Native-matched anime knee blush,\n"
-        "     * paired side-patella creases, popliteal fold & silky side-leg shading. */\n"
-        "    vec3 alb = textureLod(t_main, vec2(0.318, 0.728), 0.0).rgb * m_color.rgb;\n"
-        "    vec3 rp = v_misc.xyz;\n"
-        "    float ax = abs(rp.x);\n"
-        "    /* Subtle warm-lavender leg edge contour wrap matching Native 452681.jpg */\n"
-        "    float leg_zone = smoothstep(0.14, 0.24, rp.y) * (1.0 - smoothstep(0.76, 0.86, rp.y)) * smoothstep(0.015, 0.045, ax);\n"
-        "    vec3 npert = safe_norm(v_wn);\n"
-        "    vec3 V = safe_norm(g_camw[3].xyz - v_wpos);\n"
-        "    float ndv = clamp(abs(dot(npert, V)), 0.0, 1.0);\n"
-        "    float rim_wrap = pow(1.0 - ndv, 2.15) * leg_zone;\n"
-        "    alb = mix(alb, alb * vec3(0.90, 0.81, 0.86), rim_wrap * 0.30);\n"
-        "    /* Clearly visible Native-matched knee creases & blush in morphed rest space */\n"
-        "    float knee_env = smoothstep(0.37, 0.42, rp.y) * (1.0 - smoothstep(0.57, 0.62, rp.y)) * smoothstep(0.025, 0.055, ax);\n"
-        "    if (knee_env > 0.001) {\n"
-        "        float k_cx = mix(0.104, 0.094, smoothstep(0.42, 0.56, rp.y));\n"
-        "        float k_cz = mix(0.002, 0.022, smoothstep(0.42, 0.56, rp.y));\n"
-        "        float kx = (ax - k_cx) / 0.032;\n"
-        "        float ky = (rp.y - 0.496) / 0.052;\n"
-        "        float kz = (rp.z - k_cz) / 0.038;\n"
-        "        float front = smoothstep(0.0, 0.38, kz);\n"
-        "        float back  = smoothstep(0.0, 0.42, -kz);\n"
-        "        /* 1. Soft warm peach-rose patella blush */\n"
-        "        float k_blush = exp(-(kx * kx * 0.52 + ky * ky * 0.82)) * front * knee_env;\n"
-        "        alb = mix(alb, alb * vec3(1.05, 0.85, 0.87), k_blush * 0.58);\n"
-        "        /* 2. Crisp paired curved vertical side-patella creases (matches Native 452681.jpg) */\n"
-        "        float curve_x = 0.56 + 0.14 * ky * ky;\n"
-        "        float side_d = abs(abs(kx) - curve_x) / 0.24;\n"
-        "        float side_y = exp(-ky * ky * 1.95);\n"
-        "        float side_crease = exp(-side_d * side_d) * side_y * front * knee_env;\n"
-        "        /* 3. Lower-patella teardrop shadow & upper-rim crease */\n"
-        "        float low_dimp = exp(-(kx * kx * 1.50 + (ky + 0.70) * (ky + 0.70) * 4.6)) * front * knee_env;\n"
-        "        float up_rim   = exp(-(kx * kx * 0.90 + (ky - 0.72) * (ky - 0.72) * 5.8)) * front * knee_env;\n"
-        "        /* 4. Back-of-knee (popliteal fossa) horizontal fold */\n"
-        "        float back_fold = exp(-(kx * kx * 0.42 + (ky + 0.08) * (ky + 0.08) * 8.5)) * back * knee_env;\n"
-        "        vec3 crease_tint = alb * vec3(0.76, 0.64, 0.72);\n"
-        "        float crease_w = clamp(side_crease * 0.72 + low_dimp * 0.48 + up_rim * 0.24 + back_fold * 0.58, 0.0, 0.78);\n"
-        "        alb = mix(alb, crease_tint, crease_w);\n"
-        "        /* Subtle luminous patella center highlight */\n"
-        "        float k_hi = exp(-(kx * kx * 2.0 + (ky - 0.08) * (ky - 0.08) * 2.6)) * front * knee_env;\n"
-        "        alb *= (1.0 + 0.055 * k_hi);\n"
+        "    /* Clean porcelain skin base (0.318, 0.728) blended with exact Native Robin_Body_1\n"
+        "     * leg diffuse (t_main) + normal map (t_light) on conformed legs (v_uv.z in [0..1])\n"
+        "     * so front patella, back popliteal tendons, and thighs match Full Outfit identically. */\n"
+        "    vec3 flat_skin = textureLod(t_main, vec2(0.318, 0.728), 0.0).rgb * m_color.rgb;\n"
+        "    float leg_w = sat(v_uv.z);\n"
+        "    vec3 alb = flat_skin;\n"
+        "    vec3 nv = safe_norm(v_wn);\n"
+        "    vec3 npert = nv;\n"
+        "    if (leg_w > 0.001) {\n"
+        "        vec3 nat_leg = texture(t_main, v_uv.xy, -0.45).rgb * m_color.rgb;\n"
+        "        alb = mix(flat_skin, nat_leg, leg_w);\n"
+        "        vec3 dp1 = dFdx(v_wpos), dp2 = dFdy(v_wpos);\n"
+        "        vec2 duv1 = dFdx(v_uv.xy), duv2 = dFdy(v_uv.xy);\n"
+        "        float det = duv1.x * duv2.y - duv1.y * duv2.x;\n"
+        "        if (abs(det) > 1e-10) {\n"
+        "            vec3 T_raw = (dp1 * duv2.y - dp2 * duv1.y) / det;\n"
+        "            vec3 B_raw = (-dp1 * duv2.x + dp2 * duv1.x) / det;\n"
+        "            vec3 T = safe_norm(T_raw - nv * dot(nv, T_raw));\n"
+        "            vec3 B = safe_norm(B_raw - nv * dot(nv, B_raw));\n"
+        "            vec3 Nt = texture(t_light, v_uv.xy, -0.35).rgb;\n"
+        "            float bump = m_f0.x * leg_w;\n"
+        "            float nx = (sat(Nt.r) * 2.0 - 1.004) * bump;\n"
+        "            float ny = (sat(Nt.g) * 2.0 - 1.004) * bump;\n"
+        "            float nz = sqrt(max(1.0 - min(nx * nx + ny * ny, 1.0), 0.0));\n"
+        "            npert = safe_norm(nx * T + ny * B + nz * nv);\n"
+        "        }\n"
         "    }\n"
         "    vec3 L = g_light.xyz;\n"
         "    float NdL = dot(npert, L);\n"
@@ -1682,17 +1667,20 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
         }
     }
     if (d->body.n_verts > 0 && d->vb_body && d->ib_body) {
-        float *brest = (float *)calloc((size_t)d->body.n_verts * 6, sizeof(float));
+        float *brest = (float *)calloc((size_t)d->body.n_verts * 9, sizeof(float));
         if (brest) {
             for (uint32_t i = 0; i < d->body.n_verts; i++) {
-                brest[6 * (size_t)i + 0] = d->body.verts[i].pos[0];
-                brest[6 * (size_t)i + 1] = d->body.verts[i].pos[1];
-                brest[6 * (size_t)i + 2] = d->body.verts[i].pos[2];
-                brest[6 * (size_t)i + 3] = d->body.verts[i].nrm[0];
-                brest[6 * (size_t)i + 4] = d->body.verts[i].nrm[1];
-                brest[6 * (size_t)i + 5] = d->body.verts[i].nrm[2];
+                brest[9 * (size_t)i + 0] = d->body.verts[i].pos[0];
+                brest[9 * (size_t)i + 1] = d->body.verts[i].pos[1];
+                brest[9 * (size_t)i + 2] = d->body.verts[i].pos[2];
+                brest[9 * (size_t)i + 3] = d->body.verts[i].nrm[0];
+                brest[9 * (size_t)i + 4] = d->body.verts[i].nrm[1];
+                brest[9 * (size_t)i + 5] = d->body.verts[i].nrm[2];
+                brest[9 * (size_t)i + 6] = d->body.verts[i].uv[0];
+                brest[9 * (size_t)i + 7] = d->body.verts[i].uv[1];
+                brest[9 * (size_t)i + 8] = d->body.verts[i].leg_uv_w;
             }
-            d->vb_body_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->body.n_verts * 6 * sizeof(float)), brest, GL_STATIC_DRAW);
+            d->vb_body_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)d->body.n_verts * 9 * sizeof(float)), brest, GL_STATIC_DRAW);
             free(brest);
             const struct { GLuint ib; GLuint *vao; } STV[4] = {
                 { d->ib_body,                &d->vao_stock_body },
@@ -1708,8 +1696,9 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
                 glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 52, (const void *)0);
                 glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 52, (const void *)12);
                 glBindBuffer(GL_ARRAY_BUFFER, d->vb_body_rest);
-                glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
-                glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+                glEnableVertexAttribArray(2); glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 36, (const void *)0);
+                glEnableVertexAttribArray(3); glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 36, (const void *)12);
+                glEnableVertexAttribArray(4); glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, 36, (const void *)24);
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, STV[k].ib);
                 glBindVertexArray(0);
             }

@@ -10,6 +10,7 @@
 #include "body.h"
 #include "robin_physics.h"
 #include "robin_v2_body_data.h"
+#include "robin_v2_outfit_keep.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@
 
 typedef struct BareBodyVert {
     float pos[3], nrm[3], uv[2], blush, ow;
+    float leg_uv_w; /* [0..1] blend weight for Native Robin_Body_1 leg diffuse + normal map */
     int16_t bone[4];
     float wgt[4];
     /* Precomputed anatomical soft-tissue & muscle deformation weights [0..1] */
@@ -81,75 +83,426 @@ static void bb_v2_leg_center(float y, float *cx, float *cz)
     *cz = bb_eval_curve(y, ky, kz, 8);
 }
 
-/* PURE C1-CONTINUOUS V2 -> Native Robin_Body_1 leg silhouette morph + corner damping (zero hard cutoffs!).
- * Visually verified across 6 angles via headless Z-buffer silhouette overlay (0/45/90/135/180/-45 deg,
- * exact 0.000000mm ankle/pelvis seam lock, 0 flipped tris, zero outer-thigh bump). */
-static float bb_apply_native_leg_morph(float *px, float *py, float *pz)
+static inline int bb_tri_bit(const uint8_t *bits, uint32_t t)
 {
-    float x = *px, y = *py, z = *pz;
-    if (y <= 0.20f || y >= 0.88f) return 0.0f;
-    float ax = fabsf(x);
-    float x_gate = bb_smoothstep(0.002f, 0.015f, ax) * (1.0f - bb_smoothstep(0.165f, 0.215f, ax));
-    if (x_gate <= 1e-5f) return 0.0f;
-    float sgn = (x >= 0.0f) ? 1.0f : -1.0f;
-
-    float cx, cz;
-    bb_v2_leg_center(y, &cx, &cz);
-    float dx = ax - cx;
-    float dz = z - cz;
-
-    static const float ky[9] = {0.20f, 0.28f, 0.36f, 0.46f, 0.54f, 0.64f, 0.74f, 0.82f, 0.88f};
-    static const float ko[9] = {0.000f, 0.003f,-0.002f, 0.000f, 0.006f, 0.012f, 0.013f, 0.008f, 0.000f};
-    static const float ki[9] = {0.000f,-0.001f,-0.002f,-0.004f,-0.002f, 0.006f, 0.012f, 0.008f, 0.000f};
-    static const float kb[9] = {0.000f,-0.001f,-0.001f,-0.004f, 0.005f, 0.012f, 0.011f, 0.004f, 0.000f};
-    static const float kf[9] = {0.000f,-0.001f,-0.002f,-0.001f,-0.004f,-0.002f, 0.000f, 0.000f, 0.000f};
-
-    float off_o = bb_eval_curve(y, ky, ko, 9);
-    float off_i = bb_eval_curve(y, ky, ki, 9);
-    float off_b = bb_eval_curve(y, ky, kb, 9);
-    float off_f = bb_eval_curve(y, ky, kf, 9);
-
-    float r = sqrtf(dx * dx + dz * dz + 1e-6f);
-    float ux = dx / r, uz = dz / r;
-    float w_o = bb_smoothstep(-0.15f, 0.85f,  ux);
-    float w_i = bb_smoothstep(-0.15f, 0.85f, -ux);
-    float w_f = bb_smoothstep(-0.15f, 0.85f,  uz);
-    float w_b = bb_smoothstep(-0.15f, 0.85f, -uz);
-
-    /* Gently prevent corner bulge where outer/inner and front/back overlap on 45/135 deg obliques */
-    float corner_damp = 1.0f - 0.16f * (fabsf(ux) * fabsf(uz) * 2.0f);
-    float r_env = bb_smoothstep(0.004f, 0.025f, r);
-    float d_ax = (off_o * w_o - off_i * w_i) * x_gate * r_env * corner_damp;
-    float d_z  = (off_f * w_f - off_b * w_b) * x_gate * r_env * corner_damp;
-
-    float new_ax = ax + d_ax;
-    if (new_ax < 0.0055f) new_ax = 0.0055f;
-    *px = sgn * new_ax;
-    *pz = z + d_z;
-    return bb_smoothstep(0.20f, 0.27f, y) * (1.0f - bb_smoothstep(0.80f, 0.88f, y)) * x_gate;
+    return (t / 8u < ROBIN_V2_OUTFIT_NBYTES) ? ((bits[t >> 3] >> (t & 7)) & 1) : 0;
 }
 
-/* Volume-preserving local Taubin smoothing masked strictly to knee/popliteal/lower-thigh [0.38, 0.78] */
-static void bb_taubin_smooth_legs(BareBodyMesh *m, int iters)
+typedef struct {
+    uint32_t p[3];
+    float uv[3][2];
+    float miny, maxy;
+    uint8_t side; /* 0 = Left (+X), 1 = Right (-X) */
+} BbNatLegTri;
+
+static int bb_ray_tri_hit(const float O[3], const float D[3],
+                          const float A[3], const float B[3], const float C[3],
+                          float *out_t, float *out_u, float *out_v)
+{
+    float e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+    float e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+    float h[3]  = { D[1] * e2[2] - D[2] * e2[1],
+                    D[2] * e2[0] - D[0] * e2[2],
+                    D[0] * e2[1] - D[1] * e2[0] };
+    float a = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if (fabsf(a) < 1e-9f) return 0;
+    float f = 1.0f / a;
+    float s[3] = { O[0] - A[0], O[1] - A[1], O[2] - A[2] };
+    float u = f * (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]);
+    if (u < -1e-4f || u > 1.0001f) return 0;
+    float q[3] = { s[1] * e1[2] - s[2] * e1[1],
+                   s[2] * e1[0] - s[0] * e1[2],
+                   s[0] * e1[1] - s[1] * e1[0] };
+    float v = f * (D[0] * q[0] + D[1] * q[1] + D[2] * q[2]);
+    if (v < -1e-4f || u + v > 1.0002f) return 0;
+    float t = f * (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]);
+    if (t <= 0.004f) return 0;
+    if (u < 0.0f) u = 0.0f;
+    if (v < 0.0f) v = 0.0f;
+    if (u + v > 1.0f) { float inv = 1.0f / (u + v); u *= inv; v *= inv; }
+    *out_t = t; *out_u = u; *out_v = v;
+    return 1;
+}
+
+static void bb_merge_top4_weights(const int16_t *b_in, const float *w_in, int n_in,
+                                  int16_t out_b[4], float out_w[4])
+{
+    int16_t ub[32];
+    float uw[32];
+    int nu = 0;
+    for (int i = 0; i < n_in; i++) {
+        if (w_in[i] <= 1e-6f || b_in[i] < 0) continue;
+        int found = -1;
+        for (int j = 0; j < nu; j++) {
+            if (ub[j] == b_in[i]) { found = j; break; }
+        }
+        if (found >= 0) uw[found] += w_in[i];
+        else if (nu < 32) { ub[nu] = b_in[i]; uw[nu] = w_in[i]; nu++; }
+    }
+    for (int i = 0; i < 4; i++) {
+        int best = -1;
+        float bw = -1.0f;
+        for (int j = 0; j < nu; j++) {
+            if (uw[j] > bw) { bw = uw[j]; best = j; }
+        }
+        if (best >= 0 && bw > 1e-6f) {
+            out_b[i] = ub[best]; out_w[i] = bw; uw[best] = -1.0f;
+        } else {
+            out_b[i] = 0; out_w[i] = 0.0f;
+        }
+    }
+    float s = out_w[0] + out_w[1] + out_w[2] + out_w[3];
+    if (s > 1e-6f) {
+        for (int i = 0; i < 4; i++) out_w[i] /= s;
+    } else {
+        out_b[0] = 0; out_w[0] = 1.0f;
+    }
+}
+
+/* Exact Native Robin_Body_1 leg conformity:
+ * Projects ROBIN_V2_BODY legs onto the Phong-curved Native full-outfit leg surface via horizontal
+ * radial ray-casting, harmonically diffuses the ankle/hip collar displacements for C2 continuity,
+ * transfers exact Native 4-bone LBS skinning weights (Skn_L/R_Knee_Fix_01/02/New, Skn_L/R_Calf_Adv,
+ * Skn_L/R_Thigh_Twist/Twist02/RouTui), transfers seam-safe Native UV0 for authentic knee shading,
+ * and runs dedicated ankle-above-heel Taubin + normal fairing without blurring sculpted knees. */
+static void bb_conform_legs_to_native(BareBodyMesh *m, const BodyPack *pk)
 {
     uint32_t nv = m->n_verts;
     uint32_t ni = m->n_indices;
     float *wmask = (float *)calloc(nv, sizeof(float));
     float *acc   = (float *)calloc((size_t)nv * 3, sizeof(float));
     uint32_t *deg = (uint32_t *)calloc(nv, sizeof(uint32_t));
-    if (!wmask || !acc || !deg) {
-        free(wmask); free(acc); free(deg);
+    float *nat_v_nrm = (float *)calloc((size_t)nv * 3, sizeof(float));
+    float *nat_nrm_w = (float *)calloc(nv, sizeof(float));
+    if (!wmask || !acc || !deg || !nat_v_nrm || !nat_nrm_w) {
+        free(wmask); free(acc); free(deg); free(nat_v_nrm); free(nat_nrm_w);
         return;
     }
+
+    /* 1. Conform legs to exact Native Robin_Body_1 surface + bone weights + UV0 when robin.pack is loaded */
+    if (pk && pk->n_meshes > 0 && pk->n_tris >= 1000 && pk->pt_pos && pk->tris && pk->vt_point) {
+        const BodyMesh *m0 = &pk->meshes[0];
+        const BodyAttr *uv_a = body_find_attr(pk, 0, "UV0");
+        const float *uv0 = (uv_a && uv_a->domain == BODY_DOMAIN_VERTEX && uv_a->comps == 2)
+                         ? (const float *)(pk->attr_data + uv_a->offset) : NULL;
+
+        BbNatLegTri *ntris = (BbNatLegTri *)malloc(4096 * sizeof(BbNatLegTri));
+        float *nat_nrm = (float *)calloc((size_t)pk->n_points * 3, sizeof(float));
+        uint8_t *hit_flag = (uint8_t *)calloc(nv, 1);
+        uint8_t *is_free = (uint8_t *)calloc(nv, 1);
+        float *disp = (float *)calloc((size_t)nv * 3, sizeof(float));
+
+        if (ntris && nat_nrm && hit_flag && is_free && disp) {
+            enum { NBINS = 34 };
+            float bin_sx[NBINS], bin_sz[NBINS];
+            int bin_c[NBINS];
+            memset(bin_sx, 0, sizeof(bin_sx));
+            memset(bin_sz, 0, sizeof(bin_sz));
+            memset(bin_c, 0, sizeof(bin_c));
+            uint32_t n_ntris = 0;
+
+            for (uint32_t s = 0; s < pk->n_slots; s++) {
+                const BodySlot *sl = &pk->slots[s];
+                if (sl->pass != 0 || sl->material != 0 || sl->mesh != 0) continue;
+                for (uint32_t t = sl->tri0; t < sl->tri0 + sl->n_tris && t < pk->n_tris; t++) {
+                    if (bb_tri_bit(ROBIN_V2_TRI_OUTER_BITS, t) ||
+                        bb_tri_bit(ROBIN_V2_TRI_SKIRT_BITS, t) ||
+                        bb_tri_bit(ROBIN_V2_TRI_SHOE_BITS, t)) continue;
+                    uint32_t lv[3] = { pk->tris[3 * t], pk->tris[3 * t + 1], pk->tris[3 * t + 2] };
+                    uint32_t p[3];
+                    int ok = 1;
+                    float cx = 0.0f, cy = 0.0f, cz = 0.0f, my0 = 1e9f, my1 = -1e9f;
+                    for (int k = 0; k < 3; k++) {
+                        uint32_t gv = m0->vert0 + lv[k];
+                        if (gv >= pk->n_verts) { ok = 0; break; }
+                        p[k] = m0->point0 + pk->vt_point[gv];
+                        if (p[k] >= pk->n_points) { ok = 0; break; }
+                        float px = pk->pt_pos[3 * (size_t)p[k] + 0];
+                        float py = pk->pt_pos[3 * (size_t)p[k] + 1];
+                        float pz = pk->pt_pos[3 * (size_t)p[k] + 2];
+                        cx += px; cy += py; cz += pz;
+                        if (py < my0) my0 = py;
+                        if (py > my1) my1 = py;
+                        if (uv0) {
+                            float u = uv0[2 * (size_t)lv[k] + 0];
+                            float v = uv0[2 * (size_t)lv[k] + 1];
+                            if (u < 0.215f || u > 0.420f || v < 0.660f || v > 0.935f) { ok = 0; break; }
+                        }
+                    }
+                    if (!ok) continue;
+                    cx /= 3.0f; cy /= 3.0f; cz /= 3.0f;
+                    if (cy < 0.140f || cy > 0.820f || fabsf(cx) > 0.230f) continue;
+                    if (n_ntris >= 4096) break;
+                    BbNatLegTri *nt = &ntris[n_ntris++];
+                    for (int k = 0; k < 3; k++) {
+                        nt->p[k] = p[k];
+                        nt->uv[k][0] = uv0 ? uv0[2 * (size_t)lv[k] + 0] : 0.318f;
+                        nt->uv[k][1] = uv0 ? uv0[2 * (size_t)lv[k] + 1] : 0.728f;
+                    }
+                    nt->miny = my0; nt->maxy = my1;
+                    nt->side = (cx >= 0.0f) ? 0 : 1;
+
+                    const float *A = pk->pt_pos + 3 * (size_t)p[0];
+                    const float *B = pk->pt_pos + 3 * (size_t)p[1];
+                    const float *C = pk->pt_pos + 3 * (size_t)p[2];
+                    float e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] };
+                    float e2[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+                    float fn[3] = { e1[1] * e2[2] - e1[2] * e2[1],
+                                    e1[2] * e2[0] - e1[0] * e2[2],
+                                    e1[0] * e2[1] - e1[1] * e2[0] };
+                    for (int k = 0; k < 3; k++) {
+                        nat_nrm[3 * (size_t)p[k] + 0] += fn[0];
+                        nat_nrm[3 * (size_t)p[k] + 1] += fn[1];
+                        nat_nrm[3 * (size_t)p[k] + 2] += fn[2];
+                    }
+                    int b = (int)((cy - 0.14f) / 0.02f);
+                    if (b >= 0 && b < NBINS) {
+                        bin_sx[b] += fabsf(cx);
+                        bin_sz[b] += cz;
+                        bin_c[b]++;
+                    }
+                }
+            }
+
+            if (n_ntris >= 200) {
+                for (uint32_t gp = 0; gp < pk->n_points; gp++) {
+                    float *n = nat_nrm + 3 * (size_t)gp;
+                    float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    if (l > 1e-8f) { n[0] /= l; n[1] /= l; n[2] /= l; }
+                }
+                float cx_bin[NBINS], cz_bin[NBINS];
+                for (int b = 0; b < NBINS; b++) {
+                    if (bin_c[b] > 0) {
+                        cx_bin[b] = bin_sx[b] / (float)bin_c[b];
+                        cz_bin[b] = bin_sz[b] / (float)bin_c[b];
+                    } else {
+                        bb_v2_leg_center(0.15f + (float)b * 0.02f, &cx_bin[b], &cz_bin[b]);
+                    }
+                }
+
+                for (uint32_t i = 0; i < nv; i++) {
+                    float px = m->verts[i].pos[0], py = m->verts[i].pos[1], pz = m->verts[i].pos[2];
+                    float ax = fabsf(px);
+                    if (py < 0.170f || py > 0.790f || ax < 0.004f || ax > 0.220f) continue;
+                    uint8_t side = (px >= 0.0f) ? 0 : 1;
+                    float sgn = (side == 0) ? 1.0f : -1.0f;
+
+                    float bf = (py - 0.15f) / 0.02f;
+                    int b0 = (int)floorf(bf);
+                    float frac = bf - (float)b0;
+                    if (b0 < 0) { b0 = 0; frac = 0.0f; }
+                    if (b0 >= NBINS - 1) { b0 = NBINS - 2; frac = 1.0f; }
+                    float cx = cx_bin[b0] + (cx_bin[b0 + 1] - cx_bin[b0]) * frac;
+                    float cz = cz_bin[b0] + (cz_bin[b0 + 1] - cz_bin[b0]) * frac;
+                    float O[3] = { sgn * cx, py, cz };
+                    float dx = px - O[0], dz = pz - O[2];
+                    float r0 = sqrtf(dx * dx + dz * dz);
+                    if (r0 < 1e-5f) continue;
+                    float D[3] = { dx / r0, 0.0f, dz / r0 };
+
+                    int best_ti = -1;
+                    float best_diff = 1e9f, best_t = 0.0f, best_u = 0.0f, best_v = 0.0f;
+                    for (uint32_t ti = 0; ti < n_ntris; ti++) {
+                        const BbNatLegTri *nt = &ntris[ti];
+                        if (nt->side != side) continue;
+                        if (py < nt->miny - 2e-4f || py > nt->maxy + 2e-4f) continue;
+                        const float *A = pk->pt_pos + 3 * (size_t)nt->p[0];
+                        const float *B = pk->pt_pos + 3 * (size_t)nt->p[1];
+                        const float *C = pk->pt_pos + 3 * (size_t)nt->p[2];
+                        float t_hit, u, v;
+                        if (bb_ray_tri_hit(O, D, A, B, C, &t_hit, &u, &v)) {
+                            float diff = fabsf(t_hit - r0);
+                            if (diff < best_diff) {
+                                best_diff = diff; best_ti = (int)ti;
+                                best_t = t_hit; best_u = u; best_v = v;
+                            }
+                        }
+                    }
+                    if (best_ti < 0) continue;
+
+                    const BbNatLegTri *nt = &ntris[best_ti];
+                    float W[3] = { 1.0f - best_u - best_v, best_u, best_v };
+                    const float *V[3] = {
+                        pk->pt_pos + 3 * (size_t)nt->p[0],
+                        pk->pt_pos + 3 * (size_t)nt->p[1],
+                        pk->pt_pos + 3 * (size_t)nt->p[2]
+                    };
+                    const float *N[3] = {
+                        nat_nrm + 3 * (size_t)nt->p[0],
+                        nat_nrm + 3 * (size_t)nt->p[1],
+                        nat_nrm + 3 * (size_t)nt->p[2]
+                    };
+                    float Q[3] = { O[0] + best_t * D[0], py, O[2] + best_t * D[2] };
+                    float Qp[3] = { 0.0f, 0.0f, 0.0f };
+                    for (int k = 0; k < 3; k++) {
+                        float ddot = (Q[0] - V[k][0]) * N[k][0]
+                                   + (Q[1] - V[k][1]) * N[k][1]
+                                   + (Q[2] - V[k][2]) * N[k][2];
+                        Qp[0] += W[k] * (Q[0] - ddot * N[k][0]);
+                        Qp[1] += W[k] * (Q[1] - ddot * N[k][1]);
+                        Qp[2] += W[k] * (Q[2] - ddot * N[k][2]);
+                    }
+                    float pdx = (Qp[0] - Q[0]) * 0.50f;
+                    float pdz = (Qp[2] - Q[2]) * 0.50f;
+                    float pl = sqrtf(pdx * pdx + pdz * pdz);
+                    if (pl > 0.0022f) { float sc = 0.0022f / pl; pdx *= sc; pdz *= sc; }
+                    float tx = Q[0] + pdx, tz = Q[2] + pdz;
+                    /* Guard against extreme inner-thigh crossing across x=0 */
+                    if (sgn * tx < 0.0055f) tx = sgn * 0.0055f;
+
+                    disp[3 * (size_t)i + 0] = tx - px;
+                    disp[3 * (size_t)i + 1] = 0.0f;
+                    disp[3 * (size_t)i + 2] = tz - pz;
+                    /* Pin exact Native surface across full visible leg [0.210, 0.760] */
+                    hit_flag[i] = (py >= 0.210f && py <= 0.760f) ? 2 : 1;
+
+                    /* Store smooth Native normal for cel-shading match */
+                    float nnx = W[0] * N[0][0] + W[1] * N[1][0] + W[2] * N[2][0];
+                    float nny = W[0] * N[0][1] + W[1] * N[1][1] + W[2] * N[2][1];
+                    float nnz = W[0] * N[0][2] + W[1] * N[1][2] + W[2] * N[2][2];
+                    float nnl = sqrtf(nnx * nnx + nny * nny + nnz * nnz);
+                    if (nnl > 1e-6f) {
+                        nat_v_nrm[3 * (size_t)i + 0] = nnx / nnl;
+                        nat_v_nrm[3 * (size_t)i + 1] = nny / nnl;
+                        nat_v_nrm[3 * (size_t)i + 2] = nnz / nnl;
+                        nat_nrm_w[i] = bb_smoothstep(0.195f, 0.230f, py)
+                                     * (1.0f - bb_smoothstep(0.680f, 0.755f, py));
+                    }
+
+                    /* Transfer exact Native UV0 on leg skin (seam-safe around inner-leg -98 deg seam) */
+                    float nu = W[0] * nt->uv[0][0] + W[1] * nt->uv[1][0] + W[2] * nt->uv[2][0];
+                    float nv_c = W[0] * nt->uv[0][1] + W[1] * nt->uv[1][1] + W[2] * nt->uv[2][1];
+                    float ang_deg = atan2f(sgn * dx, dz) * 57.2957795f;
+                    float seam_d = fabsf(ang_deg - (-98.0f));
+                    if (seam_d > 180.0f) seam_d = 360.0f - seam_d;
+                    float seam_w = bb_smoothstep(14.0f, 28.0f, seam_d);
+                    float y_uv_w = bb_smoothstep(0.195f, 0.230f, py)
+                                 * (1.0f - bb_smoothstep(0.690f, 0.745f, py));
+                    m->verts[i].uv[0] = nu;
+                    m->verts[i].uv[1] = nv_c;
+                    m->verts[i].leg_uv_w = y_uv_w * seam_w;
+
+                    /* Transfer exact Native 4-bone LBS skinning weights (knee fix + thigh twist/flesh).
+                     * Upper ramp smoothly reaches 0.0 at y=0.745 (strictly below the y=0.760 panties hem
+                     * where every ray still hits) so posed hip/glute skinning has zero step or ring. */
+                    float alpha_w = bb_smoothstep(0.180f, 0.215f, py)
+                                  * (1.0f - bb_smoothstep(0.660f, 0.745f, py));
+                    if (alpha_w > 1e-4f && pk->pt_bone && pk->pt_wgt && pk->max_infl > 0) {
+                        int16_t ib[32];
+                        float iw[32];
+                        int n_inf = 0;
+                        for (int k = 0; k < 3; k++) {
+                            uint32_t gp = nt->p[k];
+                            for (uint32_t j = 0; j < pk->max_infl && n_inf < 28; j++) {
+                                float w = pk->pt_wgt[(size_t)gp * pk->max_infl + j] * W[k] * alpha_w;
+                                uint16_t b = pk->pt_bone[(size_t)gp * pk->max_infl + j];
+                                if (w > 1e-6f && b != BODY_NO_BONE && b < pk->n_bones) {
+                                    ib[n_inf] = (int16_t)b;
+                                    iw[n_inf] = w;
+                                    n_inf++;
+                                }
+                            }
+                        }
+                        if (alpha_w < 0.999f) {
+                            for (int k = 0; k < 4 && n_inf < 32; k++) {
+                                float w = m->verts[i].wgt[k] * (1.0f - alpha_w);
+                                if (w > 1e-6f) {
+                                    ib[n_inf] = m->verts[i].bone[k];
+                                    iw[n_inf] = w;
+                                    n_inf++;
+                                }
+                            }
+                        }
+                        if (n_inf > 0) bb_merge_top4_weights(ib, iw, n_inf, m->verts[i].bone, m->verts[i].wgt);
+                    }
+                }
+
+                /* Zero leg_uv_w on any triangle straddling the inner-leg UV seam (impossible stripe!) */
+                for (uint32_t t = 0; t + 2 < ni; t += 3) {
+                    uint32_t i0 = m->indices[t], i1 = m->indices[t + 1], i2 = m->indices[t + 2];
+                    if (m->verts[i0].leg_uv_w <= 1e-4f && m->verts[i1].leg_uv_w <= 1e-4f && m->verts[i2].leg_uv_w <= 1e-4f)
+                        continue;
+                    float u0 = m->verts[i0].uv[0], u1 = m->verts[i1].uv[0], u2 = m->verts[i2].uv[0];
+                    float umin = u0 < u1 ? (u0 < u2 ? u0 : u2) : (u1 < u2 ? u1 : u2);
+                    float umax = u0 > u1 ? (u0 > u2 ? u0 : u2) : (u1 > u2 ? u1 : u2);
+                    if (umax - umin > 0.040f) {
+                        m->verts[i0].leg_uv_w = 0.0f;
+                        m->verts[i1].leg_uv_w = 0.0f;
+                        m->verts[i2].leg_uv_w = 0.0f;
+                    }
+                }
+
+                /* Harmonic Laplacian diffusion of disp[] across ankle (0.170..0.210) & hip (0.760..0.845) collars */
+                for (uint32_t i = 0; i < nv; i++) {
+                    float py = m->verts[i].pos[1], ax = fabsf(m->verts[i].pos[0]);
+                    if (hit_flag[i] == 2) continue;
+                    if (py > 0.170f && py < 0.845f && ax > 0.010f && ax < 0.220f) {
+                        is_free[i] = 1;
+                        if (hit_flag[i] == 0) {
+                            disp[3 * (size_t)i + 0] = 0.0f;
+                            disp[3 * (size_t)i + 1] = 0.0f;
+                            disp[3 * (size_t)i + 2] = 0.0f;
+                        }
+                    } else {
+                        disp[3 * (size_t)i + 0] = 0.0f;
+                        disp[3 * (size_t)i + 1] = 0.0f;
+                        disp[3 * (size_t)i + 2] = 0.0f;
+                    }
+                }
+                for (int it = 0; it < 28; it++) {
+                    memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+                    memset(deg, 0, (size_t)nv * sizeof(uint32_t));
+                    for (uint32_t t = 0; t + 2 < ni; t += 3) {
+                        uint32_t e[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+                        for (int k = 0; k < 3; k++) {
+                            uint32_t a = e[k], b = e[(k + 1) % 3];
+                            if (!is_free[a] && !is_free[b]) continue;
+                            if (is_free[a]) {
+                                acc[3 * a + 0] += disp[3 * b + 0];
+                                acc[3 * a + 1] += disp[3 * b + 1];
+                                acc[3 * a + 2] += disp[3 * b + 2];
+                                deg[a]++;
+                            }
+                            if (is_free[b]) {
+                                acc[3 * b + 0] += disp[3 * a + 0];
+                                acc[3 * b + 1] += disp[3 * a + 1];
+                                acc[3 * b + 2] += disp[3 * a + 2];
+                                deg[b]++;
+                            }
+                        }
+                    }
+                    for (uint32_t i = 0; i < nv; i++) {
+                        if (!is_free[i] || deg[i] == 0) continue;
+                        float inv = 1.0f / (float)deg[i];
+                        disp[3 * (size_t)i + 0] = acc[3 * (size_t)i + 0] * inv;
+                        disp[3 * (size_t)i + 1] = acc[3 * (size_t)i + 1] * inv;
+                        disp[3 * (size_t)i + 2] = acc[3 * (size_t)i + 2] * inv;
+                    }
+                }
+                for (uint32_t i = 0; i < nv; i++) {
+                    m->verts[i].pos[0] += disp[3 * (size_t)i + 0];
+                    m->verts[i].pos[1] += disp[3 * (size_t)i + 1];
+                    m->verts[i].pos[2] += disp[3 * (size_t)i + 2];
+                }
+            }
+        }
+        free(ntris); free(nat_nrm); free(hit_flag); free(is_free); free(disp);
+    }
+
+    /* 2. Dedicated ankle-above-heel volume-preserving Taubin fairing (18 pairs, y in [0.064, 0.235]).
+     * Eliminates Achilles/malleolus/lower-shin creases without touching heel pad/sole/toes (y < 0.064)
+     * or blurring the Native-conformed calf, patella, popliteal fossa, and thigh (y >= 0.235). */
+    const float lambdas[2] = { 0.50f, -0.52f };
     for (uint32_t i = 0; i < nv; i++) {
-        float x = m->verts[i].pos[0], y = m->verts[i].pos[1];
+        float x = m->verts[i].pos[0], y = m->verts[i].pos[1], z = m->verts[i].pos[2];
         float ax = fabsf(x);
-        float ym = bb_smoothstep(0.38f, 0.45f, y) * (1.0f - bb_smoothstep(0.68f, 0.78f, y));
-        float xm = bb_smoothstep(0.008f, 0.022f, ax) * (1.0f - bb_smoothstep(0.165f, 0.205f, ax));
+        float y_lo = (z < 0.0f) ? 0.064f : 0.078f;
+        float y_hi = (z < 0.0f) ? 0.094f : 0.106f;
+        float ym = bb_smoothstep(y_lo, y_hi, y) * (1.0f - bb_smoothstep(0.195f, 0.238f, y));
+        float xm = bb_smoothstep(0.050f, 0.075f, ax) * (1.0f - bb_smoothstep(0.175f, 0.205f, ax));
         wmask[i] = ym * xm;
     }
-    const float lambdas[2] = { 0.50f, -0.52f };
-    for (int it = 0; it < iters * 2; it++) {
+    for (int it = 0; it < 36; it++) {
         float lam = lambdas[it & 1];
         memset(acc, 0, (size_t)nv * 3 * sizeof(float));
         memset(deg, 0, (size_t)nv * sizeof(uint32_t));
@@ -178,14 +531,96 @@ static void bb_taubin_smooth_legs(BareBodyMesh *m, int iters)
             }
         }
     }
+
+    /* 3. Recompute exact smooth area-weighted vertex normals across ankle + leg + collar [0.064, 0.855],
+     * blending gently with transferred Native smooth normals in the leg core so cel bands match Full Outfit. */
+    memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+    for (uint32_t t = 0; t + 2 < ni; t += 3) {
+        uint32_t i0 = m->indices[t], i1 = m->indices[t + 1], i2 = m->indices[t + 2];
+        const float *p0 = m->verts[i0].pos, *p1 = m->verts[i1].pos, *p2 = m->verts[i2].pos;
+        if (p0[1] < 0.055f || p0[1] > 0.870f) continue;
+        float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        float fnx = e1y * e2z - e1z * e2y;
+        float fny = e1z * e2x - e1x * e2z;
+        float fnz = e1x * e2y - e1y * e2x;
+        acc[3 * i0 + 0] += fnx; acc[3 * i0 + 1] += fny; acc[3 * i0 + 2] += fnz;
+        acc[3 * i1 + 0] += fnx; acc[3 * i1 + 1] += fny; acc[3 * i1 + 2] += fnz;
+        acc[3 * i2 + 0] += fnx; acc[3 * i2 + 1] += fny; acc[3 * i2 + 2] += fnz;
+    }
+    for (uint32_t i = 0; i < nv; i++) {
+        float py = m->verts[i].pos[1], ax = fabsf(m->verts[i].pos[0]);
+        float leg_e = bb_smoothstep(0.170f, 0.215f, py) * (1.0f - bb_smoothstep(0.790f, 0.855f, py))
+                    * bb_smoothstep(0.010f, 0.028f, ax) * (1.0f - bb_smoothstep(0.180f, 0.220f, ax));
+        float e = (wmask[i] > leg_e) ? wmask[i] : leg_e;
+        if (e <= 1e-4f) continue;
+        float gx = acc[3 * i + 0], gy = acc[3 * i + 1], gz = acc[3 * i + 2];
+        float gl = sqrtf(gx * gx + gy * gy + gz * gz);
+        if (gl <= 1e-8f) continue;
+        gx /= gl; gy /= gl; gz /= gl;
+        /* Blend 45% transferred Native smooth normal inside the conformed leg core */
+        float nw = nat_nrm_w[i] * 0.45f;
+        if (nw > 1e-4f) {
+            gx = gx * (1.0f - nw) + nat_v_nrm[3 * i + 0] * nw;
+            gy = gy * (1.0f - nw) + nat_v_nrm[3 * i + 1] * nw;
+            gz = gz * (1.0f - nw) + nat_v_nrm[3 * i + 2] * nw;
+            float nl2 = sqrtf(gx * gx + gy * gy + gz * gz);
+            if (nl2 > 1e-6f) { gx /= nl2; gy /= nl2; gz /= nl2; }
+        }
+        float nx = m->verts[i].nrm[0] * (1.0f - e) + gx * e;
+        float ny = m->verts[i].nrm[1] * (1.0f - e) + gy * e;
+        float nz = m->verts[i].nrm[2] * (1.0f - e) + gz * e;
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-6f) { m->verts[i].nrm[0] = nx / nl; m->verts[i].nrm[1] = ny / nl; m->verts[i].nrm[2] = nz / nl; }
+    }
+
+    /* 4. Light normal-only Laplacian fairing on ankle-above-heel [0.064, 0.235] AND upper-thigh collar [0.70, 0.80] */
+    for (uint32_t i = 0; i < nv; i++) {
+        float py = m->verts[i].pos[1], ax = fabsf(m->verts[i].pos[0]);
+        float hip_nw = bb_smoothstep(0.695f, 0.740f, py) * (1.0f - bb_smoothstep(0.775f, 0.815f, py))
+                     * bb_smoothstep(0.015f, 0.035f, ax) * 0.85f;
+        if (hip_nw > wmask[i]) wmask[i] = hip_nw;
+    }
+    for (int it = 0; it < 4; it++) {
+        memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+        memset(deg, 0, (size_t)nv * sizeof(uint32_t));
+        for (uint32_t t = 0; t + 2 < ni; t += 3) {
+            uint32_t e[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+            for (int k = 0; k < 3; k++) {
+                uint32_t a = e[k], b = e[(k + 1) % 3];
+                if (wmask[a] == 0.0f && wmask[b] == 0.0f) continue;
+                acc[3 * a + 0] += m->verts[b].nrm[0];
+                acc[3 * a + 1] += m->verts[b].nrm[1];
+                acc[3 * a + 2] += m->verts[b].nrm[2];
+                deg[a]++;
+                acc[3 * b + 0] += m->verts[a].nrm[0];
+                acc[3 * b + 1] += m->verts[a].nrm[1];
+                acc[3 * b + 2] += m->verts[a].nrm[2];
+                deg[b]++;
+            }
+        }
+        for (uint32_t i = 0; i < nv; i++) {
+            float wm = wmask[i];
+            if (wm <= 1e-5f || deg[i] == 0) continue;
+            float inv = 1.0f / (float)deg[i];
+            float blend = 0.40f * wm;
+            float nx = m->verts[i].nrm[0] + (acc[3 * i + 0] * inv - m->verts[i].nrm[0]) * blend;
+            float ny = m->verts[i].nrm[1] + (acc[3 * i + 1] * inv - m->verts[i].nrm[1]) * blend;
+            float nz = m->verts[i].nrm[2] + (acc[3 * i + 2] * inv - m->verts[i].nrm[2]) * blend;
+            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-6f) { m->verts[i].nrm[0] = nx / nl; m->verts[i].nrm[1] = ny / nl; m->verts[i].nrm[2] = nz / nl; }
+        }
+    }
+
     free(wmask);
     free(acc);
     free(deg);
+    free(nat_v_nrm);
+    free(nat_nrm_w);
 }
 
 static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
 {
-    (void)pk;
     memset(m, 0, sizeof *m);
     m->n_verts = ROBIN_V2_NVERTS;
     m->n_indices = ROBIN_V2_NINDICES;
@@ -213,7 +648,8 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
         v->nrm[0] = nx; v->nrm[1] = ny; v->nrm[2] = nz;
         v->uv[0] = (float)ROBIN_V2_UV[2 * i + 0] / 65535.0f;
         v->uv[1] = (float)ROBIN_V2_UV[2 * i + 1] / 65535.0f;
-        /* Marker v_uv.z = 1.0f selects porcelain skin texel in FS_BARE_BODY & FS_FEET_OUTLINE.
+        v->leg_uv_w = 0.0f;
+        /* Marker v_uv.z = 1.0f selects porcelain skin texel in FS_FEET_OUTLINE.
          * Inverted-hull outline width matches native Robin skin (0.502f), smoothly tapered:
          *  - Toes (py < 0.048, pz > 0.068): down to 0.14f to prevent inter-toe hull self-penetration.
          *  - Armpit fold (py in [1.11, 1.24], |px| in [0.095, 0.175], pz < 0.03): down to 0.16f.
@@ -291,46 +727,9 @@ static int bare_body_init(BareBodyMesh *m, const BodyPack *pk)
         if (ws > 1e-6f) for (int k = 0; k < 4; k++) v->wgt[k] /= ws;
         else { v->bone[0] = 0; v->wgt[0] = 1.0f; }
     }
-    /* Apply seam-locked Native leg silhouette morph + local volume-preserving Taubin smoothing */
-    {
-        float *menv = (float *)calloc(m->n_verts, sizeof(float));
-        float *nacc = (float *)calloc((size_t)m->n_verts * 3, sizeof(float));
-        if (menv && nacc) {
-            for (uint32_t i = 0; i < m->n_verts; i++) {
-                menv[i] = bb_apply_native_leg_morph(&m->verts[i].pos[0], &m->verts[i].pos[1], &m->verts[i].pos[2]);
-            }
-            bb_taubin_smooth_legs(m, 6);
-            for (uint32_t t = 0; t + 2 < m->n_indices; t += 3) {
-                uint32_t i0 = m->indices[t], i1 = m->indices[t + 1], i2 = m->indices[t + 2];
-                if (menv[i0] == 0.0f && menv[i1] == 0.0f && menv[i2] == 0.0f) continue;
-                const float *p0 = m->verts[i0].pos, *p1 = m->verts[i1].pos, *p2 = m->verts[i2].pos;
-                float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
-                float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
-                float fnx = e1y * e2z - e1z * e2y;
-                float fny = e1z * e2x - e1x * e2z;
-                float fnz = e1x * e2y - e1y * e2x;
-                nacc[3 * i0 + 0] += fnx; nacc[3 * i0 + 1] += fny; nacc[3 * i0 + 2] += fnz;
-                nacc[3 * i1 + 0] += fnx; nacc[3 * i1 + 1] += fny; nacc[3 * i1 + 2] += fnz;
-                nacc[3 * i2 + 0] += fnx; nacc[3 * i2 + 1] += fny; nacc[3 * i2 + 2] += fnz;
-            }
-            for (uint32_t i = 0; i < m->n_verts; i++) {
-                float e = menv[i];
-                if (e <= 1e-4f) continue;
-                float ax = nacc[3 * i + 0], ay = nacc[3 * i + 1], az = nacc[3 * i + 2];
-                float al = sqrtf(ax * ax + ay * ay + az * az);
-                if (al > 1e-8f) {
-                    ax /= al; ay /= al; az /= al;
-                    float nx = m->verts[i].nrm[0] * (1.0f - e) + ax * e;
-                    float ny = m->verts[i].nrm[1] * (1.0f - e) + ay * e;
-                    float nz = m->verts[i].nrm[2] * (1.0f - e) + az * e;
-                    float nl = sqrtf(nx * nx + ny * ny + nz * nz);
-                    if (nl > 1e-6f) { m->verts[i].nrm[0] = nx / nl; m->verts[i].nrm[1] = ny / nl; m->verts[i].nrm[2] = nz / nl; }
-                }
-            }
-        }
-        free(menv);
-        free(nacc);
-    }
+
+    /* Conform ROBIN_V2_BODY legs to exact Native Full-Outfit geometry, bone weights & UV0 + ankle fairing */
+    bb_conform_legs_to_native(m, pk);
     return 0;
 }
 
@@ -374,25 +773,25 @@ static void bare_body_skin(BareBodyMesh *m, const BodyPack *pk,
         }
 
         /* High-heel ankle conformity (when native shoes & ankle straps are worn):
-         * Smoothly aligns lower-calf vertices to the exact native ankle cross-section and
-         * tucks inside the purple ankle straps with zero seam, zero step, and zero strap clipping. */
-        if (omit_bare_feet && vy < 0.265f) {
-            if (vx < 0.0f && vy < 0.240f) {
+         * Smoothly tucks strictly inside the purple ankle straps while preserving the
+         * Native-conformed lower calf above the straps (zero seam, step, or strap clipping). */
+        if (omit_bare_feet && vy < 0.220f) {
+            if (vx < 0.0f && vy < 0.212f) {
                 /* Right ankle: native strap y=[0.155, 0.178], native leg starts y=0.172 */
-                float t = 1.0f - bb_smoothstep(0.168f, 0.235f, vy);
-                float t_strap = 1.0f - bb_smoothstep(0.168f, 0.192f, vy);
+                float t = 1.0f - bb_smoothstep(0.168f, 0.208f, vy);
+                float t_strap = 1.0f - bb_smoothstep(0.168f, 0.188f, vy);
                 float cx = -0.1235f, cz = 0.0032f;
-                float s = 1.0f - (0.04f * t + 0.06f * t_strap);
+                float s = 1.0f - (0.03f * t + 0.06f * t_strap);
                 vx = cx + (vx - cx) * s;
-                vz = cz + (vz - cz) * s + 0.0028f * t;
+                vz = cz + (vz - cz) * s + 0.0022f * t;
                 vow *= bb_smoothstep(0.168f, 0.186f, vy);
-            } else if (vx > 0.0f && vy < 0.225f) {
+            } else if (vx > 0.0f && vy < 0.215f) {
                 /* Left ankle: 1-piece unbroken bare leg down through tall cross-strap (y=[0.127,0.199])
                  * directly into purple high-heel pump (y=[-0.003,0.102]) with zero seam/cup rim. */
-                float t_strap = (1.0f - bb_smoothstep(0.185f, 0.220f, vy)) * bb_smoothstep(0.095f, 0.125f, vy);
+                float t_strap = (1.0f - bb_smoothstep(0.185f, 0.212f, vy)) * bb_smoothstep(0.095f, 0.125f, vy);
                 float t_pump  = 1.0f - bb_smoothstep(0.085f, 0.125f, vy);
                 float cx = 0.1210f, cz = 0.0040f + 0.0100f * t_pump;
-                float s = 1.0f - (0.06f * t_strap + 0.13f * t_pump);
+                float s = 1.0f - (0.05f * t_strap + 0.13f * t_pump);
                 vx = cx + (vx - cx) * s;
                 vz = cz + (vz - cz) * s + 0.0085f * t_pump;
                 vow *= bb_smoothstep(0.090f, 0.130f, vy);

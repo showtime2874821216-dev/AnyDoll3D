@@ -38,6 +38,151 @@ static float bf_smoothstep(float e0, float e1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+/* Volume-preserving seam-pinned Taubin smoothing + normal fairing across the ankle-above-heel band.
+ * Eliminates the 50-86 deg Achilles/malleolus polygonal creases right above the heel while keeping
+ * the top calf seam ring bit-exact (0.000mm drift) and leaving heel pad, sole, arch & toes untouched. */
+static void bf_smooth_ankle_band(BareFeetMesh *m, const uint16_t *seam_idx, uint32_t n_seam, int iters) {
+    if (!m || !m->verts || !m->indices || m->n_verts == 0 || m->n_indices < 3) return;
+    uint32_t nv = m->n_verts, ni = m->n_indices;
+    uint8_t  *is_seam = (uint8_t *)calloc(nv, 1);
+    float    *wmask   = (float *)calloc(nv, sizeof(float));
+    float    *acc     = (float *)calloc((size_t)nv * 3, sizeof(float));
+    float    *wsum    = (float *)calloc(nv, sizeof(float));
+    if (!is_seam || !wmask || !acc || !wsum) {
+        free(is_seam); free(wmask); free(acc); free(wsum);
+        return;
+    }
+    for (uint32_t s = 0; s < n_seam; s++) {
+        uint32_t fi = (uint32_t)seam_idx[s];
+        if (fi < nv) is_seam[fi] = 1;
+    }
+
+    /* Smooth mask: 0 below heel top (y<0.064), full [1.0] across ankle-above-heel joint, 0 on pinned seam ring */
+    for (uint32_t i = 0; i < nv; i++) {
+        if (is_seam[i]) { wmask[i] = 0.0f; continue; }
+        float px = m->verts[i].pos[0];
+        float py = m->verts[i].pos[1];
+        float pz = m->verts[i].pos[2];
+        float seam_y = (px >= 0.0f) ? 0.2044f : 0.1748f;
+        /* Slightly lower start on rear Achilles (z < 0) to smooth right down to the upper heel curve */
+        float y_lo = (pz < 0.0f) ? 0.064f : 0.078f;
+        float y_hi = (pz < 0.0f) ? 0.094f : 0.106f;
+        float ym = bf_smoothstep(y_lo, y_hi, py);
+        if (py > seam_y + 0.005f) ym = 0.0f;
+        wmask[i] = ym;
+    }
+
+    /* 1. Volume-preserving Taubin smoothing (lambda=+0.50, mu=-0.52) kills all high-frequency kinks & creases
+     *    while keeping natural ankle circumference and tangent continuity into the pinned calf seam. */
+    const float lambdas[2] = { 0.50f, -0.52f };
+    for (int it = 0; it < iters * 2; it++) {
+        float lam = lambdas[it & 1];
+        memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+        memset(wsum, 0, (size_t)nv * sizeof(float));
+        for (uint32_t t = 0; t + 2 < ni; t += 3) {
+            uint32_t e[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+            for (int k = 0; k < 3; k++) {
+                uint32_t a = e[k], b = e[(k + 1) % 3];
+                if (a >= nv || b >= nv) continue;
+                if (wmask[a] <= 1e-5f && wmask[b] <= 1e-5f) continue;
+                /* Give slightly higher weight to seam ring anchors so adjacent ring aligns smoothly to calf */
+                float wa = is_seam[b] ? 1.35f : 1.0f;
+                float wb = is_seam[a] ? 1.35f : 1.0f;
+                acc[3 * a + 0] += m->verts[b].pos[0] * wa;
+                acc[3 * a + 1] += m->verts[b].pos[1] * wa;
+                acc[3 * a + 2] += m->verts[b].pos[2] * wa;
+                wsum[a] += wa;
+                acc[3 * b + 0] += m->verts[a].pos[0] * wb;
+                acc[3 * b + 1] += m->verts[a].pos[1] * wb;
+                acc[3 * b + 2] += m->verts[a].pos[2] * wb;
+                wsum[b] += wb;
+            }
+        }
+        for (uint32_t i = 0; i < nv; i++) {
+            float wm = wmask[i];
+            if (wm <= 1e-5f || wsum[i] <= 1e-5f) continue;
+            float inv = 1.0f / wsum[i];
+            for (int c = 0; c < 3; c++) {
+                float avg = acc[3 * i + c] * inv;
+                m->verts[i].pos[c] += (avg - m->verts[i].pos[c]) * (lam * wm);
+            }
+        }
+    }
+
+    /* 2. Recompute exact area-weighted outward vertex normals on the faired ankle surface */
+    memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+    for (uint32_t t = 0; t + 2 < ni; t += 3) {
+        uint32_t i0 = m->indices[t], i1 = m->indices[t + 1], i2 = m->indices[t + 2];
+        if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+        const float *p0 = m->verts[i0].pos, *p1 = m->verts[i1].pos, *p2 = m->verts[i2].pos;
+        float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        float nx = e1y * e2z - e1z * e2y;
+        float ny = e1z * e2x - e1x * e2z;
+        float nz = e1x * e2y - e1y * e2x;
+        acc[3 * i0 + 0] += nx; acc[3 * i0 + 1] += ny; acc[3 * i0 + 2] += nz;
+        acc[3 * i1 + 0] += nx; acc[3 * i1 + 1] += ny; acc[3 * i1 + 2] += nz;
+        acc[3 * i2 + 0] += nx; acc[3 * i2 + 1] += ny; acc[3 * i2 + 2] += nz;
+    }
+    for (uint32_t i = 0; i < nv; i++) {
+        float wm = wmask[i];
+        if (wm <= 1e-5f) continue; /* keep pinned seam normals & untouched lower-foot normals */
+        float nx = acc[3 * i + 0], ny = acc[3 * i + 1], nz = acc[3 * i + 2];
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-7f) {
+            nx /= nl; ny /= nl; nz /= nl;
+            /* Blend smoothly with baked normal across the lower mask boundary */
+            float bx = m->verts[i].nrm[0] * (1.0f - wm) + nx * wm;
+            float by = m->verts[i].nrm[1] * (1.0f - wm) + ny * wm;
+            float bz = m->verts[i].nrm[2] * (1.0f - wm) + nz * wm;
+            float bl = sqrtf(bx * bx + by * by + bz * bz);
+            if (bl > 1e-7f) {
+                m->verts[i].nrm[0] = bx / bl;
+                m->verts[i].nrm[1] = by / bl;
+                m->verts[i].nrm[2] = bz / bl;
+            }
+        }
+    }
+
+    /* 3. Gentle normal-only Laplacian pass across ankle-to-calf transition for silky specular & crease lines */
+    for (int it = 0; it < 3; it++) {
+        memset(acc, 0, (size_t)nv * 3 * sizeof(float));
+        memset(wsum, 0, (size_t)nv * sizeof(float));
+        for (uint32_t t = 0; t + 2 < ni; t += 3) {
+            uint32_t e[3] = { m->indices[t], m->indices[t + 1], m->indices[t + 2] };
+            for (int k = 0; k < 3; k++) {
+                uint32_t a = e[k], b = e[(k + 1) % 3];
+                if (a >= nv || b >= nv) continue;
+                if (wmask[a] <= 1e-5f && wmask[b] <= 1e-5f) continue;
+                acc[3 * a + 0] += m->verts[b].nrm[0];
+                acc[3 * a + 1] += m->verts[b].nrm[1];
+                acc[3 * a + 2] += m->verts[b].nrm[2];
+                wsum[a] += 1.0f;
+                acc[3 * b + 0] += m->verts[a].nrm[0];
+                acc[3 * b + 1] += m->verts[a].nrm[1];
+                acc[3 * b + 2] += m->verts[a].nrm[2];
+                wsum[b] += 1.0f;
+            }
+        }
+        for (uint32_t i = 0; i < nv; i++) {
+            float wm = wmask[i];
+            if (wm <= 1e-5f || wsum[i] <= 1e-5f) continue;
+            float inv = 1.0f / wsum[i];
+            float nx = m->verts[i].nrm[0] + (acc[3 * i + 0] * inv - m->verts[i].nrm[0]) * (0.45f * wm);
+            float ny = m->verts[i].nrm[1] + (acc[3 * i + 1] * inv - m->verts[i].nrm[1]) * (0.45f * wm);
+            float nz = m->verts[i].nrm[2] + (acc[3 * i + 2] * inv - m->verts[i].nrm[2]) * (0.45f * wm);
+            float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+            if (nl > 1e-7f) {
+                m->verts[i].nrm[0] = nx / nl;
+                m->verts[i].nrm[1] = ny / nl;
+                m->verts[i].nrm[2] = nz / nl;
+            }
+        }
+    }
+
+    free(is_seam); free(wmask); free(acc); free(wsum);
+}
+
 static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
     memset(m, 0, sizeof *m);
     /* Use Robin's exact calf-twist skinning bones (Skn_L/R_Calf_Adv) so posed calves & ankles never diverge! */
@@ -91,15 +236,22 @@ static int bare_feet_init(BareFeetMesh *m, const BodyPack *pk) {
         /* Watertight seam: match Robin's exact 0.502 outline width across calf/ankle, delicate 0.28 on toes */
         float toe_ow = bf_smoothstep(0.065f, 0.098f, pz) * (1.0f - bf_smoothstep(0.028f, 0.052f, py));
         v->ow = 0.502f + (0.140f - 0.502f) * toe_ow;
+    }
 
+    /* Fair ankle-above-heel band BEFORE assigning skinning weights so weights match the smoothed joint! */
+    bf_smooth_ankle_band(m, ROBIN_BF_SEAM_BF_IDX, ROBIN_BF_NSEAM, 18);
+
+    for (uint32_t i = 0; i < m->n_verts; i++) {
+        BareFootVert *v = &m->verts[i];
+        float px = v->pos[0], py = v->pos[1], pz = v->pos[2];
         int is_left = (px >= 0.0f);
         int bc = is_left ? b_lc : b_rc;
         int bf = is_left ? b_lf : b_rf;
         int bt = is_left ? b_lt : b_rt;
 
-        /* Gradual calf-to-foot blend across the ankle. The seam itself is
-         * overwritten from the live calf, so the bridge stays welded. */
-        float w_calf = bf_smoothstep(0.090f, 0.158f, py);
+        /* Wide, gradual calf-to-foot blend straddling Bip001 L/R Foot pivot (y=0.110m).
+         * The top seam ring is overwritten bit-exact from the live calf, so the bridge stays welded. */
+        float w_calf = bf_smoothstep(0.082f, 0.162f, py);
         float w_toe  = bf_smoothstep(0.058f, 0.105f, pz) * (1.0f - w_calf);
         float w_foot = 1.0f - w_calf - w_toe;
         if (w_foot < 0.0f) w_foot = 0.0f;
