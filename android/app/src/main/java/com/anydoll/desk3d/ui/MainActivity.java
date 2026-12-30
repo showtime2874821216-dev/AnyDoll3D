@@ -94,8 +94,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private TextView statusPill, feedbackPill, poseHintLabel;
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
+    private TextView camQuickBtn, topSettingsBtn;
     private TextView poseMoveBtn, poseRotateBtn;
-    private LinearLayout topBar, modeRow, animStudioBar, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
+    private LinearLayout topBar, camQuickBar, modeRow, animStudioBar, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
+    private LinearLayout dockTabModel, dockTabAction, dockTabDetail, dockTabLiquid, dockTabParts;
+    private boolean camQuickOpen = false;
     private AnimTimelineView animTimelineView;
     private TextView animStudioToggleBtn, animPlayBtn, animTimeLabel, animLoopBtn, animEaseBtn, animDurBtn, animSpeedBtn, animAddKeyBtn;
     private float animSpeed = 1.0f;
@@ -202,51 +205,100 @@ public final class MainActivity extends Activity implements SensorEventListener 
         root.addView(gizmoOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        /* 3. Slim Unobstructed Top Status Row (zero overlap with character halo or top telemetry HUD) */
+        /* 3. Slim Frosted-Glass Top Bar + Collapsible 7-Angle Studio Camera Strip */
+        LinearLayout topContainer = new LinearLayout(this);
+        topContainer.setOrientation(LinearLayout.VERTICAL);
+        topContainer.setPadding(dp(12), dp(74), dp(12), dp(4));
+
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(12), dp(76), dp(12), dp(4));
 
         statusPill = new TextView(this);
-        statusPill.setText("AnyDoll3D v3.1 · 2K锐清引擎");
-        statusPill.setTextColor(0xFFEAF2FF);
+        statusPill.setText("AnyDoll3D · 自由工作室");
+        statusPill.setTextColor(StudioUiKit.TEXT_PRIMARY);
         statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusPill.setSingleLine(true);
-        statusPill.setPadding(dp(11), dp(6), dp(11), dp(6));
-        statusPill.setBackground(pillBg(0x990D1526, 0x3366C2FF, dp(15)));
+        statusPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        statusPill.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 18));
         topBar.addView(statusPill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        hideHudBtn = makeChip("隐藏", 0x990D1526, 0xFF9AD6FF);
+        camQuickBtn = StudioUiKit.chip(this, "📷 镜头", false, StudioUiKit.ACCENT_CYAN);
+        camQuickBtn.setOnClickListener(v -> {
+            camQuickOpen = !camQuickOpen;
+            if (camQuickBar != null) camQuickBar.setVisibility(camQuickOpen ? View.VISIBLE : View.GONE);
+            StudioUiKit.styleChip(this, camQuickBtn, camQuickOpen, StudioUiKit.ACCENT_CYAN);
+        });
+        addLeftMargin(topBar, camQuickBtn, dp(6));
+
+        topSettingsBtn = StudioUiKit.chip(this, "⚙", false, StudioUiKit.ACCENT_CYAN);
+        topSettingsBtn.setOnClickListener(v -> toggleSheet(SHEET_SETTINGS));
+        addLeftMargin(topBar, topSettingsBtn, dp(5));
+
+        hideHudBtn = StudioUiKit.chip(this, "纯净", false, StudioUiKit.ACCENT_CYAN);
         hideHudBtn.setOnClickListener(v -> toggleHudVisibility());
-        addLeftMargin(topBar, hideHudBtn, dp(6));
-        root.addView(topBar, new FrameLayout.LayoutParams(
+        addLeftMargin(topBar, hideHudBtn, dp(5));
+        topContainer.addView(topBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        camQuickBar = new LinearLayout(this);
+        camQuickBar.setOrientation(LinearLayout.HORIZONTAL);
+        camQuickBar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        camQuickBar.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 16));
+        camQuickBar.setVisibility(View.GONE);
+        HorizontalScrollView camHs = new HorizontalScrollView(this);
+        camHs.setHorizontalScrollBarEnabled(false);
+        LinearLayout camInner = new LinearLayout(this);
+        camInner.setOrientation(LinearLayout.HORIZONTAL);
+        camInner.setGravity(Gravity.CENTER_VERTICAL);
+        String[] quickCamNames = { "正面", "半身", "特写", "背面", "右侧", "俯视", "仰视" };
+        for (int i = 0; i < quickCamNames.length; i++) {
+            final int ci = i;
+            TextView cb = StudioUiKit.chip(this, quickCamNames[i], false, StudioUiKit.ACCENT_CYAN);
+            cb.setOnClickListener(v -> {
+                options.camPreset = ci;
+                options.hasCustomCam = false;
+                ModelLibraryManager.saveOptions(this, options);
+                renderer.preset(ci);
+                showFeedback("📷 镜头已切换：" + quickCamNames[ci] + "（可360°无限制旋转）");
+            });
+            addRightMargin(camInner, cb, dp(5));
+        }
+        camHs.addView(camInner);
+        camQuickBar.addView(camHs, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams cqLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cqLp.topMargin = dp(6);
+        topContainer.addView(camQuickBar, cqLp);
+
+        root.addView(topContainer, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        /* 4. Floating Feedback Pill positioned near bottom (NEVER covers character's face/eyes!) */
+        /* 4. Calm Frosted Feedback Toast positioned near bottom (NEVER covers character's face/eyes) */
         feedbackPill = new TextView(this);
-        feedbackPill.setTextColor(0xFFFFFFFF);
-        feedbackPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        feedbackPill.setTextColor(StudioUiKit.TEXT_PRIMARY);
+        feedbackPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         feedbackPill.setPadding(dp(14), dp(7), dp(14), dp(7));
-        feedbackPill.setBackground(pillBg(0xD9231747, 0x88C084FC, dp(18)));
+        feedbackPill.setBackground(StudioUiKit.glassRect(this, 0xE6101622, StudioUiKit.ACCENT_CYAN_LINE, 18));
         feedbackPill.setVisibility(View.GONE);
         FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        fbLp.bottomMargin = dp(132);
+        fbLp.bottomMargin = dp(126);
         root.addView(feedbackPill, fbLp);
 
-        /* 5. Bottom Ergonomic Stack: Pose Micro-Bar + Slide-Up Sheet + Mode Switcher + 5-Tab Bar */
+        /* 5. Bottom Ergonomic Stack: Micro-Bars + Frosted Sheet + Mode Capsule + 5-Tab Monochrome Studio Dock */
         LinearLayout bottomStack = new LinearLayout(this);
         bottomStack.setOrientation(LinearLayout.VERTICAL);
-        bottomStack.setPadding(dp(10), 0, dp(10), dp(14));
+        bottomStack.setPadding(dp(10), 0, dp(10), dp(12));
 
         /* Custom Looping Keyframe Animation Studio Bar (collapsible) */
         animStudioBar = buildAnimStudioBar();
         animStudioBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        asLp.bottomMargin = dp(8);
+        asLp.bottomMargin = dp(6);
         bottomStack.addView(animStudioBar, asLp);
 
         /* Direct Pose Micro-Bar (visible only in MODE_POSE) */
@@ -254,7 +306,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         poseMicroBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams pmLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pmLp.bottomMargin = dp(8);
+        pmLp.bottomMargin = dp(6);
         bottomStack.addView(poseMicroBar, pmLp);
 
         /* Tactile Interact / Manual Pinch-Peel Micro-Bar (visible only in MODE_INTERACT) */
@@ -262,31 +314,31 @@ public final class MainActivity extends Activity implements SensorEventListener 
         interactMicroBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams imLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        imLp.bottomMargin = dp(8);
+        imLp.bottomMargin = dp(6);
         bottomStack.addView(interactMicroBar, imLp);
 
-        /* Unified Slide-Up Glassmorphic Studio Sheet */
+        /* Unified Slide-Up Dark Frosted-Glass Studio Sheet */
         studioSheet = buildStudioSheet();
         studioSheet.setVisibility(View.GONE);
         LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ssLp.bottomMargin = dp(8);
+        ssLp.bottomMargin = dp(6);
         bottomStack.addView(studioSheet, ssLp);
 
-        /* Compact Mode Segmented Switcher right above bottom dock (one-thumb reach, never blocks character) */
+        /* Slim Mode Segmented Capsule right above bottom dock */
         modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         modeRow.setGravity(Gravity.CENTER);
-        modeRow.setPadding(dp(4), dp(3), dp(4), dp(3));
-        modeRow.setBackground(pillBg(0xCC0B1222, 0x4466C2FF, dp(17)));
+        modeRow.setPadding(dp(3), dp(3), dp(3), dp(3));
+        modeRow.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 18));
         LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         mrLp.gravity = Gravity.CENTER_HORIZONTAL;
-        mrLp.bottomMargin = dp(7);
+        mrLp.bottomMargin = dp(6);
 
-        modeCamBtn = makeSegBtn("🎥 自由视角", true);
-        modePoseBtn = makeSegBtn("✋ 直接摆拍", false);
-        modeInteractBtn = makeSegBtn("✨ 物理互动", false);
+        modeCamBtn = makeSegBtn("视角", true);
+        modePoseBtn = makeSegBtn("摆拍", false);
+        modeInteractBtn = makeSegBtn("互动", false);
         modeCamBtn.setOnClickListener(v -> setInteractMode(MODE_CAMERA));
         modePoseBtn.setOnClickListener(v -> setInteractMode(MODE_POSE));
         modeInteractBtn.setOnClickListener(v -> setInteractMode(MODE_INTERACT));
@@ -295,20 +347,31 @@ public final class MainActivity extends Activity implements SensorEventListener 
         modeRow.addView(modeInteractBtn);
         bottomStack.addView(modeRow, mrLp);
 
-        /* Minimal 5-Tab Navigation Bar */
+        /* Minimalist 5-Tab Monochrome Frosted-Glass Studio Dock */
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(dp(8), dp(9), dp(8), dp(14));
-        bottomBar.setBackground(pillBg(0xDD0B1120, 0x4466C2FF, dp(22)));
+        bottomBar.setPadding(dp(6), dp(5), dp(6), dp(6));
+        bottomBar.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 20));
 
-        addNavBtn(bottomBar, "全网库", 0xFF7B3FE4, this::openModelHub);
-        addNavBtn(bottomBar, "本地库", 0xFF1F6FEB, () -> toggleSheet(SHEET_LOCAL));
-        addNavBtn(bottomBar, "动作",   0xFF28375E, () -> toggleSheet(SHEET_ACTION));
-        addNavBtn(bottomBar, "精调",   0xFF0EA5E9, () -> toggleSheet(SHEET_DETAIL));
-        addNavBtn(bottomBar, "丝·液", 0xFFC7337B, () -> toggleSheet(SHEET_STOCKING));
-        addNavBtn(bottomBar, "图层",   0xFF28375E, () -> toggleSheet(SHEET_PARTS));
-        addNavBtn(bottomBar, "设置",   0xFF0FA968, () -> toggleSheet(SHEET_SETTINGS));
+        dockTabModel  = StudioUiKit.dockTab(this, "◈", "模型", false);
+        dockTabAction = StudioUiKit.dockTab(this, "✦", "动作", false);
+        dockTabDetail = StudioUiKit.dockTab(this, "◎", "精调", false);
+        dockTabLiquid = StudioUiKit.dockTab(this, "💧", "丝液", false);
+        dockTabParts  = StudioUiKit.dockTab(this, "◫", "图层", false);
+        dockTabModel.setOnClickListener(v -> toggleSheet(SHEET_LOCAL));
+        dockTabAction.setOnClickListener(v -> toggleSheet(SHEET_ACTION));
+        dockTabDetail.setOnClickListener(v -> toggleSheet(SHEET_DETAIL));
+        dockTabLiquid.setOnClickListener(v -> toggleSheet(SHEET_STOCKING));
+        dockTabParts.setOnClickListener(v -> toggleSheet(SHEET_PARTS));
+
+        LinearLayout[] tabs = { dockTabModel, dockTabAction, dockTabDetail, dockTabLiquid, dockTabParts };
+        for (LinearLayout tab : tabs) {
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = dp(2);
+            tlp.rightMargin = dp(2);
+            bottomBar.addView(tab, tlp);
+        }
         bottomStack.addView(bottomBar);
 
         root.addView(bottomStack, new FrameLayout.LayoutParams(
@@ -409,12 +472,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(10), dp(7), dp(10), dp(7));
-        box.setBackground(pillBg(0xDD0B1222, 0x55E85D9E, dp(16)));
+        box.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 16));
 
         interactHintLabel = new TextView(this);
-        interactHintLabel.setText("✨ 按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
-        interactHintLabel.setTextColor(0xFFFFD6EC);
-        interactHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        interactHintLabel.setText("轻触发丝、裙摆与肌肤体验实时物理反馈");
+        interactHintLabel.setTextColor(StudioUiKit.TEXT_SECONDARY);
+        interactHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
         addBottomMargin(box, interactHintLabel, dp(6));
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -434,7 +497,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         interactTearBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TEAR));
         interactSplashBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_SPLASH));
 
-        TextView rstBtn = makeChip("↺ 复原", 0xFF28375E, 0xFFEAF2FF);
+        TextView rstBtn = StudioUiKit.chip(this, "↺ 复原", false, StudioUiKit.ACCENT_CYAN);
         rstBtn.setOnClickListener(v -> {
             options.outerPeel = 0f;
             options.skirtPeel = 0f;
@@ -450,7 +513,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             renderer.clearStockingTears();
             renderer.stockingDryAll();
             syncStockingToEngine(true);
-            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜（含撕裂缝补与烘干）");
+            showFeedback("✓ 已复原衣着、丝袜并烘干表面液体");
         });
 
         row.addView(interactTouchBtn);
@@ -458,7 +521,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         row.addView(interactPeelBtn);
         row.addView(interactTearBtn);
         row.addView(interactSplashBtn);
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(4), 1);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(6), 1);
         row.addView(new View(this), gap);
         row.addView(rstBtn);
         hs.addView(row);
@@ -519,12 +582,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private LinearLayout buildPoseMicroBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
-        bar.setBackground(pillBg(0xD80D1528, 0x66FF9F1C, dp(16)));
+        bar.setPadding(dp(10), dp(7), dp(10), dp(7));
+        bar.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 16));
 
         poseHintLabel = new TextView(this);
-        poseHintLabel.setTextColor(0xFFFFE082);
-        poseHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        poseHintLabel.setTextColor(StudioUiKit.TEXT_SECONDARY);
+        poseHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f);
         bar.addView(poseHintLabel);
 
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -604,31 +667,52 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private LinearLayout buildStudioSheet() {
         LinearLayout sheet = new LinearLayout(this);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setPadding(dp(12), dp(10), dp(12), dp(10));
-        sheet.setBackground(pillBg(0xEB0B1222, 0x557CB7FF, dp(20)));
+        sheet.setPadding(dp(12), dp(8), dp(12), dp(10));
+        sheet.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_SHEET, StudioUiKit.HAIRLINE, 20));
+
+        /* Subtle studio sheet grip indicator */
+        View grip = new View(this);
+        grip.setBackground(StudioUiKit.glassRect(this, 0x3DFFFFFF, 0, 2));
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(34), dp(3));
+        glp.gravity = Gravity.CENTER_HORIZONTAL;
+        glp.bottomMargin = dp(8);
+        sheet.addView(grip, glp);
 
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setGravity(Gravity.CENTER_VERTICAL);
-        hdr.setPadding(0, 0, 0, dp(6));
+        hdr.setPadding(0, 0, 0, dp(8));
 
         sheetTitle = new TextView(this);
-        sheetTitle.setTextColor(0xFFFFFFFF);
-        sheetTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        sheetTitle.setTextColor(StudioUiKit.TEXT_PRIMARY);
+        sheetTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        sheetTitle.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         hdr.addView(sheetTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView close = makeChip("收起 ✕", 0xFF1C2942, 0xFF9AD6FF);
+        TextView close = StudioUiKit.chip(this, "✕", false, StudioUiKit.ACCENT_CYAN);
         close.setOnClickListener(v -> toggleSheet(SHEET_NONE));
         hdr.addView(close);
         sheet.addView(hdr);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         sheetBody = new LinearLayout(this);
         sheetBody.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(sheetBody);
         sheet.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(255)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(270)));
         return sheet;
+    }
+
+    private void updateDockTabHighlight() {
+        StudioUiKit.styleDockTab(this, dockTabModel,  activeSheet == SHEET_LOCAL);
+        StudioUiKit.styleDockTab(this, dockTabAction, activeSheet == SHEET_ACTION);
+        StudioUiKit.styleDockTab(this, dockTabDetail, activeSheet == SHEET_DETAIL);
+        StudioUiKit.styleDockTab(this, dockTabLiquid, activeSheet == SHEET_STOCKING);
+        StudioUiKit.styleDockTab(this, dockTabParts,  activeSheet == SHEET_PARTS);
+        if (topSettingsBtn != null) {
+            StudioUiKit.styleChip(this, topSettingsBtn, activeSheet == SHEET_SETTINGS, StudioUiKit.ACCENT_CYAN);
+        }
     }
 
     private void setInteractMode(int mode) {
@@ -646,12 +730,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (mode == MODE_POSE) {
             toggleSheet(SHEET_NONE);
             uiHandler.post(gizmoRefreshTask);
-            showFeedback("✋ 摆拍模式：直接按住角色身上的关节点拖动即可自由摆拍");
+            showFeedback("✋ 摆拍模式：直接按住角色关节点拖动，自由塑造动作");
         } else if (mode == MODE_INTERACT) {
             toggleSheet(SHEET_NONE);
-            showFeedback("✨ 互动模式：按住头发/裙摆/衣服拖动触发真实物理，点击部位触发互动");
+            showFeedback("✨ 互动模式：轻触、捏住或泼水，体验实时丝液与发裙物理");
         } else {
-            showFeedback("🎥 自由视角：单指360°旋转 · 双指任意平移与超近放大（无视角限制）");
+            showFeedback("🎥 自由视角：单指360°无极环绕 · 双指任意平移与微距缩放");
         }
     }
 
@@ -659,6 +743,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         hudVisible = !hudVisible;
         int vis = hudVisible ? View.VISIBLE : View.GONE;
         statusPill.setVisibility(hudVisible ? View.VISIBLE : View.INVISIBLE);
+        if (camQuickBtn != null) camQuickBtn.setVisibility(hudVisible ? View.VISIBLE : View.INVISIBLE);
+        if (topSettingsBtn != null) topSettingsBtn.setVisibility(hudVisible ? View.VISIBLE : View.INVISIBLE);
+        if (camQuickBar != null) camQuickBar.setVisibility(hudVisible && camQuickOpen ? View.VISIBLE : View.GONE);
         if (modeRow != null) modeRow.setVisibility(vis);
         bottomBar.setVisibility(vis);
         if (!hudVisible) {
@@ -678,29 +765,41 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (interactMode == MODE_POSE) uiHandler.post(gizmoRefreshTask);
             if (activeSheet != SHEET_NONE) studioSheet.setVisibility(View.VISIBLE);
         }
-        hideHudBtn.setText(hudVisible ? "隐藏" : "显示");
+        hideHudBtn.setText(hudVisible ? "纯净" : "显示");
+        StudioUiKit.styleChip(this, hideHudBtn, !hudVisible, StudioUiKit.ACCENT_CYAN);
     }
 
     private void toggleSheet(int target) {
         if (target == SHEET_NONE || activeSheet == target) {
             activeSheet = SHEET_NONE;
             studioSheet.setVisibility(View.GONE);
+            updateDockTabHighlight();
             return;
         }
         activeSheet = target;
         studioSheet.setVisibility(View.VISIBLE);
+        updateDockTabHighlight();
         refreshSheetContent();
     }
 
     private void refreshSheetContent() {
         sheetBody.removeAllViews();
         if (activeSheet == SHEET_LOCAL) {
-            sheetTitle.setText("本地模型与舞蹈库");
-            TextView importBtn = makeActionRowBtn("📂 导入单文件 / 压缩包 (.zip / .vrm / .glb / .pmx / .vmd)", 0xFF1F6FEB);
+            sheetTitle.setText("◈ 模型中心 · 全网与本地库");
+            LinearLayout topActions = new LinearLayout(this);
+            topActions.setOrientation(LinearLayout.HORIZONTAL);
+            TextView hubBtn = makeGridChip("🌐 探索全网模型库", StudioUiKit.ACCENT_CYAN_BG, StudioUiKit.TEXT_PRIMARY);
+            hubBtn.setBackground(StudioUiKit.glassRect(this, StudioUiKit.ACCENT_CYAN_BG, StudioUiKit.ACCENT_CYAN_LINE, 12));
+            hubBtn.setOnClickListener(v -> openModelHub());
+            TextView importBtn = makeGridChip("📂 导入文件/压缩包", StudioUiKit.GLASS_PILL_IDLE, StudioUiKit.TEXT_PRIMARY);
             importBtn.setOnClickListener(v -> launchImportPicker());
-            sheetBody.addView(importBtn);
+            LinearLayout.LayoutParams a1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            a1.rightMargin = dp(6);
+            topActions.addView(hubBtn, a1);
+            topActions.addView(importBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            addBottomMargin(sheetBody, topActions, dp(6));
 
-            TextView folderBtn = makeActionRowBtn("📁 导入整个模型文件夹 (自动含 .pmx + tex / sph / toon)", 0xFF238636);
+            TextView folderBtn = makeActionRowBtn("📁 导入整个模型文件夹（自动关联 .pmx 与贴图）", StudioUiKit.GLASS_PILL_IDLE);
             folderBtn.setOnClickListener(v -> launchFolderImportPicker());
             sheetBody.addView(folderBtn);
 
@@ -711,13 +810,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(10), dp(9), dp(10), dp(9));
-                row.setBackground(pillBg(isCur ? 0xFF193666 : 0xFF131D33, isCur ? 0xFF66C2FF : 0x2266C2FF, dp(12)));
+                row.setPadding(dp(11), dp(9), dp(11), dp(9));
+                row.setBackground(StudioUiKit.glassRect(this,
+                        isCur ? StudioUiKit.ACCENT_CYAN_BG : StudioUiKit.GLASS_CARD,
+                        isCur ? StudioUiKit.ACCENT_CYAN_LINE : StudioUiKit.HAIRLINE, 12));
 
                 TextView nm = new TextView(this);
-                nm.setText((isCur ? "★ " : "") + m.name + "  [" + m.type + "]");
-                nm.setTextColor(0xFFFFFFFF);
-                nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                nm.setText((isCur ? "● " : "") + m.name + "  ·  " + m.type);
+                nm.setTextColor(StudioUiKit.TEXT_PRIMARY);
+                nm.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
                 nm.setOnClickListener(v -> {
                     ModelLibraryManager.setActiveModel(this, m.id);
                     options = ModelLibraryManager.loadOptions(this);
@@ -963,112 +1064,56 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 addBottomMargin(sheetBody, row, dp(5));
             }
         } else if (activeSheet == SHEET_STOCKING) {
-            sheetTitle.setText("液体 & 丝袜实验室 · 全模态流体物理");
+            sheetTitle.setText("💧 流体 · 🧦 丝袜 实验室");
 
-            /* Top Quick Actions (Robin Stockings) */
-            LinearLayout topRow = new LinearLayout(this);
-            topRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView swBtn = makeGridChip(options.stockingOn ? "● 丝袜已穿戴" : "○ 开启丝袜",
-                    options.stockingOn ? 0xFFC7337B : 0xFF233252, 0xFFFFFFFF);
-            swBtn.setOnClickListener(v -> {
-                options.stockingOn = !options.stockingOn;
-                if (options.stockingOn && options.stockingLeft < 0.08f && options.stockingRight < 0.08f) {
-                    options.stockingLeft = 0.98f;
-                    options.stockingRight = 0.98f;
-                }
-                syncStockingToEngine(true);
-                refreshSheetContent();
-                showFeedback(options.stockingOn ? "🧦 已穿上光学尼龙丝袜" : "已关闭丝袜图层");
-            });
-            TextView peelBtn = makeGridChip("🤏 进入手动捏脱", 0xFF7B3FE4, 0xFFFFFFFF);
-            peelBtn.setOnClickListener(v -> {
-                toggleSheet(SHEET_NONE);
-                setInteractMode(MODE_INTERACT);
-                setInteractSubMode(INTERACT_SUB_PEEL);
-            });
-            topRow.addView(swBtn);
-            topRow.addView(peelBtn);
-            addBottomMargin(sheetBody, topRow, dp(6));
+            /* ================= Card 1: 3D Physical Fluid Lab ================= */
+            LinearLayout fluidCard = StudioUiKit.sectionCard(this,
+                    "💧 物理流体实验室",
+                    "全模型无缝覆盖 · 3D 解析水珠 · 裙摆表层导流 · 面部与张口湿润");
 
-            /* Real-Time Tear / Ladder Lab Row */
-            LinearLayout tearRow = new LinearLayout(this);
-            tearRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView tearModeBtn = makeChip("✂️ 手动撕破", 0xFFD9386A, 0xFFFFFFFF);
-            tearModeBtn.setOnClickListener(v -> {
-                toggleSheet(SHEET_NONE);
-                setInteractMode(MODE_INTERACT);
-                setInteractSubMode(INTERACT_SUB_TEAR);
-            });
-            TextView tearP1 = makeChip("⚡ 轻度战损", 0xFF3A2454, 0xFFFFD6EC);
-            tearP1.setOnClickListener(v -> {
-                options.stockingOn = true;
-                options.stockingTearPreset = 1;
-                renderer.presetStockingTears(1);
-                syncStockingToEngine(true);
-                refreshSheetContent();
-                showFeedback("⚡ 已应用轻度战损撕裂与抽丝");
-            });
-            TextView tearP2 = makeChip("💥 深度撕裂", 0xFF4A1D3D, 0xFFFFD6EC);
-            tearP2.setOnClickListener(v -> {
-                options.stockingOn = true;
-                options.stockingTearPreset = 2;
-                renderer.presetStockingTears(2);
-                syncStockingToEngine(true);
-                refreshSheetContent();
-                showFeedback("💥 已应用双腿深度撕裂与长抽丝");
-            });
-            TextView tearFix = makeChip("🧵 缝补复原", 0xFF1A3A52, 0xFFEAF2FF);
-            tearFix.setOnClickListener(v -> {
-                options.stockingTearPreset = 0;
-                renderer.clearStockingTears();
-                ModelLibraryManager.saveOptions(this, options);
-                refreshSheetContent();
-                showFeedback("🧵 已缝补复原全部丝袜撕裂与抽丝");
-            });
-            HorizontalScrollView tHs = new HorizontalScrollView(this);
-            tHs.setHorizontalScrollBarEnabled(false);
-            tearRow.addView(tearModeBtn);
-            tearRow.addView(tearP1);
-            tearRow.addView(tearP2);
-            tearRow.addView(tearFix);
-            tHs.addView(tearRow);
-            addBottomMargin(sheetBody, tHs, dp(8));
-
-            /* Full-Modality Physical Liquid Lab (Robin / Demo / VRM / PMX) */
-            addSectionLabel(sheetBody, "💧 全模态流体实验室（全模型适用 · 滞回水珠滑落 · 融合 · 焦散与3D飞溅）");
             HorizontalScrollView wHs = new HorizontalScrollView(this);
             wHs.setHorizontalScrollBarEnabled(false);
             LinearLayout wetRow = new LinearLayout(this);
             wetRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView splashModeBtn = makeChip("💧 手动泼水", 0xFF0E7490, 0xFFFFFFFF);
+            TextView splashModeBtn = StudioUiKit.chip(this, "💧 手动泼水",
+                    interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_SPLASH, StudioUiKit.ACCENT_CYAN);
             splashModeBtn.setOnClickListener(v -> {
                 toggleSheet(SHEET_NONE);
                 setInteractMode(MODE_INTERACT);
                 setInteractSubMode(INTERACT_SUB_SPLASH);
             });
-            TextView splashDemoBtn = makeChip("🌊 泼水演示", 0xFF1D4ED8, 0xFFEAF2FF);
+            TextView splashDemoBtn = StudioUiKit.chip(this, "🌊 演示泼洒", false, StudioUiKit.ACCENT_CYAN);
             splashDemoBtn.setOnClickListener(v -> {
                 syncStockingToEngine(true);
                 renderer.stockingSplashDemo();
-                showFeedback("🌊 已向模型表面泼洒液体（含水珠滑落融合与 3D 飞溅）");
+                showFeedback("🌊 已在表面泼洒液体（3D 解析水珠滑落与飞溅）");
             });
-            TextView rainBtn = makeChip(options.liquidRain ? "🌧 细雨中" : "○ 细雨",
-                    options.liquidRain ? 0xFF0369A1 : 0xFF1A2540, 0xFFFFFFFF);
+            TextView rainBtn = StudioUiKit.chip(this, options.liquidRain ? "🌧 细雨中" : "🌧 细雨",
+                    options.liquidRain, StudioUiKit.ACCENT_CYAN);
             rainBtn.setOnClickListener(v -> {
                 options.liquidRain = !options.liquidRain;
                 syncStockingToEngine(true);
                 refreshSheetContent();
-                showFeedback(options.liquidRain ? "🌧 已开启连续细雨滴落与挂珠滑流" : "已关闭细雨模式");
+                showFeedback(options.liquidRain ? "🌧 细雨模式已开启" : "细雨模式已关闭");
             });
-            TextView slowBtn = makeChip(options.liquidSlowMo ? "⏱ 慢动作中" : "○ 慢动作",
-                    options.liquidSlowMo ? 0xFF6D28D9 : 0xFF1A2540, 0xFFFFFFFF);
+            TextView slowBtn = StudioUiKit.chip(this, options.liquidSlowMo ? "⏱ 慢动作" : "⏱ 0.25x",
+                    options.liquidSlowMo, StudioUiKit.ACCENT_ROSE);
             slowBtn.setOnClickListener(v -> {
                 options.liquidSlowMo = !options.liquidSlowMo;
                 syncStockingToEngine(true);
                 refreshSheetContent();
-                showFeedback(options.liquidSlowMo ? "⏱ 已开启 0.25x 液体慢动作观察" : "已恢复 1.0x 正常流速");
+                showFeedback(options.liquidSlowMo ? "⏱ 慢动作观察已开启" : "已恢复常速流动");
             });
-            TextView dryBtn = makeChip("💨 一键烘干", 0xFF1F3A52, 0xFFEAF2FF);
+            boolean stayWet = options.liquidEvaporation <= 0.01f;
+            TextView stayWetBtn = StudioUiKit.chip(this, stayWet ? "✓ 保持湿润" : "保持湿润",
+                    stayWet, StudioUiKit.ACCENT_CYAN);
+            stayWetBtn.setOnClickListener(v -> {
+                options.liquidEvaporation = (options.liquidEvaporation <= 0.01f) ? 0.5f : 0.0f;
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.liquidEvaporation <= 0.01f ? "💧 已锁定持久湿润" : "已恢复自然蒸发");
+            });
+            TextView dryBtn = StudioUiKit.chip(this, "💨 烘干", false, StudioUiKit.ACCENT_MINT);
             dryBtn.setOnClickListener(v -> {
                 options.liquidRain = false;
                 renderer.stockingDryAll();
@@ -1076,38 +1121,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 refreshSheetContent();
                 showFeedback("💨 表面液体已完全烘干");
             });
-            boolean stayWet = options.liquidEvaporation <= 0.01f;
-            TextView stayWetBtn = makeChip(stayWet ? "✓ 保持湿润" : "○ 保持湿润",
-                    stayWet ? 0xFF0284C7 : 0xFF1A2540, 0xFFFFFFFF);
-            stayWetBtn.setOnClickListener(v -> {
-                options.liquidEvaporation = (options.liquidEvaporation <= 0.01f) ? 0.5f : 0.0f;
-                syncStockingToEngine(true);
-                refreshSheetContent();
-                showFeedback(options.liquidEvaporation <= 0.01f ? "💧 已开启保持湿润（不蒸发）" : "已恢复自动干燥");
-            });
-            wetRow.addView(splashModeBtn);
-            wetRow.addView(splashDemoBtn);
-            wetRow.addView(rainBtn);
-            wetRow.addView(slowBtn);
+            addRightMargin(wetRow, splashModeBtn, dp(5));
+            addRightMargin(wetRow, splashDemoBtn, dp(5));
+            addRightMargin(wetRow, rainBtn, dp(5));
+            addRightMargin(wetRow, slowBtn, dp(5));
+            addRightMargin(wetRow, stayWetBtn, dp(5));
             wetRow.addView(dryBtn);
-            wetRow.addView(stayWetBtn);
             wHs.addView(wetRow);
-            addBottomMargin(sheetBody, wHs, dp(6));
+            addBottomMargin(fluidCard, wHs, dp(8));
 
-            /* 4 Liquid Material Presets */
+            /* Tactile Liquid Material Swatches */
             HorizontalScrollView lpHs = new HorizontalScrollView(this);
             lpHs.setHorizontalScrollBarEnabled(false);
             LinearLayout lpRow = new LinearLayout(this);
             lpRow.setOrientation(LinearLayout.HORIZONTAL);
             String[] lpNames = {"清水", "牛奶", "蜂蜜", "玫瑰"};
-            int[] lpBgs = {0xFF1E3A5F, 0xFFD8D6CF, 0xFF8C621B, 0xFF8F284C};
+            int[] lpDots = {0xFF7DD3FC, 0xFFF8FAFC, 0xFFF59E0B, 0xFFF43F5E};
             for (int li = 0; li < lpNames.length; li++) {
                 final int lIdx = li;
-                boolean act = options.liquidPresetIdx == li;
-                TextView lc = makeChip((act ? "✓ " : "") + lpNames[li],
-                        act ? 0xFF0284C7 : lpBgs[li],
-                        (li == 1 && !act) ? 0xFF101828 : 0xFFFFFFFF);
-                lc.setOnClickListener(v -> {
+                LinearLayout sw = StudioUiKit.swatchChip(this, lpNames[li], lpDots[li],
+                        options.liquidPresetIdx == li, StudioUiKit.ACCENT_CYAN);
+                sw.setOnClickListener(v -> {
                     options.liquidPresetIdx = lIdx;
                     float[] rgba = ModelLibraryManager.liquidRgba(lIdx);
                     options.liquidOpacity = rgba[3];
@@ -1119,136 +1153,136 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     refreshSheetContent();
                     showFeedback("💧 已切换液体材质：" + lpNames[lIdx]);
                 });
-                lpRow.addView(lc);
+                addRightMargin(lpRow, sw, dp(6));
             }
             lpHs.addView(lpRow);
-            addBottomMargin(sheetBody, lpHs, dp(6));
+            addBottomMargin(fluidCard, lpHs, dp(10));
 
-            /* Liquid Lab Fine Sliders */
-            TextView flowLbl = addSectionLabel(sheetBody, String.format("单次水量：%.1f ml", options.liquidFlow));
-            SeekBar flowSb = new SeekBar(this);
-            flowSb.setMax(95);
-            flowSb.setProgress(Math.max(0, Math.min(95, Math.round((options.liquidFlow - 0.5f) * 2.5f))));
-            flowSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidFlow = 0.5f + p * 0.4f;
-                    flowLbl.setText(String.format("单次水量：%.1f ml", options.liquidFlow));
-                    syncStockingToEngine(false);
+            StudioUiKit.addStudioSlider(this, fluidCard, "单次水量", 95,
+                    Math.round((options.liquidFlow - 0.5f) * 2.5f), StudioUiKit.ACCENT_CYAN,
+                    p -> String.format("%.1f ml", 0.5f + p * 0.4f),
+                    p -> { options.liquidFlow = 0.5f + p * 0.4f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "落点扩散", 88,
+                    Math.round((options.liquidSpread - 0.008f) * 1000f), StudioUiKit.ACCENT_CYAN,
+                    p -> String.format("%.1f cm", (0.008f + p * 0.001f) * 100f),
+                    p -> { options.liquidSpread = 0.008f + p * 0.001f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "黏稠度（越大越缓流）", 70,
+                    Math.round((options.liquidViscosity - 1.0f) * 10f), StudioUiKit.ACCENT_CYAN,
+                    p -> String.format("×%.1f", 1.0f + p * 0.1f),
+                    p -> { options.liquidViscosity = 1.0f + p * 0.1f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "表面张力（聚珠饱满度）", 120,
+                    Math.round((options.liquidSurfaceTension - 0.3f) * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> (30 + p) + "%",
+                    p -> { options.liquidSurfaceTension = 0.3f + p * 0.01f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "浸透吸收", 28,
+                    Math.round((options.liquidAbsorption - 0.2f) * 10f), StudioUiKit.ACCENT_CYAN,
+                    p -> String.format("×%.1f", 0.2f + p * 0.1f),
+                    p -> { options.liquidAbsorption = 0.2f + p * 0.1f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "自然蒸发", 30,
+                    Math.round(options.liquidEvaporation * 10f), StudioUiKit.ACCENT_CYAN,
+                    p -> p == 0 ? "恒湿" : String.format("×%.1f", p * 0.1f),
+                    p -> { options.liquidEvaporation = p * 0.1f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, fluidCard, "液体浓淡", 100,
+                    Math.round(options.liquidOpacity * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.liquidOpacity = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            addBottomMargin(sheetBody, fluidCard, dp(10));
+
+            /* ================= Card 2: Optical Stocking & Tear Lab ================= */
+            LinearLayout stockCard = StudioUiKit.sectionCard(this,
+                    "🧦 光学丝袜与撕裂工坊",
+                    "微距编织法线 · 掠射增厚 · 弹性拉扯与实时脱丝");
+
+            LinearLayout topRow = new LinearLayout(this);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView swBtn = StudioUiKit.chip(this, options.stockingOn ? "● 丝袜已穿戴" : "○ 穿上丝袜",
+                    options.stockingOn, StudioUiKit.ACCENT_ROSE);
+            swBtn.setOnClickListener(v -> {
+                options.stockingOn = !options.stockingOn;
+                if (options.stockingOn && options.stockingLeft < 0.08f && options.stockingRight < 0.08f) {
+                    options.stockingLeft = 0.98f;
+                    options.stockingRight = 0.98f;
                 }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.stockingOn ? "🧦 已穿戴光学丝袜" : "已褪下丝袜");
             });
-            addBottomMargin(sheetBody, flowSb, dp(4));
-
-            TextView sprLbl = addSectionLabel(sheetBody, String.format("落点范围：%.1f cm", options.liquidSpread * 100f));
-            SeekBar sprSb = new SeekBar(this);
-            sprSb.setMax(88);
-            sprSb.setProgress(Math.max(0, Math.min(88, Math.round((options.liquidSpread - 0.008f) * 1000f))));
-            sprSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidSpread = 0.008f + p * 0.001f;
-                    sprLbl.setText(String.format("落点范围：%.1f cm", options.liquidSpread * 100f));
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            TextView peelBtn = StudioUiKit.chip(this, "🤏 手动捏脱", false, StudioUiKit.ACCENT_CYAN);
+            peelBtn.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                setInteractMode(MODE_INTERACT);
+                setInteractSubMode(INTERACT_SUB_PEEL);
             });
-            addBottomMargin(sheetBody, sprSb, dp(4));
-
-            TextView visLbl = addSectionLabel(sheetBody, String.format("液体黏度：×%.1f（越高流动与浸透越慢）", options.liquidViscosity));
-            SeekBar visSb = new SeekBar(this);
-            visSb.setMax(70);
-            visSb.setProgress(Math.max(0, Math.min(70, Math.round((options.liquidViscosity - 1.0f) * 10f))));
-            visSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidViscosity = 1.0f + p * 0.1f;
-                    visLbl.setText(String.format("液体黏度：×%.1f（越高流动与浸透越慢）", options.liquidViscosity));
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            TextView tearModeBtn = StudioUiKit.chip(this, "✂️ 拉扯撕破", false, StudioUiKit.ACCENT_ROSE);
+            tearModeBtn.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                setInteractMode(MODE_INTERACT);
+                setInteractSubMode(INTERACT_SUB_TEAR);
             });
-            addBottomMargin(sheetBody, visSb, dp(4));
+            LinearLayout.LayoutParams tp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tp1.rightMargin = dp(5);
+            LinearLayout.LayoutParams tp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tp2.rightMargin = dp(5);
+            topRow.addView(swBtn, tp1);
+            topRow.addView(peelBtn, tp2);
+            topRow.addView(tearModeBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            addBottomMargin(stockCard, topRow, dp(6));
 
-            TextView stLbl = addSectionLabel(sheetBody, "表面张力：" + Math.round(options.liquidSurfaceTension * 100) + "%（越高液滴越聚拢）");
-            SeekBar stSb = new SeekBar(this);
-            stSb.setMax(120);
-            stSb.setProgress(Math.max(0, Math.min(120, Math.round((options.liquidSurfaceTension - 0.3f) * 100f))));
-            stSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidSurfaceTension = 0.3f + p * 0.01f;
-                    stLbl.setText("表面张力：" + Math.round(options.liquidSurfaceTension * 100) + "%（越高液滴越聚拢）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            HorizontalScrollView tHs = new HorizontalScrollView(this);
+            tHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout tearRow = new LinearLayout(this);
+            tearRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView tearP1 = StudioUiKit.chip(this, "⚡ 轻度战损", options.stockingTearPreset == 1, StudioUiKit.ACCENT_ROSE);
+            tearP1.setOnClickListener(v -> {
+                options.stockingOn = true;
+                options.stockingTearPreset = 1;
+                renderer.presetStockingTears(1);
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("⚡ 已应用轻度战损撕裂");
             });
-            addBottomMargin(sheetBody, stSb, dp(4));
-
-            TextView absLbl = addSectionLabel(sheetBody, String.format("浸透速度：×%.1f", options.liquidAbsorption));
-            SeekBar absSb = new SeekBar(this);
-            absSb.setMax(28);
-            absSb.setProgress(Math.max(0, Math.min(28, Math.round((options.liquidAbsorption - 0.2f) * 10f))));
-            absSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidAbsorption = 0.2f + p * 0.1f;
-                    absLbl.setText(String.format("浸透速度：×%.1f", options.liquidAbsorption));
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            TextView tearP2 = StudioUiKit.chip(this, "💥 深度撕裂", options.stockingTearPreset == 2, StudioUiKit.ACCENT_ROSE);
+            tearP2.setOnClickListener(v -> {
+                options.stockingOn = true;
+                options.stockingTearPreset = 2;
+                renderer.presetStockingTears(2);
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("💥 已应用双腿深度撕裂");
             });
-            addBottomMargin(sheetBody, absSb, dp(4));
-
-            TextView evpLbl = addSectionLabel(sheetBody, options.liquidEvaporation <= 0.01f
-                    ? "干燥速度：保持湿润" : String.format("干燥速度：×%.1f", options.liquidEvaporation));
-            SeekBar evpSb = new SeekBar(this);
-            evpSb.setMax(30);
-            evpSb.setProgress(Math.max(0, Math.min(30, Math.round(options.liquidEvaporation * 10f))));
-            evpSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidEvaporation = p * 0.1f;
-                    evpLbl.setText(p == 0 ? "干燥速度：保持湿润" : String.format("干燥速度：×%.1f", options.liquidEvaporation));
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            TextView tearFix = StudioUiKit.chip(this, "🧵 缝补复原", false, StudioUiKit.ACCENT_MINT);
+            tearFix.setOnClickListener(v -> {
+                options.stockingTearPreset = 0;
+                renderer.clearStockingTears();
+                ModelLibraryManager.saveOptions(this, options);
+                refreshSheetContent();
+                showFeedback("🧵 已缝补复原丝袜");
             });
-            addBottomMargin(sheetBody, evpSb, dp(4));
+            addRightMargin(tearRow, tearP1, dp(5));
+            addRightMargin(tearRow, tearP2, dp(5));
+            tearRow.addView(tearFix);
+            tHs.addView(tearRow);
+            addBottomMargin(stockCard, tHs, dp(8));
 
-            TextView opqLbl = addSectionLabel(sheetBody, "液体不透明度：" + Math.round(options.liquidOpacity * 100) + "%");
-            SeekBar opqSb = new SeekBar(this);
-            opqSb.setMax(100);
-            opqSb.setProgress(Math.max(0, Math.min(100, Math.round(options.liquidOpacity * 100f))));
-            opqSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.liquidOpacity = p / 100f;
-                    opqLbl.setText("液体不透明度：" + p + "%");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, opqSb, dp(8));
-
-            /* Quick Wear / Pull-Off Presets */
+            /* Quick Wear Height Presets */
             HorizontalScrollView qHs = new HorizontalScrollView(this);
             qHs.setHorizontalScrollBarEnabled(false);
             LinearLayout qRow = new LinearLayout(this);
             qRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] qLabels = {"全穿 (100%)", "大腿 (76%)", "过膝 (54%)", "脚踝 (18%)", "全脱 (0%)"};
+            String[] qLabels = {"全穿", "大腿", "过膝", "脚踝", "全脱"};
             float[] qLvls = {0.98f, 0.76f, 0.54f, 0.18f, 0.0f};
             for (int qi = 0; qi < qLabels.length; qi++) {
                 final float lvl = qLvls[qi];
                 final String ql = qLabels[qi];
-                TextView qc = makeChip(ql, 0xFF1A2540, 0xFFEAF2FF);
+                boolean near = Math.abs(options.stockingLeft - lvl) < 0.06f && Math.abs(options.stockingRight - lvl) < 0.06f;
+                TextView qc = StudioUiKit.chip(this, ql, near, StudioUiKit.ACCENT_ROSE);
                 qc.setOnClickListener(v -> {
                     options.stockingOn = lvl > 0.01f;
                     options.stockingLeft = lvl;
@@ -1257,39 +1291,35 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     refreshSheetContent();
                     showFeedback("🧦 丝袜停靠位置：" + ql);
                 });
-                qRow.addView(qc);
+                addRightMargin(qRow, qc, dp(5));
             }
             qHs.addView(qRow);
-            addBottomMargin(sheetBody, qHs, dp(8));
+            addBottomMargin(stockCard, qHs, dp(8));
 
-            /* 6 Color Presets */
-            addSectionLabel(sheetBody, "丝袜色系（含黑丝暖丝光 & 掠射增厚）");
+            /* 6 Fabric Color Swatches */
             HorizontalScrollView cHs = new HorizontalScrollView(this);
             cHs.setHorizontalScrollBarEnabled(false);
             LinearLayout cRow = new LinearLayout(this);
             cRow.setOrientation(LinearLayout.HORIZONTAL);
             String[] cNames = {"黑丝", "肉丝", "白丝", "灰丝", "咖啡", "紫丝"};
-            int[] cBgs = {0xFF1A1A22, 0xFFB88872, 0xFFCDD4E0, 0xFF565B6B, 0xFF5C3E30, 0xFF5B3588};
+            int[] cDots = {0xFF1F2430, 0xFFD9A68C, 0xFFF1F5F9, 0xFF7B8498, 0xFF7C523D, 0xFF8B5CF6};
             for (int ci = 0; ci < cNames.length; ci++) {
                 final int cIdx = ci;
-                boolean act = options.stockingColorIdx == ci;
-                TextView cc = makeChip((act ? "✓ " : "") + cNames[ci],
-                        act ? 0xFFC7337B : cBgs[ci],
-                        (ci == 2 && !act) ? 0xFF101828 : 0xFFFFFFFF);
+                LinearLayout cc = StudioUiKit.swatchChip(this, cNames[ci], cDots[ci],
+                        options.stockingColorIdx == ci, StudioUiKit.ACCENT_ROSE);
                 cc.setOnClickListener(v -> {
                     options.stockingOn = true;
                     options.stockingColorIdx = cIdx;
                     syncStockingToEngine(true);
                     refreshSheetContent();
-                    showFeedback("🧦 已切换为" + cNames[cIdx]);
+                    showFeedback("🧦 已切换色系：" + cNames[cIdx]);
                 });
-                cRow.addView(cc);
+                addRightMargin(cRow, cc, dp(5));
             }
             cHs.addView(cRow);
-            addBottomMargin(sheetBody, cHs, dp(8));
+            addBottomMargin(stockCard, cHs, dp(8));
 
-            /* 4 Weave / Style Presets */
-            addSectionLabel(sheetBody, "织物款式");
+            /* 4 Weave Styles */
             HorizontalScrollView sHs = new HorizontalScrollView(this);
             sHs.setHorizontalScrollBarEnabled(false);
             LinearLayout sRow = new LinearLayout(this);
@@ -1297,9 +1327,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             String[] sNames = {"连裤丝袜", "过膝蕾丝", "中筒竖纹", "菱形渔网"};
             for (int si = 0; si < sNames.length; si++) {
                 final int sIdx = si;
-                boolean act = options.stockingStyle == si;
-                TextView sc = makeChip((act ? "✓ " : "") + sNames[si],
-                        act ? 0xFF1F6FEB : 0xFF1A2540, 0xFFFFFFFF);
+                TextView sc = StudioUiKit.chip(this, sNames[si], options.stockingStyle == si, StudioUiKit.ACCENT_ROSE);
                 sc.setOnClickListener(v -> {
                     options.stockingOn = true;
                     options.stockingStyle = sIdx;
@@ -1314,43 +1342,43 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     refreshSheetContent();
                     showFeedback("🧦 已切换款式：" + sNames[sIdx]);
                 });
-                sRow.addView(sc);
+                addRightMargin(sRow, sc, dp(5));
             }
             sHs.addView(sRow);
-            addBottomMargin(sheetBody, sHs, dp(8));
+            addBottomMargin(stockCard, sHs, dp(10));
 
-            /* Denier Slider */
-            int dVal = Math.round(5 + options.stockingDenier * 115);
-            TextView dLbl = addSectionLabel(sheetBody, "丹尼尔厚度：" + dVal + "D（越低越透肉，越高越哑光）");
-            SeekBar dSb = new SeekBar(this);
-            dSb.setMax(100);
-            dSb.setProgress(Math.round(options.stockingDenier * 100f));
-            dSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingOn = true;
-                    options.stockingDenier = p / 100f;
-                    dLbl.setText("丹尼尔厚度：" + Math.round(5 + options.stockingDenier * 115) + "D（越低越透肉，越高越哑光）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, dSb, dp(8));
+            StudioUiKit.addStudioSlider(this, stockCard, "丹尼尔厚度（透肉 ↔ 哑光）", 100,
+                    Math.round(options.stockingDenier * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> Math.round(5 + (p / 100f) * 115) + "D",
+                    p -> { options.stockingOn = true; options.stockingDenier = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, stockCard, "左腿停靠高度", 100,
+                    Math.round(options.stockingLeft * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> p + "%",
+                    p -> { options.stockingOn = true; options.stockingLeft = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, stockCard, "右腿停靠高度", 100,
+                    Math.round(options.stockingRight * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> p + "%",
+                    p -> { options.stockingOn = true; options.stockingRight = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            addBottomMargin(sheetBody, stockCard, dp(10));
 
-            /* v2 Stocking Physics Lab Parameters (1:1 fabric-tear.vercel.app) */
-            addSectionLabel(sheetBody, "v2 丝袜物理参数（实时影响拉扯帐篷、回弹与撕裂）");
+            /* ================= Card 3: Fabric Physics & Garment Peel ================= */
+            LinearLayout physCard = StudioUiKit.sectionCard(this,
+                    "✦ 弹性织物物理 & 衣物半脱",
+                    "精细调节拉扯回弹、撕裂韧性与上衣裙摆悬停进度");
+
             LinearLayout physRow = new LinearLayout(this);
             physRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView wrkBtn = makeGridChip(options.stockingPullWrinkles ? "✓ 拉扯褶皱：开" : "○ 拉扯褶皱：关",
-                    options.stockingPullWrinkles ? 0xFF2B6CB0 : 0xFF233252, 0xFFFFFFFF);
+            TextView wrkBtn = StudioUiKit.chip(this, options.stockingPullWrinkles ? "✓ 拉扯褶皱" : "拉扯褶皱",
+                    options.stockingPullWrinkles, StudioUiKit.ACCENT_CYAN);
             wrkBtn.setOnClickListener(v -> {
                 options.stockingPullWrinkles = !options.stockingPullWrinkles;
                 syncStockingToEngine(true);
                 refreshSheetContent();
             });
-            physRow.addView(wrkBtn);
-            TextView rstPhysBtn = makeGridChip("恢复默认物理", 0xFF2A3B5E, 0xFFE2E8F0);
+            TextView rstPhysBtn = StudioUiKit.chip(this, "↺ 默认物理", false, StudioUiKit.ACCENT_CYAN);
             rstPhysBtn.setOnClickListener(v -> {
                 options.stockingStiffness = 0.50f;
                 options.stockingToughness = 0.50f;
@@ -1360,163 +1388,50 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.stockingPullWrinkles = true;
                 syncStockingToEngine(true);
                 refreshSheetContent();
-                showFeedback("已重置 v2 丝袜物理参数为默认");
+                showFeedback("✓ 已恢复默认丝袜物理参数");
             });
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.leftMargin = dp(8);
-            physRow.addView(rstPhysBtn, rlp);
-            addBottomMargin(sheetBody, physRow, dp(8));
+            addRightMargin(physRow, wrkBtn, dp(6));
+            physRow.addView(rstPhysBtn);
+            addBottomMargin(physCard, physRow, dp(8));
 
-            TextView stfLbl = addSectionLabel(sheetBody, "弹性回复：" + Math.round(options.stockingStiffness * 100) + "%");
-            SeekBar stfSb = new SeekBar(this);
-            stfSb.setMax(100);
-            stfSb.setProgress(Math.round(options.stockingStiffness * 100f));
-            stfSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingStiffness = p / 100f;
-                    stfLbl.setText("弹性回复：" + p + "%");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, stfSb, dp(4));
+            StudioUiKit.addStudioSlider(this, physCard, "弹性回复", 100,
+                    Math.round(options.stockingStiffness * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.stockingStiffness = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "韧性极限（越低越易撕破）", 100,
+                    Math.round(options.stockingToughness * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.stockingToughness = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "脱丝延展", 200,
+                    Math.round(options.stockingRunTendency * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.stockingRunTendency = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "织物预张力", 200,
+                    Math.round(options.stockingTension * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.stockingTension = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "肌肤贴合度", 100,
+                    Math.round(options.stockingAdhesion * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> { options.stockingAdhesion = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "上衣褪下进度", 100,
+                    Math.round(options.outerPeel * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> p + "%",
+                    p -> { options.outerPeel = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
+            StudioUiKit.addStudioSlider(this, physCard, "裙摆褪下进度", 100,
+                    Math.round(options.skirtPeel * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> p + "%",
+                    p -> { options.skirtPeel = p / 100f; syncStockingToEngine(false); },
+                    () -> syncStockingToEngine(true));
 
-            TextView tghLbl = addSectionLabel(sheetBody, "韧性极限：" + Math.round(options.stockingToughness * 100) + "%（越低越易撕破）");
-            SeekBar tghSb = new SeekBar(this);
-            tghSb.setMax(100);
-            tghSb.setProgress(Math.round(options.stockingToughness * 100f));
-            tghSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingToughness = p / 100f;
-                    tghLbl.setText("韧性极限：" + p + "%（越低越易撕破）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, tghSb, dp(4));
-
-            TextView runLbl = addSectionLabel(sheetBody, "脱丝倾向：" + Math.round(options.stockingRunTendency * 100) + "%");
-            SeekBar runSb = new SeekBar(this);
-            runSb.setMax(200);
-            runSb.setProgress(Math.round(options.stockingRunTendency * 100f));
-            runSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingRunTendency = p / 100f;
-                    runLbl.setText("脱丝倾向：" + p + "%");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, runSb, dp(4));
-
-            TextView tenLbl = addSectionLabel(sheetBody, "预张力：" + Math.round(options.stockingTension * 100) + "%");
-            SeekBar tenSb = new SeekBar(this);
-            tenSb.setMax(200);
-            tenSb.setProgress(Math.round(options.stockingTension * 100f));
-            tenSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingTension = p / 100f;
-                    tenLbl.setText("预张力：" + p + "%");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, tenSb, dp(4));
-
-            TextView adhLbl = addSectionLabel(sheetBody, "皮肤贴合度：" + Math.round(options.stockingAdhesion * 100) + "%");
-            SeekBar adhSb = new SeekBar(this);
-            adhSb.setMax(100);
-            adhSb.setProgress(Math.round(options.stockingAdhesion * 100f));
-            adhSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingAdhesion = p / 100f;
-                    adhLbl.setText("皮肤贴合度：" + p + "%");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, adhSb, dp(8));
-
-            /* Left & Right Independent Stop-Height Sliders */
-            TextView lLbl = addSectionLabel(sheetBody, "左腿停靠高度：" + Math.round(options.stockingLeft * 100) + "%（可停在腿部任意位置）");
-            SeekBar lSb = new SeekBar(this);
-            lSb.setMax(100);
-            lSb.setProgress(Math.round(options.stockingLeft * 100f));
-            lSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingOn = true;
-                    options.stockingLeft = p / 100f;
-                    lLbl.setText("左腿停靠高度：" + p + "%（可停在腿部任意位置）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, lSb, dp(6));
-
-            TextView rLbl = addSectionLabel(sheetBody, "右腿停靠高度：" + Math.round(options.stockingRight * 100) + "%（可停在腿部任意位置）");
-            SeekBar rSb = new SeekBar(this);
-            rSb.setMax(100);
-            rSb.setProgress(Math.round(options.stockingRight * 100f));
-            rSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.stockingOn = true;
-                    options.stockingRight = p / 100f;
-                    rLbl.setText("右腿停靠高度：" + p + "%（可停在腿部任意位置）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, rSb, dp(8));
-
-            /* Garment Continuous Peel Progress Sliders */
-            TextView oLbl = addSectionLabel(sheetBody, "上衣手动脱下进度：" + Math.round(options.outerPeel * 100) + "%（支持半脱悬停）");
-            SeekBar oSb = new SeekBar(this);
-            oSb.setMax(100);
-            oSb.setProgress(Math.round(options.outerPeel * 100f));
-            oSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.outerPeel = p / 100f;
-                    oLbl.setText("上衣手动脱下进度：" + p + "%（支持半脱悬停）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, oSb, dp(6));
-
-            TextView kLbl = addSectionLabel(sheetBody, "裙摆手动脱下进度：" + Math.round(options.skirtPeel * 100) + "%（支持半脱悬停）");
-            SeekBar kSb = new SeekBar(this);
-            kSb.setMax(100);
-            kSb.setProgress(Math.round(options.skirtPeel * 100f));
-            kSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.skirtPeel = p / 100f;
-                    kLbl.setText("裙摆手动脱下进度：" + p + "%（支持半脱悬停）");
-                    syncStockingToEngine(false);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
-            });
-            addBottomMargin(sheetBody, kSb, dp(8));
-
-            TextView rstWear = makeActionRowBtn("↺ 复原全部穿戴（丝袜100% · 上衣/裙摆归位）", 0xFF1F6FEB);
+            TextView rstWear = makeActionRowBtn("↺ 一键复原全部衣着与丝袜", StudioUiKit.ACCENT_CYAN_BG);
+            rstWear.setBackground(StudioUiKit.glassRect(this, StudioUiKit.ACCENT_CYAN_BG, StudioUiKit.ACCENT_CYAN_LINE, 12));
             rstWear.setOnClickListener(v -> {
                 options.outerPeel = 0f;
                 options.skirtPeel = 0f;
@@ -1528,9 +1443,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.resetParts();
                 syncStockingToEngine(true);
                 refreshSheetContent();
-                showFeedback("✓ 已复原全部服装与丝袜状态");
+                showFeedback("✓ 已复原全部衣着与丝袜");
             });
-            sheetBody.addView(rstWear);
+            physCard.addView(rstWear);
+            sheetBody.addView(physCard);
         } else if (activeSheet == SHEET_DETAIL) {
             sheetTitle.setText("🎭 面部 · 🖐 手指 · 🦶 脚趾 精调工坊");
             detailStudio.build(this, sheetBody, renderer, new DetailStudioBuilder.HostCallback() {
@@ -1549,57 +1465,71 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 }
             });
         } else if (activeSheet == SHEET_SETTINGS) {
-            sheetTitle.setText("镜头 · 2K 画质 · 壁纸同步");
+            sheetTitle.setText("⚙ 镜头 · 画质 · 桌面同步");
 
-            /* Primary CTA: Root Full Home + Lockscreen Direct Apply (bypasses Honor MagicOS picker restrictions) */
-            TextView wpRootBtn = makeActionRowBtn("⚡ Root 一键全桌面 + 锁屏直设 (绕过荣耀限制)", 0xFF0FA968);
-            wpRootBtn.setOnClickListener(v -> applyRootFullWallpaper());
-            sheetBody.addView(wpRootBtn);
-
-            /* Repair CTA: Clear stale FLAG_LOCK static wallpaper & MagicOS blur cache residue */
-            TextView repairLockBtn = makeActionRowBtn("🧹 修复/清除锁屏残留底图 (消除旧静态图缓存)", 0xFF8C4A1C);
-            repairLockBtn.setOnClickListener(v -> confirmAndRepairLockStaticResidue());
-            sheetBody.addView(repairLockBtn);
-
-            LinearLayout wpSubRow = new LinearLayout(this);
-            wpSubRow.setOrientation(LinearLayout.HORIZONTAL);
-            TextView sysPickBtn = makeGridChip("📱 系统预览", 0xFF162440, 0xFFDCEBFF);
-            sysPickBtn.setOnClickListener(v -> launchLiveWallpaperPicker());
-            TextView diagBtn = makeGridChip("🔧 Root诊断", 0xFF2A2618, 0xFFFFE4A8);
-            diagBtn.setOnClickListener(v -> showRootWallpaperDiagnostics());
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            lp1.rightMargin = dp(5);
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            wpSubRow.addView(sysPickBtn, lp1);
-            wpSubRow.addView(diagBtn, lp2);
-            addBottomMargin(sheetBody, wpSubRow, dp(8));
-
-            /* Camera preset row */
+            /* Card 1: Unrestricted 360 Camera Angles */
+            LinearLayout camCard = StudioUiKit.sectionCard(this,
+                    "📷 无极自由镜头",
+                    "支持 360° 全方向环绕、双指世界支点平移与微距缩放");
+            HorizontalScrollView camHs = new HorizontalScrollView(this);
+            camHs.setHorizontalScrollBarEnabled(false);
             LinearLayout camRow = new LinearLayout(this);
             camRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] cams = { "全身", "半身", "特写", "背面" };
+            String[] cams = { "正面全景", "半身", "面部特写", "背面", "右侧面", "俯视", "仰视" };
             for (int i = 0; i < cams.length; i++) {
                 final int ci = i;
-                TextView c = makeGridChip(cams[i], 0xFF162440, 0xFFDCEBFF);
+                TextView c = StudioUiKit.chip(this, cams[i], !options.hasCustomCam && options.camPreset == ci, StudioUiKit.ACCENT_CYAN);
                 c.setOnClickListener(v -> {
                     options.camPreset = ci;
                     options.hasCustomCam = false;
                     ModelLibraryManager.saveOptions(this, options);
                     renderer.preset(ci);
+                    refreshSheetContent();
+                    showFeedback("📷 镜头：" + cams[ci]);
                 });
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                if (i < 3) lp.rightMargin = dp(5);
-                camRow.addView(c, lp);
+                addRightMargin(camRow, c, dp(5));
             }
-            addBottomMargin(sheetBody, camRow, dp(8));
+            camHs.addView(camRow);
+            camCard.addView(camHs);
+            addBottomMargin(sheetBody, camCard, dp(8));
 
-            /* Quality 3-tier selector */
+            /* Card 2: Wallpaper Sync */
+            LinearLayout wpCard = StudioUiKit.sectionCard(this,
+                    "⚡ 动态壁纸同步",
+                    "将当前模型、服装、丝液与镜头同步至桌面及锁屏");
+            TextView wpRootBtn = makeActionRowBtn("⚡ Root 一键全桌面 + 锁屏直设", StudioUiKit.ACCENT_MINT_BG);
+            wpRootBtn.setBackground(StudioUiKit.glassRect(this, StudioUiKit.ACCENT_MINT_BG, 0x8834D399, 12));
+            wpRootBtn.setOnClickListener(v -> applyRootFullWallpaper());
+            wpCard.addView(wpRootBtn);
+
+            TextView repairLockBtn = makeActionRowBtn("🧹 清除锁屏旧静态底图残留", StudioUiKit.ACCENT_AMBER_BG);
+            repairLockBtn.setBackground(StudioUiKit.glassRect(this, StudioUiKit.ACCENT_AMBER_BG, 0x77FBBF24, 12));
+            repairLockBtn.setOnClickListener(v -> confirmAndRepairLockStaticResidue());
+            wpCard.addView(repairLockBtn);
+
+            LinearLayout wpSubRow = new LinearLayout(this);
+            wpSubRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView sysPickBtn = StudioUiKit.chip(this, "📱 系统预览", false, StudioUiKit.ACCENT_CYAN);
+            sysPickBtn.setOnClickListener(v -> launchLiveWallpaperPicker());
+            TextView diagBtn = StudioUiKit.chip(this, "🔧 Root诊断", false, StudioUiKit.ACCENT_AMBER);
+            diagBtn.setOnClickListener(v -> showRootWallpaperDiagnostics());
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp1.rightMargin = dp(6);
+            wpSubRow.addView(sysPickBtn, lp1);
+            wpSubRow.addView(diagBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            wpCard.addView(wpSubRow);
+            addBottomMargin(sheetBody, wpCard, dp(8));
+
+            /* Card 3: Render Quality & CAS Sharpening */
+            LinearLayout qCard = StudioUiKit.sectionCard(this,
+                    "✦ 渲染画质与细节锐化",
+                    "平衡性能、抗锯齿与二次元发丝锐度");
             LinearLayout qRow = new LinearLayout(this);
             qRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] qLabels = { "1080P省电", "2K锐清(推荐)", "极致4K影" };
+            String[] qLabels = { "1080P 省电", "2K 锐清", "4K 极致" };
             for (int i = 0; i < 3; i++) {
                 final int qi = i;
-                TextView qb = makeGridChip(qLabels[i], options.qualityLevel == i ? 0xFF1F6FEB : 0xFF162440, 0xFFFFFFFF);
+                TextView qb = StudioUiKit.chip(this, qLabels[i], options.qualityLevel == i, StudioUiKit.ACCENT_CYAN);
                 qb.setOnClickListener(v -> {
                     options.qualityLevel = qi;
                     ModelLibraryManager.saveOptions(this, options);
@@ -1610,33 +1540,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 if (i < 2) lp.rightMargin = dp(5);
                 qRow.addView(qb, lp);
             }
-            addBottomMargin(sheetBody, qRow, dp(8));
+            addBottomMargin(qCard, qRow, dp(8));
 
-            /* Live CAS Detail Sharpen Slider */
-            LinearLayout shRow = new LinearLayout(this);
-            shRow.setOrientation(LinearLayout.HORIZONTAL);
-            shRow.setGravity(Gravity.CENTER_VERTICAL);
-            TextView shLbl = new TextView(this);
-            shLbl.setText("细节锐化 " + Math.round(options.sharpen * 100) + "%");
-            shLbl.setTextColor(0xFFDCEBFF);
-            shLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            shRow.addView(shLbl, new LinearLayout.LayoutParams(dp(92), LinearLayout.LayoutParams.WRAP_CONTENT));
-            SeekBar shSb = new SeekBar(this);
-            shSb.setMax(100);
-            shSb.setProgress(Math.round(options.sharpen * 100));
-            shSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                    if (!fromUser) return;
-                    options.sharpen = p / 100f;
-                    shLbl.setText("细节锐化 " + p + "%");
-                    ModelLibraryManager.saveOptions(MainActivity.this, options);
-                    renderer.requestUpdateOptions(options);
-                }
-                @Override public void onStartTrackingTouch(SeekBar sb) {}
-                @Override public void onStopTrackingTouch(SeekBar sb) {}
-            });
-            shRow.addView(shSb, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            addBottomMargin(sheetBody, shRow, dp(8));
+            StudioUiKit.addStudioSlider(this, qCard, "CAS 细节锐化", 100,
+                    Math.round(options.sharpen * 100), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> {
+                        options.sharpen = p / 100f;
+                        renderer.requestUpdateOptions(options);
+                    },
+                    () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
+            addBottomMargin(sheetBody, qCard, dp(8));
 
             /* Toggle chips grid */
             addSettingToggleRow(
@@ -2300,28 +2214,36 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView makeSegBtn(String text, boolean active) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tv.setPadding(dp(12), dp(6), dp(12), dp(6));
+        tv.setSingleLine(true);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        tv.setPadding(dp(13), dp(6), dp(13), dp(6));
         styleSegBtn(tv, active);
         return tv;
     }
 
     private void styleSegBtn(TextView tv, boolean active) {
-        tv.setTextColor(active ? 0xFFFFFFFF : 0xFF9AB0D4);
-        tv.setBackground(active ? pillBg(0xFF1F6FEB, 0x55FFFFFF, dp(14)) : null);
+        tv.setTextColor(active ? 0xFFFFFFFF : StudioUiKit.TEXT_SECONDARY);
+        tv.setTypeface(active ? android.graphics.Typeface.DEFAULT_BOLD : android.graphics.Typeface.DEFAULT);
+        tv.setBackground(active
+                ? StudioUiKit.glassRect(this, StudioUiKit.ACCENT_CYAN_BG, StudioUiKit.ACCENT_CYAN_LINE, 14)
+                : null);
     }
 
     private TextView makeActionRowBtn(String text, int bg) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextColor(StudioUiKit.TEXT_PRIMARY);
         tv.setGravity(Gravity.CENTER);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         tv.setPadding(dp(10), dp(10), dp(10), dp(10));
-        tv.setBackground(pillBg(bg, 0x44FFFFFF, dp(12)));
+        int fill = (bg == StudioUiKit.GLASS_PILL_IDLE || (bg >>> 24) < 0x80)
+                ? bg : ((bg & 0x00FFFFFF) | 0x38000000);
+        int stroke = (bg == StudioUiKit.GLASS_PILL_IDLE)
+                ? StudioUiKit.HAIRLINE : ((bg & 0x00FFFFFF) | 0x80000000);
+        tv.setBackground(StudioUiKit.glassRect(this, fill, stroke, 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(7);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -2332,9 +2254,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         tv.setTextColor(fg);
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tv.setPadding(dp(8), dp(9), dp(8), dp(9));
-        tv.setBackground(pillBg(bg, 0x3366C2FF, dp(11)));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f);
+        tv.setPadding(dp(8), dp(8), dp(8), dp(8));
+        boolean isIdleDark = (bg == 0xFF162440 || bg == 0xFF1C2942 || bg == 0xFF1A2540 || bg == 0xFF233252 || bg == StudioUiKit.GLASS_PILL_IDLE);
+        tv.setBackground(StudioUiKit.glassRect(this,
+                isIdleDark ? StudioUiKit.GLASS_PILL_IDLE : ((bg & 0x00FFFFFF) | 0x44000000),
+                isIdleDark ? StudioUiKit.HAIRLINE : ((bg & 0x00FFFFFF) | 0x88000000),
+                12));
         return tv;
     }
 
@@ -2342,9 +2268,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(fg);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setSingleLine(true);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         tv.setPadding(dp(10), dp(6), dp(10), dp(6));
-        tv.setBackground(pillBg(bg, 0x3366C2FF, dp(13)));
+        boolean isIdleDark = (bg == 0xFF162440 || bg == 0xFF1C2942 || bg == 0xFF1A2540 || bg == 0xFF28375E || bg == 0xFF233252);
+        tv.setBackground(StudioUiKit.glassRect(this,
+                isIdleDark ? StudioUiKit.GLASS_PILL_IDLE : ((bg & 0x00FFFFFF) | 0x40000000),
+                isIdleDark ? StudioUiKit.HAIRLINE : ((bg & 0x00FFFFFF) | 0x88000000),
+                15));
         return tv;
     }
 
@@ -2365,8 +2296,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView addSectionLabel(LinearLayout col, String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(0xFFB5C7E8);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setTextColor(StudioUiKit.TEXT_SECONDARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         addBottomMargin(col, tv, dp(4));
         return tv;
     }
@@ -2382,7 +2313,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(fill);
         gd.setCornerRadius(radiusPx);
-        gd.setStroke(dp(1), stroke);
+        gd.setStroke(Math.max(1, dp(1)), stroke);
         return gd;
     }
 

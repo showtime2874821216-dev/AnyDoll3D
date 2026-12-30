@@ -658,32 +658,47 @@ int draw_orbit_fit(const BodyPack *pk, const BodyFrame *fr, double aspect, DrawO
     return 0;
 }
 
-void draw_orbit_reset(DrawOrbit *o) { o->yaw = o->pitch = o->zoom = o->pan[0] = o->pan[1] = 0.0f; }
+void draw_orbit_reset(DrawOrbit *o) {
+    o->yaw = o->pitch = o->zoom = o->pan[0] = o->pan[1] = 0.0f;
+    o->pan_world[0] = o->pan_world[1] = o->pan_world[2] = 0.0f;
+    o->pan_world_active = 0;
+}
 
 int draw_view_orbit(const BodyPack *pk, const DrawOrbit *o, double aspect, DrawView *v) {
     int il = body_find_attach(pk, "ZZZ_KeyLight");
     memset(v, 0, sizeof *v);
     if (aspect <= 0.0) return -1;
     double th = orbit_tan_half(pk, aspect);
-    double z = r_clampd(o->zoom, -0.8, 2.4), df = o->dist_full, dc = o->dist_face;
+    double z = r_clampd(o->zoom, -2.2, 4.0), df = o->dist_full, dc = o->dist_face;
     double dist = (df > 0.0 && dc > 0.0) ? df * pow(dc / df, z) : df;
-    if (dist < 0.05) dist = 0.05;
-    if (dist > 14.0) dist = 14.0;
-    /* Only bias pivot slightly toward face for preset zooms when user has not manually panned away */
-    double pan_mag = hypot((double)o->pan[0], (double)o->pan[1]);
-    double face_w = r_clampd(z, 0.0, 1.0) * r_clampd(1.0 - pan_mag * 2.5, 0.0, 1.0);
-    double pv[3], p = r_clampd(o->pitch, -1.56, 1.56), yw = (double)o->base_yaw + o->yaw;
-    for (int i = 0; i < 3; i++) pv[i] = o->center[i] + (o->face[i] - o->center[i]) * face_w;
-    double b[3] = {cos(yw)*cos(p), sin(yw)*cos(p), sin(p)}, f[3] = {-b[0], -b[1], -b[2]};
-    double rt[3] = {-sin(yw), cos(yw), 0.0}, up[3] = {rt[1]*f[2], -rt[0]*f[2], rt[0]*f[1] - rt[1]*f[0]};
+    if (dist < 0.025) dist = 0.025;
+    if (dist > 30.0)  dist = 30.0;
+    /* Continuous gimbal-free 360-degree orthonormal spherical frame (no ±90 deg lock!) */
+    double p = (double)o->pitch, yw = (double)o->base_yaw + (double)o->yaw;
+    double cp = cos(p), sp = sin(p), cy = cos(yw), sy = sin(yw);
+    double b[3]  = { cy * cp, sy * cp, sp };
+    double rt[3] = { -sy, cy, 0.0 };
+    double up[3] = { -cy * sp, -sy * sp, cp };
+    /* True 3D world pivot when user pans freely; keep gentle face bias only for preset zoom with zero pan */
+    double pv[3];
+    if (o->pan_world_active) {
+        for (int i = 0; i < 3; i++) pv[i] = o->center[i] + o->pan_world[i];
+    } else {
+        double pan_mag = hypot((double)o->pan[0], (double)o->pan[1]);
+        double face_w = r_clampd(z, 0.0, 1.0) * r_clampd(1.0 - pan_mag * 2.5, 0.0, 1.0);
+        for (int i = 0; i < 3; i++) {
+            pv[i] = o->center[i] + (o->face[i] - o->center[i]) * face_w
+                  + rt[i] * o->pan[0] + up[i] * o->pan[1];
+        }
+    }
     float *M = v->cam;
     for (int i = 0; i < 3; i++) {
         M[i] = (float)rt[i]; M[4 + i] = (float)up[i]; M[8 + i] = (float)b[i];
-        M[12 + i] = (float)(pv[i] + b[i]*dist + rt[i]*o->pan[0] + up[i]*o->pan[1]);
+        M[12 + i] = (float)(pv[i] + b[i] * dist);
     }
     M[15] = 1.0f;
     v->tan_half_y = (float)th;
-    v->clip_near = 0.015f; /* Ultra-close near clip so arbitrary close-up angles never clip prematurely */
+    v->clip_near = 0.008f; /* Macro close-up without near-plane clipping */
     float L[3];
     if (il >= 0) {
         const float *Ll = pk->attach[il].local;

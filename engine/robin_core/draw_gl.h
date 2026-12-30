@@ -55,6 +55,7 @@ void draw_gl_set_stocking_pull(DrawGL *d, const float anchor_rest[3], float tent
 void draw_gl_set_stocking_wet_tex(DrawGL *d, int w, int h, const uint8_t *rgba, int active);
 void draw_gl_set_stocking_liquid(DrawGL *d, float r, float g, float b, float opacity);
 void draw_gl_set_liquid_particles(DrawGL *d, int count, const float *pts_8f);
+void draw_gl_set_fluid_ubo(DrawGL *d, const float *ubo_776f);
 int  draw_gl_pick_stocking_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
                                    float out_world[3], float out_wnrm[3],
                                    float out_rest[3], float out_rnrm[3]);

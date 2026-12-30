@@ -590,6 +590,51 @@ int main(void) {
         printf("  OK: Universal VRM 0.x & PMX 2.0 fluid simulation PASSED\n");
     }
 
+    /* 7. Test v3.9.98 Unrestricted 360° Free Camera, 7 Presets, Open-Mouth & 3D Outer-Skirt Fluid */
+    {
+        printf("[7/7] Testing v3.9.98 Unrestricted 360° Camera, 7 Presets & 3D Analytical Fluid...\n");
+        /* 7a. Universal 360-degree unrestricted pitch & world-space pivot pan + 7 presets */
+        assert(anydoll_load_demo(e, err, sizeof err) == 0);
+        anydoll_gl_resize(e, 1080, 1920);
+        anydoll_set_camera(e, 0.5f, 2.35f, 3.2f, 0.8f, -0.6f);
+        anydoll_get_camera(e, cam);
+        assert(fabsf(cam[1] - 2.35f) < 1e-4f); /* Pitch > 90 deg preserved without clamp! */
+        assert(fabsf(cam[2] - 3.2f) < 1e-4f);
+        for (int p = 0; p < 7; p++) {
+            anydoll_preset(e, p);
+            anydoll_get_camera(e, cam);
+            assert(isfinite(cam[0]) && isfinite(cam[1]) && isfinite(cam[2]));
+        }
+        anydoll_pan(e, 120.0f, -80.0f);
+        anydoll_orbit(e, 240.0f, 320.0f);
+        anydoll_get_camera(e, cam);
+        assert(isfinite(cam[0]) && isfinite(cam[1]) && isfinite(cam[3]) && isfinite(cam[4]));
+
+        /* 7b. Real Robin 360-degree camera + 7 presets + Open-Mouth & Outer-Skirt 3D fluid */
+        if (chk) {
+            assert(anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) == 0);
+            anydoll_set_camera(e, 0.0f, 2.40f, 2.80f, 0.4f, -0.3f);
+            anydoll_get_camera(e, cam);
+            assert(fabsf(cam[1] - 2.40f) < 1e-4f);
+            for (int p = 0; p < 7; p++) {
+                anydoll_preset(e, p);
+                anydoll_get_camera(e, cam);
+                assert(isfinite(cam[0]) && isfinite(cam[1]) && isfinite(cam[2]));
+            }
+            /* Open mouth & splash head/face + outer skirt */
+            anydoll_set_manual_expr(e, UNI_E_AA, 0.95f);
+            anydoll_stocking_dry_all(e);
+            anydoll_stocking_splash_at(e, 0.50f, 0.08f); /* Head/Face/Open-Mouth splash */
+            anydoll_stocking_splash_demo(e);
+            for (int f = 0; f < 40; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            assert(anydoll_stocking_active_drops(e) > 8);
+            assert(anydoll_stocking_wet_ml(e) > 0.3f);
+            anydoll_reset_manual_expr(e);
+            anydoll_stocking_dry_all(e);
+        }
+        printf("  OK: v3.9.98 Unrestricted 360° Camera + 7 Presets + 3D Fluid PASSED\n");
+    }
+
     anydoll_destroy(e);
     printf("ALL C11 ENGINE TESTS PASSED!\n");
     return 0;

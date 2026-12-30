@@ -135,6 +135,7 @@ struct AnyDollEngine {
     int      stocking_pull_wrinkles;
     StockingLab stocking_lab;
     uint32_t stocking_lab_uploaded_ver;
+    uint32_t stocking_lab_ubo_ver;
     int      sp_grabbing;
     int      sp_active;
     int      sp_tear_idx;
@@ -689,6 +690,47 @@ static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
     }
 }
 
+static void sync_fluid_scene_state(AnyDollEngine *e) {
+    if (!e) return;
+    int skirt_on = 0;
+    float mouth_open = 0.0f;
+    float mouth_pos[3] = { 0.0f, 1.385f, 0.095f };
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        skirt_on = (!e->robin_skirt_hidden && !e->robin_clothes_hidden) ? 1 : 0;
+        const float *ex = e->robin_expr;
+        float mo = ex[UNI_E_AA];
+        if (ex[UNI_E_OH] > mo) mo = ex[UNI_E_OH];
+        if (ex[UNI_E_OU] > mo) mo = ex[UNI_E_OU];
+        if (ex[UNI_E_MTH_SHOUT] > mo) mo = ex[UNI_E_MTH_SHOUT];
+        if (ex[UNI_E_MTH_LAUGH] * 0.72f > mo) mo = ex[UNI_E_MTH_LAUGH] * 0.72f;
+        if (ex[UNI_E_SURPRISED] * 0.85f > mo) mo = ex[UNI_E_SURPRISED] * 0.85f;
+        if (e->robin_app.mouth_on) mo = fmaxf(mo, 0.55f);
+        mouth_open = um_clampf(mo, 0.0f, 1.0f);
+        int hb = e->robin_app.phys.head.head_bone;
+        if (hb >= 0 && (uint32_t)hb < e->robin_pk.n_bones && e->robin_app.fr.deform) {
+            const float *M = e->robin_app.fr.deform + (size_t)hb * 16;
+            const float mp0[3] = { 0.0f, 1.385f, 0.095f };
+            mouth_pos[0] = M[0]*mp0[0] + M[4]*mp0[1] + M[8]*mp0[2]  + M[12];
+            mouth_pos[1] = M[1]*mp0[0] + M[5]*mp0[1] + M[9]*mp0[2]  + M[13];
+            mouth_pos[2] = M[2]*mp0[0] + M[6]*mp0[1] + M[10]*mp0[2] + M[14];
+        }
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        const float *me = e->uni_anim.manual_expr;
+        float mo = me[UNI_E_AA];
+        if (me[UNI_E_OH] > mo) mo = me[UNI_E_OH];
+        if (me[UNI_E_OU] > mo) mo = me[UNI_E_OU];
+        if (me[UNI_E_MTH_SHOUT] > mo) mo = me[UNI_E_MTH_SHOUT];
+        if (me[UNI_E_MTH_LAUGH] * 0.72f > mo) mo = me[UNI_E_MTH_LAUGH] * 0.72f;
+        if (me[UNI_E_SURPRISED] * 0.85f > mo) mo = me[UNI_E_SURPRISED] * 0.85f;
+        mouth_open = um_clampf(mo, 0.0f, 1.0f);
+        float hy = e->uni_model.head_y > 0.1f ? e->uni_model.head_y : (e->stocking_lab.bounds.y_top - 0.14f);
+        mouth_pos[0] = 0.0f;
+        mouth_pos[1] = hy - 0.055f;
+        mouth_pos[2] = 0.095f;
+    }
+    stocking_lab_set_scene_state(&e->stocking_lab, skirt_on, mouth_open, mouth_pos);
+}
+
 void anydoll_step_and_render(AnyDollEngine *e, double dt) {
     if (!e) return;
     if (!e->gl_ready) {
@@ -696,6 +738,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
             uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         }
+        sync_fluid_scene_state(e);
         if (!e->paused && (e->stocking_lab.active || e->stocking_lab.rain_enabled)) {
             stocking_lab_step(&e->stocking_lab, (float)(dt > 0.0 ? dt : (1.0 / 60.0)));
         }
@@ -782,6 +825,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         } else {
             draw_gl_set_stocking_pull(e->robin_gl, NULL, 0.0f, NULL, 0.0f, NULL);
         }
+        sync_fluid_scene_state(e);
         if (!e->paused && (e->stocking_lab.active || e->stocking_lab.rain_enabled)) {
             if (stocking_lab_step(&e->stocking_lab, (float)(dt > 0.0 ? dt : (1.0 / 60.0)))) {
                 e->robin_app.dirty = 1;
@@ -796,6 +840,12 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
             draw_gl_set_stocking_wet_tex(e->robin_gl, SLAB_W, SLAB_H,
                                          e->stocking_lab.rgba_tex, e->stocking_lab.active);
             e->stocking_lab_uploaded_ver = e->stocking_lab.tex_version;
+        }
+        if (e->stocking_lab_ubo_ver != e->stocking_lab.ubo_version) {
+            float ubo_buf[SLAB_UBO_FLOATS];
+            stocking_lab_pack_gpu_ubo(&e->stocking_lab, ubo_buf);
+            draw_gl_set_fluid_ubo(e->robin_gl, ubo_buf);
+            e->stocking_lab_ubo_ver = e->stocking_lab.ubo_version;
         }
         {
             float air_buf[SLAB_MAX_AIR * 8];
@@ -821,6 +871,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
             apply_custom_anim_frame(e, dt);
         }
         uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
+        sync_fluid_scene_state(e);
         if (!e->paused && (e->stocking_lab.active || e->stocking_lab.rain_enabled)) {
             stocking_lab_step(&e->stocking_lab, (float)(dt > 0.0 ? dt : (1.0 / 60.0)));
         }
@@ -835,6 +886,12 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
                                           e->stocking_lab.rgba_tex, e->stocking_lab.active);
                 e->stocking_lab_uploaded_ver = e->stocking_lab.tex_version;
             }
+            if (e->stocking_lab_ubo_ver != e->stocking_lab.ubo_version) {
+                float ubo_buf[SLAB_UBO_FLOATS];
+                stocking_lab_pack_gpu_ubo(&e->stocking_lab, ubo_buf);
+                uni_gl_set_fluid_ubo(e->uni_gl, ubo_buf);
+                e->stocking_lab_ubo_ver = e->stocking_lab.ubo_version;
+            }
             {
                 float air_buf[SLAB_MAX_AIR * 8];
                 int n_air = pack_liquid_air_particles(&e->stocking_lab, air_buf);
@@ -843,6 +900,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
             uni_gl_render(e->uni_gl, &e->uni_model, &e->uni_anim, &e->uni_cam);
         }
     } else if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && !e->robin_gl) {
+        sync_fluid_scene_state(e);
         if (!e->paused && (e->stocking_lab.active || e->stocking_lab.rain_enabled)) {
             stocking_lab_step(&e->stocking_lab, (float)(dt > 0.0 ? dt : (1.0 / 60.0)));
         }
@@ -902,8 +960,9 @@ void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_orbit_delta(&e->robin_app, dx_px, dy_px);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        e->uni_cam.yaw   = fmodf(e->uni_cam.yaw - dx_px * 0.0065f, 2.0f * (float)M_PI);
-        e->uni_cam.pitch = um_clampf(e->uni_cam.pitch + dy_px * 0.0055f, -1.55f, 1.55f);
+        float h_sign = (cosf(e->uni_cam.pitch) >= 0.0f) ? 1.0f : -1.0f;
+        e->uni_cam.yaw   = remainderf(e->uni_cam.yaw - h_sign * dx_px * 0.0065f, 2.0f * (float)M_PI);
+        e->uni_cam.pitch = remainderf(e->uni_cam.pitch + dy_px * 0.0055f, 2.0f * (float)M_PI);
     }
 }
 
@@ -912,12 +971,28 @@ void anydoll_pan(AnyDollEngine *e, float dx_px, float dy_px) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_pan_delta(&e->robin_app, dx_px, dy_px, e->height);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        float z = um_clampf(e->uni_cam.zoom, -0.8f, 2.4f);
-        float dist = e->uni_cam.dist_full * powf(fmaxf(e->uni_cam.dist_face / fmaxf(e->uni_cam.dist_full, 0.2f), 0.05f), z);
-        if (dist < 0.08f) dist = 0.08f;
+        float z = um_clampf(e->uni_cam.zoom, -2.2f, 4.0f);
+        float dist = e->uni_cam.dist_full * powf(fmaxf(e->uni_cam.dist_face / fmaxf(e->uni_cam.dist_full, 0.2f), 0.04f), z);
+        if (dist < 0.025f) dist = 0.025f;
         float scale = (dist * 0.62f) / (float)(e->height > 0 ? e->height : 1000);
-        e->uni_cam.pan[0] = um_clampf(e->uni_cam.pan[0] - dx_px * scale, -2.5f, 2.5f);
-        e->uni_cam.pan[1] = um_clampf(e->uni_cam.pan[1] + dy_px * scale, -2.5f, 2.5f);
+        float cp = cosf(e->uni_cam.pitch), sp = sinf(e->uni_cam.pitch);
+        float sy = sinf(e->uni_cam.yaw), cy = cosf(e->uni_cam.yaw);
+        float rt[3] = { cy, 0.0f, -sy };
+        float up[3] = { -sy * sp, cp, -cy * sp };
+        if (!e->uni_cam.pan_world_active) {
+            float pan_mag = sqrtf(e->uni_cam.pan[0]*e->uni_cam.pan[0] + e->uni_cam.pan[1]*e->uni_cam.pan[1]);
+            float face_w = um_clampf(z, 0.0f, 1.0f) * um_clampf(1.0f - pan_mag * 2.5f, 0.0f, 1.0f);
+            e->uni_cam.pan_world[0] = e->uni_cam.pan[0];
+            e->uni_cam.pan_world[1] = (e->uni_cam.face_y - e->uni_cam.center_y) * face_w + e->uni_cam.pan[1];
+            e->uni_cam.pan_world[2] = 0.0f;
+            e->uni_cam.pan_world_active = 1;
+        }
+        float sx = -dx_px * scale, sy_p = dy_px * scale;
+        for (int k = 0; k < 3; k++) {
+            e->uni_cam.pan_world[k] = um_clampf(e->uni_cam.pan_world[k] + rt[k] * sx + up[k] * sy_p, -20.0f, 20.0f);
+        }
+        e->uni_cam.pan[0] = um_clampf(e->uni_cam.pan[0] + sx, -20.0f, 20.0f);
+        e->uni_cam.pan[1] = um_clampf(e->uni_cam.pan[1] + sy_p, -20.0f, 20.0f);
     }
 }
 
@@ -926,7 +1001,7 @@ void anydoll_zoom(AnyDollEngine *e, float delta) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_zoom_delta(&e->robin_app, delta);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + delta * 0.08f, -0.8f, 2.4f);
+        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + delta * 0.08f, -2.2f, 4.0f);
     }
 }
 
@@ -960,17 +1035,19 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         e->robin_app.cam.easing = 0;
         e->robin_app.cam.o.yaw    = yaw;
-        e->robin_app.cam.o.pitch  = um_clampf(pitch, -1.56f, 1.56f);
-        e->robin_app.cam.o.zoom   = um_clampf(zoom, -0.8f, 2.4f);
-        e->robin_app.cam.o.pan[0] = um_clampf(pan_x, -2.5f, 2.5f);
-        e->robin_app.cam.o.pan[1] = um_clampf(pan_y, -2.5f, 2.5f);
+        e->robin_app.cam.o.pitch  = pitch;
+        e->robin_app.cam.o.zoom   = um_clampf(zoom, -2.2f, 4.0f);
+        e->robin_app.cam.o.pan[0] = um_clampf(pan_x, -20.0f, 20.0f);
+        e->robin_app.cam.o.pan[1] = um_clampf(pan_y, -20.0f, 20.0f);
+        e->robin_app.cam.o.pan_world_active = 0;
         e->robin_app.dirty = 1;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         e->uni_cam.yaw    = yaw;
-        e->uni_cam.pitch  = um_clampf(pitch, -1.55f, 1.55f);
-        e->uni_cam.zoom   = um_clampf(zoom, -0.8f, 2.4f);
-        e->uni_cam.pan[0] = um_clampf(pan_x, -2.5f, 2.5f);
-        e->uni_cam.pan[1] = um_clampf(pan_y, -2.5f, 2.5f);
+        e->uni_cam.pitch  = pitch;
+        e->uni_cam.zoom   = um_clampf(zoom, -2.2f, 4.0f);
+        e->uni_cam.pan[0] = um_clampf(pan_x, -20.0f, 20.0f);
+        e->uni_cam.pan[1] = um_clampf(pan_y, -20.0f, 20.0f);
+        e->uni_cam.pan_world_active = 0;
     }
 }
 
@@ -3109,23 +3186,26 @@ static int pick_universal_surface(const AnyDollEngine *e, float norm_x, float no
 
 int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
     if (!e) return 0;
+    sync_fluid_scene_state(e);
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         float ro[3], rd[3], world[3], wnrm[3], arm[3], rest[3], rnrm[3];
         build_robin_ray(e, norm_x, norm_y, ro, rd);
-        int picked = 0;
+        int picked = 0, hit_stock = 0, hit_zone = 0;
         if (e->robin_gl) {
             if (e->stocking_on && draw_gl_pick_stocking_surface(e->robin_gl, ro, rd, world, wnrm, rest, rnrm)) {
                 picked = 1;
+                hit_stock = 1;
             } else {
-                int zone = 0, is_st = 0;
-                if (draw_gl_pick_model_surface(e->robin_gl, ro, rd, world, wnrm, arm, rest, rnrm, &zone, &is_st)) {
+                int is_st = 0;
+                if (draw_gl_pick_model_surface(e->robin_gl, ro, rd, world, wnrm, arm, rest, rnrm, &hit_zone, &is_st)) {
                     picked = 1;
+                    hit_stock = is_st;
                 }
             }
         } else {
             /* Headless fallback for unit tests */
             rest[0] = (norm_x >= 0.5f ? 0.088f : -0.088f);
-            rest[1] = um_clampf(1.45f * (1.0f - norm_y), 0.12f, 1.35f);
+            rest[1] = um_clampf(1.45f * (1.0f - norm_y), 0.12f, 1.48f);
             rest[2] = 0.068f;
             memcpy(world, rest, 12);
             wnrm[0] = 0.0f; wnrm[1] = 0.1f; wnrm[2] = 1.0f;
@@ -3145,7 +3225,18 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
             A[8]*wnrm[0] + A[9]*wnrm[1] + A[10]*wnrm[2]
         };
         if (!e->robin_gl) { memcpy(arm_p, rest, 12); arm_n[0] = 0.0f; arm_n[1] = 0.1f; arm_n[2] = 1.0f; }
-        if (stocking_lab_splash_world(&e->stocking_lab, rest, arm_p, arm_n, 1.0f) > 0.0f) {
+        /* Classify exact surface layer: 0 = stocking/bare leg, 1 = outer dress/skirt/torso, 2 = head/face/mouth */
+        int layer = 1;
+        if (hit_zone == 1 || arm_p[1] >= 1.31f) {
+            layer = 2;
+        } else if (hit_stock) {
+            layer = 0;
+        } else if (arm_p[1] < 0.96f) {
+            if (!e->stocking_lab.skirt_on || arm_p[1] < 0.54f) layer = 0;
+            else layer = 1; /* Outer flared skirt panel */
+        }
+        const float *surf_p = (layer == 0) ? rest : arm_p;
+        if (stocking_lab_splash_surface(&e->stocking_lab, surf_p, arm_p, arm_n, layer, 1.0f) > 0.0f) {
             /* Subtle soft-body micro-tremor impulse where liquid impacts Robin (Z-up world) */
             float imp[3] = { -wnrm[0] * 0.24f, -wnrm[1] * 0.24f, -wnrm[2] * 0.24f - 0.14f };
             int sidx;
@@ -3157,7 +3248,7 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
             robin_phys_impulse_soft_world(&e->robin_app.phys, &e->robin_app.fr, sidx, imp);
             live_app_set_look(&e->robin_app, (norm_x - 0.5f) * 0.85f, (0.42f - norm_y) * 0.60f);
             e->robin_app.dirty = 1;
-            return (rest[0] >= 0.0f) ? 1 : 2;
+            return (surf_p[0] >= 0.0f) ? 1 : 2;
         }
         return 0;
     }
@@ -3178,6 +3269,7 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
 
 void anydoll_stocking_splash_demo(AnyDollEngine *e) {
     if (!e) return;
+    sync_fluid_scene_state(e);
     stocking_lab_splash_demo(&e->stocking_lab);
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
 }
@@ -3199,7 +3291,7 @@ void anydoll_set_stocking_liquid_modes(AnyDollEngine *e, int rain_enabled, int s
 }
 
 int anydoll_stocking_active_drops(const AnyDollEngine *e) {
-    return e ? (e->stocking_lab.n_active_drops + e->stocking_lab.n_active_air) : 0;
+    return e ? (e->stocking_lab.n_active_drops + e->stocking_lab.n_active_drops3d + e->stocking_lab.n_active_air) : 0;
 }
 
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {

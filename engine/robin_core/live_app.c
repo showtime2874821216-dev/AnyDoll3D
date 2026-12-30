@@ -288,7 +288,9 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
 }
 
 static void cam_put(LiveCam *c, const float x[5]) {
-    c->o.yaw = x[0]; c->o.pitch = r_clampf(x[1], -1.56f, 1.56f); c->o.zoom = r_clampf(x[2], -0.8f, 2.4f);
+    c->o.yaw = x[0];
+    c->o.pitch = x[1];
+    c->o.zoom = r_clampf(x[2], -2.2f, 4.0f);
     c->o.pan[0] = x[3]; c->o.pan[1] = x[4];
 }
 
@@ -304,12 +306,19 @@ static void cam_update_waist(LiveCam *c, double th, double aspect) {
 }
 
 static void cam_preset(LiveCam *c, double now, int which, double ease) {
+    c->o.pan_world[0] = c->o.pan_world[1] = c->o.pan_world[2] = 0.0f;
+    c->o.pan_world_active = 0;
     float cur[5] = { c->o.yaw, c->o.pitch, c->o.zoom, c->o.pan[0], c->o.pan[1] };
-    float zc = r_clampf(which == ROBIN_CAM_FACE ? 1.0f : which == ROBIN_CAM_WAIST ? c->zw : 0.0f, 0.0f, 1.0f);
-    float pan_y = (c->zw > 0.0f && c->zw < 1.0f)
-        ? (zc <= c->zw ? c->pw * zc / c->zw : c->pw * (1.0f - zc) / (1.0f - c->zw)) : 0.0f;
-    float to[5] = { which == ROBIN_CAM_BEHIND ? (float)M_PI : 0.0f, 0.0f, zc, 0.0f, pan_y };
+    float zc = 0.0f, ty = 0.0f, tp = 0.0f, pan_y = 0.0f;
+    if (which == ROBIN_CAM_FACE) { zc = 1.0f; }
+    else if (which == ROBIN_CAM_WAIST) { zc = r_clampf(c->zw, 0.0f, 1.0f); pan_y = (c->zw > 0.0f && c->zw < 1.0f) ? c->pw : 0.0f; }
+    else if (which == ROBIN_CAM_BEHIND) { ty = (float)M_PI; }
+    else if (which == 4) { ty = 1.5707963f; }                    /* Right side profile */
+    else if (which == 5) { tp = 1.15f; zc = 0.15f; }             /* High overhead top-down */
+    else if (which == 6) { tp = -0.82f; zc = 0.20f; }            /* Dramatic low-angle look-up */
+    float to[5] = { ty, tp, zc, 0.0f, pan_y };
     to[0] = cur[0] + (float)remainder(to[0] - cur[0], 2.0 * M_PI);
+    to[1] = cur[1] + (float)remainder(to[1] - cur[1], 2.0 * M_PI);
     if (ease <= 0.0) { cam_put(c, to); c->easing = 0; return; }
     memcpy(c->from, cur, sizeof cur); memcpy(c->to, to, sizeof to);
     c->t0 = now; c->dur = ease; c->easing = 1;
@@ -516,7 +525,11 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
         apply_direct_overlays(a, clamped);
     }
     a->repose = 0;
-    if (need_pose) { frame_finish(a->pk, &a->fr); app_skirt(a, motion_dt); }
+    if (need_pose) {
+        frame_finish(a->pk, &a->fr);
+        robin_phys_enforce_skirt_clearance(&a->phys, a->pk, &a->fr);
+        app_skirt(a, motion_dt);
+    }
     a->pose_dirty = need_pose;
     v.time = (float)a->t; a->view = v; a->dirty = 0;
     return 1;
@@ -525,32 +538,51 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
 void live_app_orbit_delta(LiveApp *a, float dx_px, float dy_px) {
     if (!a) return;
     a->cam.easing = 0;
-    a->cam.o.yaw = fmodf(a->cam.o.yaw - dx_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
-    a->cam.o.pitch = r_clampf(a->cam.o.pitch + dy_px * ORBIT_RAD_PER_PX, -1.56f, 1.56f);
+    /* Flip horizontal drag sign seamlessly when orbited upside-down (cos(pitch) < 0) */
+    float h_sign = (cosf(a->cam.o.pitch) >= 0.0f) ? 1.0f : -1.0f;
+    a->cam.o.yaw   = remainderf(a->cam.o.yaw - h_sign * dx_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
+    a->cam.o.pitch = remainderf(a->cam.o.pitch + dy_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
     a->dirty = 1;
 }
 
 void live_app_pan_delta(LiveApp *a, float dx_px, float dy_px, int viewport_h) {
     if (!a) return;
     DrawOrbit *o = &a->cam.o; a->cam.easing = 0;
-    float z = r_clampf(o->zoom, -0.8f, 2.4f);
+    float z = r_clampf(o->zoom, -2.2f, 4.0f);
     float dist = o->dist_full * powf(o->dist_face / fmaxf(o->dist_full, 0.2f), z);
-    if (dist < 0.08f) dist = 0.08f;
+    if (dist < 0.025f) dist = 0.025f;
     float mpp = 2.0f * dist * (a->th > 0.0f ? a->th : 0.2f) / (float)(viewport_h > 0 ? viewport_h : 1);
-    o->pan[0] = r_clampf(o->pan[0] - dx_px * mpp, -2.5f, 2.5f);
-    o->pan[1] = r_clampf(o->pan[1] + dy_px * mpp, -2.5f, 2.5f);
+    float p = o->pitch, yw = o->base_yaw + o->yaw;
+    float cp = cosf(p), sp = sinf(p), cy = cosf(yw), sy = sinf(yw);
+    float rt[3] = { -sy, cy, 0.0f };
+    float up[3] = { -cy * sp, -sy * sp, cp };
+    if (!o->pan_world_active) {
+        double pan_mag = hypot((double)o->pan[0], (double)o->pan[1]);
+        double face_w = r_clampd(z, 0.0, 1.0) * r_clampd(1.0 - pan_mag * 2.5, 0.0, 1.0);
+        for (int k = 0; k < 3; k++) {
+            o->pan_world[k] = (float)((o->face[k] - o->center[k]) * face_w)
+                            + rt[k] * o->pan[0] + up[k] * o->pan[1];
+        }
+        o->pan_world_active = 1;
+    }
+    float sx = -dx_px * mpp, sy_p = dy_px * mpp;
+    for (int k = 0; k < 3; k++) {
+        o->pan_world[k] = r_clampf(o->pan_world[k] + rt[k] * sx + up[k] * sy_p, -20.0f, 20.0f);
+    }
+    o->pan[0] = r_clampf(o->pan[0] + sx, -20.0f, 20.0f);
+    o->pan[1] = r_clampf(o->pan[1] + sy_p, -20.0f, 20.0f);
     a->dirty = 1;
 }
 
 void live_app_zoom_delta(LiveApp *a, float notches) {
     if (!a) return;
     a->cam.easing = 0;
-    a->cam.o.zoom = r_clampf(a->cam.o.zoom + notches * ZOOM_PER_NOTCH, -0.8f, 2.4f);
+    a->cam.o.zoom = r_clampf(a->cam.o.zoom + notches * ZOOM_PER_NOTCH, -2.2f, 4.0f);
     a->dirty = 1;
 }
 
 void live_app_preset(LiveApp *a, int p) {
-    if (!a || p < 0 || p > 3) return;
+    if (!a || p < 0 || p > 6) return;
     cam_preset(&a->cam, a->cam_t, p, CAM_EASE_S); a->dirty = 1;
 }
 
@@ -719,6 +751,8 @@ void live_app_repose_now(LiveApp *a) {
         live_place(a, &a->fr, 0);
     }
     apply_direct_overlays(a, 0.0);
+    frame_finish(a->pk, &a->fr);
+    robin_phys_enforce_skirt_clearance(&a->phys, a->pk, &a->fr);
 }
 
 void live_app_key(LiveApp *a, int key, int shift_down) {

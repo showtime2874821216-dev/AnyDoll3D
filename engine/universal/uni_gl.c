@@ -49,7 +49,7 @@ struct UniGL {
     float *dyn_vb;
 
     GLuint vao_mesh, vao_empty, vao_air;
-    GLuint vb_dyn, vb_uv, vb_rest, vb_air, ib;
+    GLuint vb_dyn, vb_uv, vb_rest, vb_air, ib, ubo_fluid;
     GLuint tex[UNI_MAX_TEX];
     GLuint tex_white, tex_wet;
     uint8_t mat_hidden[UNI_MAX_MAT];
@@ -80,25 +80,37 @@ static void set_err(char *err, size_t n, const char *msg) {
 
 void uni_cam_compute_vp(const UniCamera *cam, float aspect, float out_eye[3], float out_view[16], float out_vp[16]) {
     float asp = aspect > 0.1f ? aspect : 0.5625f;
-    float z = um_clampf(cam->zoom, -0.9f, 2.8f);
+    float z = um_clampf(cam->zoom, -2.2f, 4.0f);
     float dist = cam->dist_full * powf(fmaxf(cam->dist_face / fmaxf(cam->dist_full, 0.2f), 0.04f), z);
-    dist = um_clampf(dist, 0.02f, 16.0f);
-    float pan_mag = sqrtf(cam->pan[0]*cam->pan[0] + cam->pan[1]*cam->pan[1]);
-    float face_w = um_clampf(z, 0.0f, 1.0f) * um_clampf(1.0f - pan_mag * 2.5f, 0.0f, 1.0f);
-    float cy = cam->center_y + (cam->face_y - cam->center_y) * face_w;
-    float target[3] = { cam->pan[0], cy + cam->pan[1], 0.0f };
-    float pitch = um_clampf(cam->pitch, -1.56f, 1.56f);
-    float cp = cosf(pitch), sp = sinf(pitch);
+    dist = um_clampf(dist, 0.025f, 30.0f);
+    float cp = cosf(cam->pitch), sp = sinf(cam->pitch);
     float sy = sinf(cam->yaw), cyaw = cosf(cam->yaw);
-    float eye[3] = {
-        target[0] + dist * cp * sy,
-        target[1] + dist * sp,
-        target[2] + dist * cp * cyaw
-    };
-    float up[3] = {0.0f, 1.0f, 0.0f};
-    float view[16], proj[16];
-    um_m4_lookat(view, eye, target, up);
-    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, asp, 0.008f, 65.0f);
+    /* Gimbal-free continuous 360-degree orthonormal basis (Y-up world) */
+    float b[3]  = { sy * cp, sp, cyaw * cp };
+    float rt[3] = { cyaw, 0.0f, -sy };
+    float up[3] = { -sy * sp, cp, -cyaw * sp };
+    float target[3];
+    if (cam->pan_world_active) {
+        target[0] = cam->pan_world[0];
+        target[1] = cam->center_y + cam->pan_world[1];
+        target[2] = cam->pan_world[2];
+    } else {
+        float pan_mag = sqrtf(cam->pan[0]*cam->pan[0] + cam->pan[1]*cam->pan[1]);
+        float face_w = um_clampf(z, 0.0f, 1.0f) * um_clampf(1.0f - pan_mag * 2.5f, 0.0f, 1.0f);
+        float cy = cam->center_y + (cam->face_y - cam->center_y) * face_w;
+        target[0] = cam->pan[0];
+        target[1] = cy + cam->pan[1];
+        target[2] = 0.0f;
+    }
+    float eye[3] = { target[0] + dist * b[0], target[1] + dist * b[1], target[2] + dist * b[2] };
+    /* Direct view matrix from orthonormal (rt, up, b) — zero singularity at pitch = ±90 deg */
+    float view[16];
+    view[0]  = rt[0]; view[4]  = rt[1]; view[8]  = rt[2]; view[12] = -(rt[0]*eye[0] + rt[1]*eye[1] + rt[2]*eye[2]);
+    view[1]  = up[0]; view[5]  = up[1]; view[9]  = up[2]; view[13] = -(up[0]*eye[0] + up[1]*eye[1] + up[2]*eye[2]);
+    view[2]  = b[0];  view[6]  = b[1];  view[10] = b[2];  view[14] = -(b[0]*eye[0]  + b[1]*eye[1]  + b[2]*eye[2]);
+    view[3]  = 0.0f;  view[7]  = 0.0f;  view[11] = 0.0f;  view[15] = 1.0f;
+    float proj[16];
+    um_m4_perspective(proj, (cam->fov_deg > 10.0f ? cam->fov_deg : 34.0f) * (float)M_PI / 180.0f, asp, 0.008f, 90.0f);
     if (out_eye) memcpy(out_eye, eye, 12);
     if (out_view) memcpy(out_view, view, 64);
     if (out_vp) um_m4_mul(out_vp, proj, view);
@@ -305,6 +317,10 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->tn_liq   = glGetUniformLocation(g->prog_toon, "u_liquid_col");
     g->tn_wcfg  = glGetUniformLocation(g->prog_toon, "u_wet_cfg");
     g->tn_bnds  = glGetUniformLocation(g->prog_toon, "u_body_bounds");
+    {
+        GLuint bi = glGetUniformBlockIndex(g->prog_toon, "FluidDrops");
+        if (bi != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_toon, bi, 0);
+    }
     g->dr_vp    = glGetUniformLocation(g->prog_drop, "u_vp");
     g->dr_liq   = glGetUniformLocation(g->prog_drop, "u_liquid_col");
     g->ol_vp    = glGetUniformLocation(g->prog_outline, "u_vp");
@@ -334,6 +350,14 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glGenBuffers(1, &g->vb_uv);
     glGenBuffers(1, &g->vb_rest);
     glGenBuffers(1, &g->ib);
+    glGenBuffers(1, &g->ubo_fluid);
+    {
+        float zbuf[776];
+        memset(zbuf, 0, sizeof zbuf);
+        glBindBuffer(GL_UNIFORM_BUFFER, g->ubo_fluid);
+        glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(zbuf), zbuf, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    }
 
     glBindVertexArray(g->vao_mesh);
     glBindBuffer(GL_ARRAY_BUFFER, g->vb_dyn);
@@ -395,6 +419,7 @@ void uni_gl_destroy(UniGL *g) {
     if (g->vb_rest) glDeleteBuffers(1, &g->vb_rest);
     if (g->vb_air) glDeleteBuffers(1, &g->vb_air);
     if (g->ib) glDeleteBuffers(1, &g->ib);
+    if (g->ubo_fluid) glDeleteBuffers(1, &g->ubo_fluid);
     for (uint32_t i = 0; i < UNI_MAX_TEX; i++) if (g->tex[i]) glDeleteTextures(1, &g->tex[i]);
     if (g->tex_white) glDeleteTextures(1, &g->tex_white);
     if (g->tex_wet) glDeleteTextures(1, &g->tex_wet);
@@ -591,6 +616,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glBindTexture(GL_TEXTURE_2D, g->tex_wet ? g->tex_wet : g->tex_white);
 
     glUseProgram(g->prog_toon);
+    if (g->ubo_fluid) glBindBufferBase(GL_UNIFORM_BUFFER, 0, g->ubo_fluid);
     glUniformMatrix4fv(g->tn_vp, 1, GL_FALSE, vp);
     glUniformMatrix4fv(g->tn_lvp, 1, GL_FALSE, lvp);
     glUniform3fv(g->tn_cam, 1, eye);
@@ -794,6 +820,13 @@ void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) {
     memcpy(g->air_pts, pts_8f, (size_t)count * 8 * sizeof(float));
     g->air_count = count;
 }
+
+void uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f) {
+    if (!g || !g->ubo_fluid || !ubo_776f) return;
+    glBindBuffer(GL_UNIFORM_BUFFER, g->ubo_fluid);
+    glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(776 * sizeof(float)), ubo_776f);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+}
 #else
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen) {
     (void)m; (void)width; (void)height; set_err(err, errlen, "headless stub"); return NULL;
@@ -809,6 +842,7 @@ void uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, int 
 void uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity) { (void)g; (void)r; (void)g_col; (void)b; (void)opacity; }
 void uni_gl_set_liquid_bounds(UniGL *g, float yf, float yh, float yt, float lx0, float lx1) { (void)g; (void)yf; (void)yh; (void)yt; (void)lx0; (void)lx1; }
 void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) { (void)g; (void)count; (void)pts_8f; }
+void uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f) { (void)g; (void)ubo_776f; }
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) { (void)g; (void)m; (void)st; (void)cam; }
 #endif
 
@@ -835,8 +869,13 @@ void uni_cam_fit(UniCamera *c, const UniModel *m, float aspect) {
 void uni_cam_preset(UniCamera *c, int p) {
     if (!c) return;
     c->pan[0] = 0.0f; c->pan[1] = 0.0f;
-    if (p == 0) { c->yaw = 0.0f; c->pitch = 0.04f; c->zoom = 0.0f; }
-    else if (p == 1) { c->yaw = 0.0f; c->pitch = 0.02f; c->zoom = 0.48f; }
-    else if (p == 2) { c->yaw = 0.0f; c->pitch = 0.00f; c->zoom = 0.92f; }
-    else if (p == 3) { c->yaw = (float)M_PI; c->pitch = 0.05f; c->zoom = 0.0f; }
+    c->pan_world[0] = c->pan_world[1] = c->pan_world[2] = 0.0f;
+    c->pan_world_active = 0;
+    if (p == 0)      { c->yaw = 0.0f;         c->pitch = 0.04f;  c->zoom = 0.0f; }
+    else if (p == 1) { c->yaw = 0.0f;         c->pitch = 0.02f;  c->zoom = 0.48f; }
+    else if (p == 2) { c->yaw = 0.0f;         c->pitch = 0.00f;  c->zoom = 0.92f; }
+    else if (p == 3) { c->yaw = (float)M_PI;  c->pitch = 0.05f;  c->zoom = 0.0f; }
+    else if (p == 4) { c->yaw = 1.5707963f;   c->pitch = 0.02f;  c->zoom = 0.0f; }
+    else if (p == 5) { c->yaw = 0.0f;         c->pitch = 1.15f;  c->zoom = 0.15f; }
+    else if (p == 6) { c->yaw = 0.0f;         c->pitch = -0.82f; c->zoom = 0.20f; }
 }

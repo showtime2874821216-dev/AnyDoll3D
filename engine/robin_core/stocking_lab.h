@@ -34,13 +34,15 @@
 #include <string.h>
 
 enum {
-    SLAB_LEG_U     = 64,
-    SLAB_TORSO_U   = 128,
-    SLAB_W         = 256, /* 0..63 R-leg, 64..127 L-leg, 128..255 torso */
-    SLAB_H         = 128,
-    SLAB_N         = SLAB_W * SLAB_H,
-    SLAB_MAX_DROPS = 160,
-    SLAB_MAX_AIR   = 96
+    SLAB_LEG_U         = 64,
+    SLAB_TORSO_U       = 128,
+    SLAB_W             = 256, /* 0..63 R-leg, 64..127 L-leg, 128..255 seamless full-body outer (y_foot..y_top) */
+    SLAB_H             = 128,
+    SLAB_N             = SLAB_W * SLAB_H,
+    SLAB_MAX_DROPS     = 160,
+    SLAB_MAX_GPU_DROPS = 64,
+    SLAB_MAX_AIR       = 96,
+    SLAB_UBO_FLOATS    = (2 + SLAB_MAX_GPU_DROPS * 3) * 4 /* 776 floats = 3104 bytes std140 */
 };
 
 typedef struct StockingLabLiquidParams {
@@ -66,7 +68,7 @@ typedef struct SlabBodyBounds {
 
 typedef struct SlabDroplet {
     uint8_t active;
-    uint8_t region;        /* 0=Right leg, 1=Left leg, 2=Torso */
+    uint8_t region;        /* 0=Right leg, 1=Left leg, 2=Full-body outer */
     uint8_t pinned;        /* 1=pinned by contact-angle hysteresis */
     uint8_t _pad;
     float   u, v;          /* region UV: u in [0,1), v in [0,1] */
@@ -80,12 +82,30 @@ typedef struct SlabDroplet {
     float   age;           /* seconds */
 } SlabDroplet;
 
+/* Analytical 3D vector surface droplet evaluated per-pixel in GLES3 fragment shaders (infinite resolution!) */
+typedef struct SlabDrop3D {
+    uint8_t active;
+    uint8_t layer;         /* 0=leg/stocking, 1=outer dress/skirt/torso, 2=face/head/mouth */
+    uint8_t pinned;        /* 1=contact-angle hysteresis pinned */
+    uint8_t in_mouth;      /* 1=pooled inside/on open lower lip cavity */
+    float   pos[3];        /* exact 3D armature/rest Y-up surface position (m) */
+    float   nrm[3];        /* exact 3D outward surface normal (unit) */
+    float   vel[3];        /* tangential 3D surface velocity (m/s) */
+    float   tail_dir[3];   /* unit upward surface wake direction */
+    float   tail_len;      /* trailing wet rivulet length (m) [0..0.14] */
+    float   mass;          /* volume in mm^3 [0.8 .. 110.0] */
+    float   radius;        /* dome radius (m) [0.0022 .. 0.0145] */
+    float   stretch;       /* velocity teardrop elongation [1.0 .. 3.5] */
+    float   meander_ph;    /* organic meandering phase */
+    float   age;           /* seconds */
+} SlabDrop3D;
+
 typedef struct SlabAirDrop {
     uint8_t active;
     uint8_t kind;          /* 0=splash burst, 1=falling drip, 2=drizzle streak */
     uint8_t _pad[2];
-    float   pos[3];        /* world position (m) */
-    float   vel[3];        /* world velocity (m/s) */
+    float   pos[3];        /* armature Y-up position (m) */
+    float   vel[3];        /* armature Y-up velocity (m/s) */
     float   radius;        /* visual radius (m) */
     float   life;          /* remaining life (s) */
     float   max_life;      /* initial life (s) */
@@ -105,11 +125,17 @@ typedef struct StockingLab {
     float   tmp_f[SLAB_N];
     uint8_t rgba_tex[SLAB_N * 4];
     SlabDroplet drops[SLAB_MAX_DROPS];
+    SlabDrop3D  drops3d[SLAB_MAX_GPU_DROPS];
     SlabAirDrop air[SLAB_MAX_AIR];
     int     n_active_drops;
+    int     n_active_drops3d;
     int     n_active_air;
     int     rain_enabled;
     int     slow_mo;
+    int     skirt_on;      /* 1=outer dress/skirt active (flows down flared outer skirt cone to hem!) */
+    float   mouth_open;    /* live mouth opening [0..1] */
+    float   mouth_wetness; /* wet cavity/lower-lip gloss [0..1] */
+    float   mouth_pos[3];  /* live 3D mouth center in armature Y-up space */
     float   rain_accum;
     float   accum_dt;
     float   retained_ml;
@@ -118,6 +144,7 @@ typedef struct StockingLab {
     int     active;
     uint32_t rng_state;
     uint32_t tex_version;
+    uint32_t ubo_version;
 } StockingLab;
 
 static inline float slab_clampf(float v, float lo, float hi)
@@ -209,12 +236,12 @@ static inline int slab_region_cols(int region)
     return (region == 2) ? SLAB_TORSO_U : SLAB_LEG_U;
 }
 
-/* Maps rest-space point (rx, ry, rz) -> region (0=R leg, 1=L leg, 2=Torso), u in [0,1), v in [0,1) */
-static inline void slab_rest_to_surface_uv(const SlabBodyBounds *b, const float rest[3],
-                                           int *out_region, float *out_u, float *out_v)
+/* Maps rest-space point -> region (0=R leg, 1=L leg, 2=Full-body seamless outer y_foot..y_top) */
+static inline void slab_rest_to_surface_uv_layer(const SlabBodyBounds *b, const float rest[3], int force_outer,
+                                                 int *out_region, float *out_u, float *out_v)
 {
     float leg_h = fmaxf(b->y_hip - b->y_foot, 0.25f);
-    if (rest[1] <= b->y_hip) {
+    if (!force_outer && rest[1] <= b->y_hip) {
         int leg = (rest[0] >= 0.0f) ? 1 : 0;
         float sgn = leg ? 1.0f : -1.0f;
         float ry = slab_clampf(rest[1], b->y_foot, b->y_hip);
@@ -229,15 +256,20 @@ static inline void slab_rest_to_surface_uv(const SlabBodyBounds *b, const float 
         *out_u = u;
         *out_v = slab_clampf((ry - b->y_foot) / leg_h, 0.0f, 0.999f);
     } else {
-        float y_lo = b->y_hip - leg_h * 0.08f;
-        float th = fmaxf(b->y_top - y_lo, 0.30f);
+        float full_h = fmaxf(b->y_top - b->y_foot, 0.50f);
         float u = atan2f(rest[2], rest[0]) * 0.159154943f + 0.5f;
         if (u < 0.0f) u += 1.0f;
         if (u >= 1.0f) u -= 1.0f;
         *out_region = 2;
         *out_u = u;
-        *out_v = slab_clampf((rest[1] - y_lo) / th, 0.0f, 0.999f);
+        *out_v = slab_clampf((rest[1] - b->y_foot) / full_h, 0.0f, 0.999f);
     }
+}
+
+static inline void slab_rest_to_surface_uv(const SlabBodyBounds *b, const float rest[3],
+                                           int *out_region, float *out_u, float *out_v)
+{
+    slab_rest_to_surface_uv_layer(b, rest, 0, out_region, out_u, out_v);
 }
 
 /* Reconstructs approximate 3D surface point from (region, u, v) for ankle drips & drizzle particles */
@@ -255,11 +287,11 @@ static inline void slab_surface_uv_to_pos(const SlabBodyBounds *b, int region, f
         out_pos[1] = y;
         out_pos[2] = cz + sinf(ang) * r;
     } else {
-        float leg_h = fmaxf(b->y_hip - b->y_foot, 0.25f);
-        float y_lo = b->y_hip - leg_h * 0.08f;
-        float th = fmaxf(b->y_top - y_lo, 0.30f);
+        float full_h = fmaxf(b->y_top - b->y_foot, 0.50f);
+        float y = b->y_foot + slab_clampf(v, 0.0f, 1.0f) * full_h;
+        if (y < b->y_hip) r = fmaxf(r, 0.125f + (b->y_hip - y) * 0.52f); /* outer flared skirt cone */
         out_pos[0] = cosf(ang) * r;
-        out_pos[1] = y_lo + slab_clampf(v, 0.0f, 1.0f) * th;
+        out_pos[1] = y;
         out_pos[2] = sinf(ang) * r;
     }
 }
@@ -489,6 +521,19 @@ static void stocking_lab_set_bounds(StockingLab *lab, float y_foot, float y_hip,
     lab->bounds.use_robin_curve = use_robin_curve ? 1 : 0;
 }
 
+static void stocking_lab_set_scene_state(StockingLab *lab, int skirt_on,
+                                         float mouth_open, const float mouth_pos[3])
+{
+    if (!lab) return;
+    lab->skirt_on = skirt_on ? 1 : 0;
+    lab->mouth_open = slab_clampf(mouth_open, 0.0f, 1.0f);
+    if (mouth_pos) {
+        lab->mouth_pos[0] = mouth_pos[0];
+        lab->mouth_pos[1] = mouth_pos[1];
+        lab->mouth_pos[2] = mouth_pos[2];
+    }
+}
+
 static void stocking_lab_dry(StockingLab *lab)
 {
     if (!lab) return;
@@ -497,15 +542,19 @@ static void stocking_lab_dry(StockingLab *lab)
     memset(lab->sat, 0, sizeof(lab->sat));
     memset(lab->film, 0, sizeof(lab->film));
     memset(lab->drops, 0, sizeof(lab->drops));
+    memset(lab->drops3d, 0, sizeof(lab->drops3d));
     memset(lab->air, 0, sizeof(lab->air));
     lab->n_active_drops = 0;
+    lab->n_active_drops3d = 0;
     lab->n_active_air = 0;
+    lab->mouth_wetness = 0.0f;
     lab->accum_dt = 0.0f;
     lab->rain_accum = 0.0f;
     lab->retained_ml = 0.0f;
     lab->injected_ml = 0.0f;
     lab->evaporated_ml = 0.0f;
     lab->active = lab->rain_enabled ? 1 : 0;
+    lab->ubo_version++;
     stocking_lab_pack_texture(lab);
 }
 
@@ -523,8 +572,13 @@ static void stocking_lab_init(StockingLab *lab)
     lab->params.color[1]        = 1.0f;
     lab->params.color[2]        = 1.0f;
     lab->params.opacity         = 0.07f;
+    lab->skirt_on               = 1;
+    lab->mouth_pos[0]           = 0.0f;
+    lab->mouth_pos[1]           = 1.405f;
+    lab->mouth_pos[2]           = 0.095f;
     lab->rng_state              = 0x243F6A88u;
     stocking_lab_set_bounds(lab, 0.0f, 0.96f, 1.64f, 0.086f, 0.120f, 0.128f, 1);
+    lab->ubo_version = 1;
     stocking_lab_pack_texture(lab);
 }
 
@@ -554,22 +608,66 @@ static void stocking_lab_set_sim_modes(StockingLab *lab, int rain_enabled, int s
     if (lab->rain_enabled) lab->active = 1;
 }
 
-/* Full impact splash: deposits capillary+film footprint, spawns sliding/pinned surface beads & 3D airborne splash crown */
-static float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
-                                       const float world_pos[3], const float world_nrm[3],
-                                       float volume_mul)
+static inline void slab_spawn_drop3d(StockingLab *lab, uint8_t layer,
+                                     const float pos[3], const float nrm[3],
+                                     float mass, const float vel[3], uint8_t pinned)
+{
+    if (!lab) return;
+    int slot = -1;
+    float best_score = 1e9f;
+    for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) {
+        if (!lab->drops3d[i].active) { slot = i; break; }
+        /* Recycle oldest/smallest pinned bead when full */
+        float sc = lab->drops3d[i].mass - lab->drops3d[i].age * 1.4f + (lab->drops3d[i].pinned ? 0.0f : 6.0f);
+        if (sc < best_score) { best_score = sc; slot = i; }
+    }
+    if (slot < 0) return;
+    SlabDrop3D *d = &lab->drops3d[slot];
+    d->active = 1;
+    d->layer = layer;
+    d->pinned = pinned;
+    d->in_mouth = 0;
+    d->pos[0] = pos[0]; d->pos[1] = pos[1]; d->pos[2] = pos[2];
+    float nl = sqrtf(nrm[0]*nrm[0] + nrm[1]*nrm[1] + nrm[2]*nrm[2]);
+    if (nl > 1e-5f) { d->nrm[0] = nrm[0]/nl; d->nrm[1] = nrm[1]/nl; d->nrm[2] = nrm[2]/nl; }
+    else { d->nrm[0] = 0.0f; d->nrm[1] = 0.1f; d->nrm[2] = 1.0f; }
+    d->vel[0] = vel ? vel[0] : 0.0f;
+    d->vel[1] = vel ? vel[1] : 0.0f;
+    d->vel[2] = vel ? vel[2] : 0.0f;
+    /* Upward surface tangent vector for teardrop tail */
+    float uy = 1.0f - d->nrm[1] * d->nrm[1];
+    float ux = -d->nrm[0] * d->nrm[1], uz = -d->nrm[2] * d->nrm[1];
+    float ul = sqrtf(ux*ux + uy*uy + uz*uz);
+    if (ul > 0.08f) { d->tail_dir[0] = ux/ul; d->tail_dir[1] = uy/ul; d->tail_dir[2] = uz/ul; }
+    else { d->tail_dir[0] = 0.0f; d->tail_dir[1] = 1.0f; d->tail_dir[2] = 0.0f; }
+    d->tail_len = 0.0f;
+    d->mass = slab_clampf(mass, 0.8f, 110.0f);
+    d->radius = slab_clampf(slab_drop_radius_from_mass(d->mass, lab->params.surface_tension) * (layer == 2 ? 0.72f : 0.92f),
+                            0.0020f, layer == 2 ? 0.0095f : 0.0145f);
+    d->stretch = 1.0f;
+    d->meander_ph = slab_randf(lab) * 6.28318530f;
+    d->age = 0.0f;
+    lab->ubo_version++;
+}
+
+/* Layer-aware impact splash:
+ * surface_layer: 0 = leg/stocking, 1 = outer dress/skirt/torso, 2 = head/face/mouth */
+static float stocking_lab_splash_surface(StockingLab *lab, const float rest[3],
+                                         const float world_pos[3], const float world_nrm[3],
+                                         int surface_layer, float volume_mul)
 {
     if (!lab || !rest) return 0.0f;
     float vol = lab->params.flow * slab_clampf(volume_mul, 0.05f, 4.0f);
     if (vol <= 0.0f) return 0.0f;
 
+    int force_outer = (surface_layer >= 1) ? 1 : 0;
     int reg = 0;
     float u0 = 0.5f, v0 = 0.5f;
-    slab_rest_to_surface_uv(&lab->bounds, rest, &reg, &u0, &v0);
+    slab_rest_to_surface_uv_layer(&lab->bounds, rest, force_outer, &reg, &u0, &v0);
     int col0 = slab_region_col0(reg);
     int ncols = slab_region_cols(reg);
-    float rad = slab_clampf(lab->params.spread, 0.008f, 0.100f);
-    float reg_h = slab_region_height_m(&lab->bounds, reg);
+    float rad = slab_clampf(lab->params.spread, 0.008f, 0.100f) * (surface_layer == 2 ? 0.55f : 1.0f);
+    float reg_h = (reg == 2) ? fmaxf(lab->bounds.y_top - lab->bounds.y_foot, 0.50f) : slab_region_height_m(&lab->bounds, reg);
     float circ = 6.28318530f * slab_region_radius_m(&lab->bounds, reg, v0);
     float cell_h = reg_h / (float)SLAB_H;
     float cell_w = circ / (float)ncols;
@@ -701,11 +799,81 @@ static float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
         slab_spawn_air_drop(lab, 0, p0, v_air, ar, 0.42f + slab_randf(lab) * 0.38f);
     }
 
+    /* Spawn rich multi-scale infinite-resolution 3D analytical GPU surface droplets on hit tangent plane */
+    int n3d_run = (int)slab_clampf(4.0f + vol * 0.55f, 3.0f, 8.0f);
+    int n3d_sat = (int)slab_clampf(5.0f + vol * 0.70f, 4.0f, 10.0f);
+    float scatter_r = rad * (surface_layer == 2 ? 0.58f : 0.92f);
+    for (int k = 0; k < n3d_run; k++) {
+        float ang = (float)k * (6.28318530f / (float)n3d_run) + slab_randf(lab) * 0.9f;
+        float rr = scatter_r * (0.10f + slab_randf(lab) * 0.68f);
+        float ca = cosf(ang), sa = sinf(ang);
+        float dp[3] = {
+            rest[0] + (t1[0]*ca + t2[0]*sa) * rr,
+            rest[1] + (t1[1]*ca + t2[1]*sa) * rr,
+            rest[2] + (t1[2]*ca + t2[2]*sa) * rr
+        };
+        float m = (surface_layer == 2 ? 4.2f : 10.5f) + slab_randf(lab) * (surface_layer == 2 ? 7.5f : 15.0f);
+        float v0_3[3] = { 0.0f, -(0.025f + slab_randf(lab) * 0.045f) / powf(lab->params.viscosity, 0.55f), 0.0f };
+        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, wn, m, v0_3, 0);
+    }
+    for (int k = 0; k < n3d_sat; k++) {
+        float ang = slab_randf(lab) * 6.28318530f;
+        float rr = scatter_r * (0.30f + slab_randf(lab) * 1.15f);
+        float ca = cosf(ang), sa = sinf(ang);
+        float dp[3] = {
+            rest[0] + (t1[0]*ca + t2[0]*sa) * rr,
+            rest[1] + (t1[1]*ca + t2[1]*sa) * rr,
+            rest[2] + (t1[2]*ca + t2[2]*sa) * rr
+        };
+        float m = (surface_layer == 2 ? 1.0f : 1.8f) + slab_randf(lab) * 3.8f;
+        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, wn, m, NULL, 1);
+    }
+    /* Open-mouth splash cavity intake: wet inner mouth & lower lip immediately when splashed near open mouth */
+    if (surface_layer == 2 && lab->mouth_open > 0.12f) {
+        float dxm = rest[0] - lab->mouth_pos[0];
+        float dym = rest[1] - lab->mouth_pos[1];
+        float dzm = rest[2] - lab->mouth_pos[2];
+        if (dxm*dxm + dym*dym + dzm*dzm < 0.085f * 0.085f) {
+            lab->mouth_wetness = slab_clampf(lab->mouth_wetness + 0.55f * lab->mouth_open, 0.0f, 1.0f);
+            for (int lm = 0; lm < 2; lm++) {
+                float lip_p[3] = { lab->mouth_pos[0] + (lm == 0 ? -0.006f : 0.007f) + (slab_randf(lab) - 0.5f) * 0.006f,
+                                   lab->mouth_pos[1] - 0.007f - lm * 0.004f, lab->mouth_pos[2] + 0.004f };
+                float lip_n[3] = { 0.0f, -0.08f, 1.0f };
+                float lip_v[3] = { 0.0f, -(0.010f + 0.008f * lm) / powf(lab->params.viscosity, 0.6f), 0.0f };
+                slab_spawn_drop3d(lab, 2, lip_p, lip_n, 7.5f + lm * 3.0f, lip_v, 0);
+            }
+        }
+    }
+
     lab->injected_ml += vol;
     lab->retained_ml += deposited * 0.0012f + vol * 0.12f;
     lab->active = 1;
+    lab->ubo_version++;
     stocking_lab_pack_texture(lab);
     return deposited > 0.0f ? deposited : vol * 0.2f;
+}
+
+static float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
+                                       const float world_pos[3], const float world_nrm[3],
+                                       float volume_mul)
+{
+    if (!lab || !rest) return 0.0f;
+    float y_neck = lab->bounds.y_hip + (lab->bounds.y_top - lab->bounds.y_hip) * 0.56f;
+    int layer = 0;
+    if (rest[1] >= y_neck) {
+        layer = 2; /* Head / Face / Mouth */
+    } else if (rest[1] > lab->bounds.y_hip) {
+        layer = 1; /* Upper torso / bodice */
+    } else if (lab->skirt_on) {
+        float cx, cz;
+        int leg = (rest[0] >= 0.0f) ? 1 : 0;
+        slab_leg_center_xz_b(&lab->bounds, rest[1], &cx, &cz);
+        float dx = rest[0] - (leg ? cx : -cx), dz = rest[2] - cz;
+        float r_leg = sqrtf(dx*dx + dz*dz);
+        float y_hem = lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.54f;
+        if (rest[1] >= y_hem && r_leg > 0.105f) layer = 1; /* Outer flared skirt surface! */
+    }
+    return stocking_lab_splash_surface(lab, rest, world_pos, world_nrm, layer, volume_mul);
 }
 
 static inline float stocking_lab_splash(StockingLab *lab, const float rest[3], float volume_mul)
@@ -726,16 +894,21 @@ static void stocking_lab_splash_demo(StockingLab *lab)
     float lr = slab_region_radius_m(&lab->bounds, 1, 0.68f);
     float tr = lab->bounds.torso_r > 0.04f ? lab->bounds.torso_r : 0.12f;
 
-    const float p1[3] = {  lx + 0.008f, yf + lh * 0.68f, lr * 0.92f }; /* Left front thigh */
-    const float p2[3] = { -lx - 0.012f, yf + lh * 0.60f, lr * 0.85f }; /* Right front thigh */
-    const float p3[3] = {  lx + 0.014f, yf + lh * 0.36f, lr * 0.65f }; /* Left front calf */
-    const float p4[3] = { -0.025f,      yh + th * 0.36f, tr * 0.90f }; /* Upper torso / chest */
     const float n_fwd[3] = { 0.0f, 0.10f, 1.0f };
-    stocking_lab_splash_world(lab, p1, p1, n_fwd, 1.30f);
-    stocking_lab_splash_world(lab, p2, p2, n_fwd, 1.15f);
-    stocking_lab_splash_world(lab, p3, p3, n_fwd, 0.95f);
-    if (!lab->bounds.use_robin_curve) {
-        stocking_lab_splash_world(lab, p4, p4, n_fwd, 0.95f);
+    const float p1[3] = {  lx + 0.008f, yf + lh * 0.42f, lr * 0.85f }; /* Left shin/knee */
+    const float p2[3] = { -lx - 0.010f, yf + lh * 0.34f, lr * 0.78f }; /* Right shin */
+    const float p3[3] = { -0.025f,      yh + th * 0.24f, tr * 0.92f }; /* Upper chest / bodice -> flows onto outer skirt */
+    stocking_lab_splash_surface(lab, p1, p1, n_fwd, 0, 1.15f);
+    stocking_lab_splash_surface(lab, p2, p2, n_fwd, 0, 1.05f);
+    stocking_lab_splash_surface(lab, p3, p3, n_fwd, 1, 1.10f);
+    if (!lab->skirt_on) {
+        const float p_th[3] = { lx + 0.006f, yf + lh * 0.68f, lr * 0.92f };
+        stocking_lab_splash_surface(lab, p_th, p_th, n_fwd, 0, 1.15f);
+    } else {
+        /* Outer flared skirt front panel showcase */
+        const float p_sk[3] = { 0.045f, yf + lh * 0.80f, 0.205f };
+        const float n_sk[3] = { 0.18f, 0.36f, 0.91f };
+        stocking_lab_splash_surface(lab, p_sk, p_sk, n_sk, 1, 1.05f);
     }
 }
 
@@ -791,9 +964,18 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                 lab->absorbed[idx] = fminf(1.0f, lab->absorbed[idx] + 0.32f);
                 lab->free_film[idx] = fminf(cap_f, lab->free_film[idx] + 0.14f);
 
-                /* Small airborne rain streak above impact point */
+                /* Spawn matching 3D analytical surface bead + airborne rain streak */
                 float rp[3];
                 slab_surface_uv_to_pos(&lab->bounds, reg, u_r, v_r, rp);
+                float rn[3] = { rp[0], 0.14f, rp[2] };
+                if (reg < 2) {
+                    float cx_r, cz_r;
+                    slab_leg_center_xz_b(&lab->bounds, rp[1], &cx_r, &cz_r);
+                    rn[0] = rp[0] - (reg == 1 ? cx_r : -cx_r);
+                    rn[2] = rp[2] - cz_r;
+                }
+                uint8_t dlayer = (reg < 2) ? 0 : ((rp[1] > lab->bounds.y_hip + (lab->bounds.y_top - lab->bounds.y_hip) * 0.56f) ? 2 : 1);
+                slab_spawn_drop3d(lab, dlayer, rp, rn, m_r * 1.15f, NULL, m_r < 5.5f ? 1 : 0);
                 rp[1] += 0.18f + slab_randf(lab) * 0.22f;
                 float rv[3] = { (slab_randf(lab) - 0.5f) * 0.06f, -1.65f - slab_randf(lab) * 0.55f, (slab_randf(lab) - 0.5f) * 0.06f };
                 slab_spawn_air_drop(lab, 2, rp, rv, 0.0020f, 0.22f);
@@ -1032,6 +1214,202 @@ static int stocking_lab_step(StockingLab *lab, float dt)
             }
         }
 
+        /* 3b. Step 64 3D analytical surface droplets (Outer Skirt Cone / Head-Face-OpenMouth / Legs) */
+        int active_drops3d = 0;
+        {
+            float yf = lab->bounds.y_foot, yh = lab->bounds.y_hip, yt = lab->bounds.y_top;
+            float y_hem = yf + (yh - yf) * 0.54f;
+            float mx = lab->mouth_pos[0], my = lab->mouth_pos[1], mz = lab->mouth_pos[2];
+            float dry_d3 = evap > 1e-4f ? (Da * 0.025f * evap) : 0.0f;
+            if (evap > 1e-4f) lab->mouth_wetness = fmaxf(0.0f, lab->mouth_wetness - Da * 0.025f * evap);
+            for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) {
+                SlabDrop3D *d = &lab->drops3d[i];
+                if (!d->active) continue;
+                d->age += Da;
+                if (dry_d3 > 0.0f) {
+                    d->mass -= dry_d3 * 3.5f;
+                    if (d->mass < 0.45f) { d->active = 0; changed = 1; continue; }
+                }
+                float m_crit = (d->layer == 2 ? 2.6f : 3.6f) + 4.4f * st * (0.65f + 0.35f * slab_clampf(visc / 3.5f, 0.25f, 2.2f));
+                d->radius = slab_clampf(slab_drop_radius_from_mass(d->mass, st) * (d->layer == 2 ? 0.72f : 0.92f),
+                                        0.0020f, d->layer == 2 ? 0.0095f : 0.0145f);
+                if (d->pinned) {
+                    d->vel[0] = d->vel[1] = d->vel[2] = 0.0f;
+                    d->stretch += (1.0f - d->stretch) * fminf(Da * 10.0f, 1.0f);
+                    if (d->mass > m_crit) {
+                        d->pinned = 0;
+                        d->vel[1] = -0.020f / powf(visc, 0.55f);
+                    }
+                } else {
+                    /* Project gravity (0, -9.81, 0) onto droplet tangent plane */
+                    float gn = -9.81f * d->nrm[1];
+                    float gtx = -gn * d->nrm[0];
+                    float gty = -9.81f - gn * d->nrm[1];
+                    float gtz = -gn * d->nrm[2];
+                    float excess = slab_clampf(1.0f - (m_crit * 0.48f) / fmaxf(d->mass, 0.2f), -0.25f, 1.0f);
+                    float drag = (3.8f * powf(visc, 1.24f)) / fmaxf(d->radius * 100.0f, 0.22f);
+                    float vmax = (d->layer == 2 ? 0.34f : 0.56f) / powf(visc, 0.58f);
+                    /* Gentle organic horizontal meandering perpendicular to gravity & normal */
+                    float sx = d->nrm[2], sz = -d->nrm[0];
+                    float sl = hypotf(sx, sz);
+                    if (sl > 1e-4f) { sx /= sl; sz /= sl; } else { sx = 1.0f; sz = 0.0f; }
+                    float m_lat = sinf(d->pos[1] * 38.0f + d->meander_ph) * 0.36f;
+                    d->vel[0] += (gtx * excess + sx * m_lat - drag * d->vel[0]) * Da;
+                    d->vel[1] += (gty * excess - drag * d->vel[1]) * Da;
+                    d->vel[2] += (gtz * excess + sz * m_lat - drag * d->vel[2]) * Da;
+                    /* Remove normal component of velocity so drop slides strictly on surface */
+                    float vn = d->vel[0]*d->nrm[0] + d->vel[1]*d->nrm[1] + d->vel[2]*d->nrm[2];
+                    d->vel[0] -= vn * d->nrm[0];
+                    d->vel[1] -= vn * d->nrm[1];
+                    d->vel[2] -= vn * d->nrm[2];
+                    float spd = sqrtf(d->vel[0]*d->vel[0] + d->vel[1]*d->vel[1] + d->vel[2]*d->vel[2]);
+                    if (spd > vmax && spd > 1e-5f) {
+                        float sc = vmax / spd;
+                        d->vel[0] *= sc; d->vel[1] *= sc; d->vel[2] *= sc;
+                        spd = vmax;
+                    }
+                    d->pos[0] += d->vel[0] * Da;
+                    d->pos[1] += d->vel[1] * Da;
+                    d->pos[2] += d->vel[2] * Da;
+
+                    /* Surface-conformal geometry projection by layer: */
+                    if (d->layer == 1) {
+                        /* Outer body / dress / flared outer skirt cone (ZERO pass-through to inner legs!) */
+                        if (lab->skirt_on && d->pos[1] < yh) {
+                            float ang = atan2f(d->pos[2], d->pos[0]);
+                            float r_cur = hypotf(d->pos[0], d->pos[2]);
+                            float r_cone = fmaxf(lab->bounds.torso_r, 0.125f) + (yh - d->pos[1]) * 0.54f;
+                            float r_new = r_cur + (r_cone - r_cur) * fminf(Da * 14.0f, 1.0f);
+                            d->pos[0] = cosf(ang) * r_new;
+                            d->pos[2] = sinf(ang) * r_new;
+                            float nx = cosf(ang) * 0.92f, ny = 0.39f, nz = sinf(ang) * 0.92f;
+                            d->nrm[0] = nx; d->nrm[1] = ny; d->nrm[2] = nz;
+                            /* Pinch off at flared skirt hem into 3D falling airborne drip! */
+                            if (d->pos[1] <= y_hem) {
+                                float drip_v[3] = { d->vel[0] * 0.5f + nx * 0.08f, d->vel[1] - 0.12f, d->vel[2] * 0.5f + nz * 0.08f };
+                                slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.72f);
+                                d->active = 0; changed = 1; continue;
+                            }
+                        } else if (!lab->skirt_on && d->pos[1] <= yh) {
+                            /* Seamless handoff to bare leg layer when skirt is hidden */
+                            d->layer = 0;
+                        }
+                    } else if (d->layer == 2) {
+                        /* Head / Face / Lips / Open-Mouth Cavity conformal ellipsoid */
+                        float hcx = mx, hcy = my + 0.042f, hcz = mz - 0.088f;
+                        float dx = d->pos[0] - hcx, dy = d->pos[1] - hcy, dz = d->pos[2] - hcz;
+                        float r_e = sqrtf((dx/0.082f)*(dx/0.082f) + (dy/0.098f)*(dy/0.098f) + (dz/0.092f)*(dz/0.092f));
+                        if (r_e > 0.25f) {
+                            float pull = 1.0f + (1.0f / r_e - 1.0f) * fminf(Da * 10.0f, 1.0f);
+                            d->pos[0] = hcx + dx * pull;
+                            d->pos[1] = hcy + dy * pull;
+                            d->pos[2] = hcz + dz * pull;
+                            float nx = dx / (0.082f*0.082f), ny = dy / (0.098f*0.098f), nz = dz / (0.092f*0.092f);
+                            float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+                            if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
+                        }
+                        /* Open-mouth cavity intake & lower-lip pooling */
+                        if (lab->mouth_open > 0.14f && fabsf(d->pos[0] - mx) < 0.026f &&
+                            fabsf(d->pos[1] - my) < 0.022f && d->pos[2] > mz - 0.030f) {
+                            lab->mouth_wetness = slab_clampf(lab->mouth_wetness + Da * 0.65f * lab->mouth_open, 0.0f, 1.0f);
+                            if (!d->in_mouth) {
+                                d->in_mouth = 1;
+                                d->vel[0] *= 0.25f; d->vel[1] *= 0.25f; d->vel[2] *= 0.25f;
+                                d->pos[1] = my - 0.009f; /* settle onto lower lip rim */
+                            }
+                        }
+                        /* Chin bottom pinch-off -> falls onto collarbone/chest (layer 1)! */
+                        if (d->pos[1] <= my - 0.052f) {
+                            float drip_v[3] = { d->vel[0] * 0.4f, d->vel[1] - 0.10f, d->vel[2] * 0.4f + 0.05f };
+                            slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.52f, 0.0022f), 0.65f);
+                            /* Also spawn landing bead on upper chest/collarbone */
+                            float chest_p[3] = { d->pos[0] * 0.85f, yh + (yt - yh) * 0.34f, fmaxf(lab->bounds.torso_r * 0.88f, 0.105f) };
+                            float chest_n[3] = { 0.0f, 0.22f, 0.97f };
+                            float chest_v[3] = { 0.0f, -0.025f / powf(visc, 0.55f), 0.0f };
+                            slab_spawn_drop3d(lab, 1, chest_p, chest_n, d->mass * 0.72f, chest_v, 0);
+                            d->active = 0; changed = 1; continue;
+                        }
+                    } else {
+                        /* Layer 0: Leg / Stocking cylinder conformal slide + capillary wet-track deposit */
+                        if (d->pos[1] <= yf + 0.055f) {
+                            float drip_v[3] = { d->vel[0] * 0.5f, d->vel[1] - 0.12f, d->vel[2] * 0.5f + 0.04f };
+                            slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.60f);
+                            d->active = 0; changed = 1; continue;
+                        }
+                        int leg = (d->pos[0] >= 0.0f) ? 1 : 0;
+                        float sgn = leg ? 1.0f : -1.0f;
+                        float cx, cz;
+                        slab_leg_center_xz_b(&lab->bounds, d->pos[1], &cx, &cz);
+                        float tx = d->pos[0] - sgn * cx, tz = d->pos[2] - cz;
+                        float rl = hypotf(tx, tz);
+                        float v_leg = slab_clampf((d->pos[1] - yf) / fmaxf(yh - yf, 0.25f), 0.0f, 0.999f);
+                        float r_leg = slab_region_radius_m(&lab->bounds, leg, v_leg);
+                        if (rl > 1e-4f) {
+                            float rn_t = rl + (r_leg - rl) * fminf(Da * 14.0f, 1.0f);
+                            d->pos[0] = sgn * cx + (tx / rl) * rn_t;
+                            d->pos[2] = cz + (tz / rl) * rn_t;
+                            d->nrm[0] = tx / rl; d->nrm[1] = 0.04f; d->nrm[2] = tz / rl;
+                        }
+                        /* Deposit capillary wet trail into leg stocking atlas so white stockings turn sheer! */
+                        int lreg = 0; float lu = 0.5f, lv = 0.5f;
+                        slab_rest_to_surface_uv_layer(&lab->bounds, d->pos, 0, &lreg, &lu, &lv);
+                        int lr_i = (int)slab_clampf(lv * (float)SLAB_H, 0.0f, (float)(SLAB_H - 1));
+                        int lc_i = ((int)floorf(lu * (float)SLAB_LEG_U) + SLAB_LEG_U * 4) % SLAB_LEG_U;
+                        int lidx = lr_i * SLAB_W + slab_region_col0(lreg) + lc_i;
+                        lab->absorbed[lidx] = fminf(1.0f, lab->absorbed[lidx] + Da * 2.4f * absp);
+                    }
+
+                    /* Update wake tail direction & velocity-driven teardrop stretch */
+                    if (spd > 0.008f) {
+                        float tx_u = -d->vel[0] / spd, ty_u = -d->vel[1] / spd, tz_u = -d->vel[2] / spd;
+                        d->tail_dir[0] = d->tail_dir[0] * 0.72f + tx_u * 0.28f;
+                        d->tail_dir[1] = d->tail_dir[1] * 0.72f + ty_u * 0.28f;
+                        d->tail_dir[2] = d->tail_dir[2] * 0.72f + tz_u * 0.28f;
+                        float tdl = sqrtf(d->tail_dir[0]*d->tail_dir[0] + d->tail_dir[1]*d->tail_dir[1] + d->tail_dir[2]*d->tail_dir[2]);
+                        if (tdl > 1e-4f) { d->tail_dir[0]/=tdl; d->tail_dir[1]/=tdl; d->tail_dir[2]/=tdl; }
+                        d->tail_len = fminf(0.14f, d->tail_len + spd * Da * 0.85f);
+                    } else {
+                        d->tail_len = fmaxf(0.0f, d->tail_len - Da * 0.03f);
+                    }
+                    float tgt_s = 1.0f + slab_clampf(spd * (6.8f + 1.5f * visc), 0.0f, 2.5f);
+                    d->stretch += (tgt_s - d->stretch) * fminf(Da * 12.0f, 1.0f);
+                    /* Lose tiny trail mass; re-pin if too light */
+                    d->mass -= spd * Da * (0.65f + 0.30f * absp);
+                    if (d->mass < 0.75f) { d->active = 0; changed = 1; continue; }
+                    if (spd < 0.006f && d->mass < m_crit * 0.70f) d->pinned = 1;
+                    changed = 1;
+                }
+                active_drops3d++;
+            }
+            /* Pairwise 3D coalescence within same surface layer */
+            for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) {
+                SlabDrop3D *a = &lab->drops3d[i];
+                if (!a->active) continue;
+                for (int j = i + 1; j < SLAB_MAX_GPU_DROPS; j++) {
+                    SlabDrop3D *b = &lab->drops3d[j];
+                    if (!b->active || b->layer != a->layer) continue;
+                    float dx = a->pos[0] - b->pos[0], dy = a->pos[1] - b->pos[1], dz = a->pos[2] - b->pos[2];
+                    float rm = (a->radius + b->radius) * 1.18f;
+                    if (dx*dx + dy*dy + dz*dz < rm * rm) {
+                        float tot = a->mass + b->mass;
+                        for (int k = 0; k < 3; k++) {
+                            a->pos[k] = (a->pos[k]*a->mass + b->pos[k]*b->mass) / tot;
+                            a->vel[k] = (a->vel[k]*a->mass + b->vel[k]*b->mass) / tot;
+                        }
+                        a->mass = fminf(tot, 110.0f);
+                        a->radius = slab_clampf(slab_drop_radius_from_mass(a->mass, st) * (a->layer == 2 ? 0.72f : 0.92f),
+                                                0.0020f, a->layer == 2 ? 0.0095f : 0.0145f);
+                        a->pinned = 0;
+                        b->active = 0;
+                        active_drops3d--;
+                        changed = 1;
+                    }
+                }
+            }
+            lab->n_active_drops3d = active_drops3d;
+            if (changed) lab->ubo_version++;
+        }
+
         float total_ret = 0.0f;
         for (int i = 0; i < SLAB_N; i++) {
             float a = lab->tmp_a[i];
@@ -1054,8 +1432,10 @@ static int stocking_lab_step(StockingLab *lab, float dt)
         }
         float drop_ml = 0.0f;
         for (int i = 0; i < SLAB_MAX_DROPS; i++) if (lab->drops[i].active) drop_ml += lab->drops[i].mass * 0.001f;
+        for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab->drops3d[i].active) drop_ml += lab->drops3d[i].mass * 0.001f;
         lab->retained_ml = total_ret * 0.0012f + drop_ml;
-        if (total_ret < 1e-4f && active_drops == 0 && active_air == 0 && !lab->rain_enabled) {
+        if (total_ret < 1e-4f && active_drops == 0 && active_drops3d == 0 && active_air == 0 &&
+            lab->mouth_wetness < 1e-3f && !lab->rain_enabled) {
             lab->active = 0;
             changed = 1;
             break;
@@ -1064,6 +1444,40 @@ static int stocking_lab_step(StockingLab *lab, float dt)
 
     if (changed) stocking_lab_pack_texture(lab);
     return changed;
+}
+
+/* Pack active 3D analytical surface droplets + open-mouth state into exact std140 GPU UBO (776 floats = 3104 B) */
+static int stocking_lab_pack_gpu_ubo(const StockingLab *lab, float out_776f[SLAB_UBO_FLOATS])
+{
+    if (!out_776f) return 0;
+    memset(out_776f, 0, sizeof(float) * SLAB_UBO_FLOATS);
+    if (!lab) return 0;
+    int cnt = 0;
+    float *p0_base = out_776f + 8;
+    float *p1_base = out_776f + 8 + SLAB_MAX_GPU_DROPS * 4;
+    float *p2_base = out_776f + 8 + SLAB_MAX_GPU_DROPS * 8;
+    for (int i = 0; i < SLAB_MAX_GPU_DROPS && cnt < SLAB_MAX_GPU_DROPS; i++) {
+        const SlabDrop3D *d = &lab->drops3d[i];
+        if (!d->active) continue;
+        float *o0 = p0_base + cnt * 4;
+        float *o1 = p1_base + cnt * 4;
+        float *o2 = p2_base + cnt * 4;
+        o0[0] = d->pos[0]; o0[1] = d->pos[1]; o0[2] = d->pos[2];
+        /* Sign of radius encodes layer: <0 = leg/stocking (layer 0), >0 = outer body/skirt/face (layer 1/2) */
+        o0[3] = (d->layer == 0) ? -d->radius : d->radius;
+        o1[0] = d->nrm[0]; o1[1] = d->nrm[1]; o1[2] = d->nrm[2]; o1[3] = d->stretch;
+        o2[0] = d->tail_dir[0]; o2[1] = d->tail_dir[1]; o2[2] = d->tail_dir[2]; o2[3] = d->tail_len;
+        cnt++;
+    }
+    out_776f[0] = (float)cnt;
+    out_776f[1] = lab->mouth_open;
+    out_776f[2] = lab->mouth_wetness;
+    out_776f[3] = lab->skirt_on ? 1.0f : 0.0f;
+    out_776f[4] = lab->mouth_pos[0];
+    out_776f[5] = lab->mouth_pos[1];
+    out_776f[6] = lab->mouth_pos[2];
+    out_776f[7] = 0.028f;
+    return cnt;
 }
 
 #endif /* ROBIN_STOCKING_LAB_H */

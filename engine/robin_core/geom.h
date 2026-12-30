@@ -24,6 +24,8 @@ typedef struct DrawOrbit {
     float center[3], face[3];
     float dist_full, dist_face, base_yaw, sole_z;
     float yaw, pitch, zoom, pan[2];
+    float pan_world[3];
+    int   pan_world_active;
 } DrawOrbit;
 
 typedef struct FrameCB {

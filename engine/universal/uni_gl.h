@@ -13,10 +13,12 @@ extern "C" {
 typedef struct UniGL UniGL;
 
 typedef struct UniCamera {
-    float yaw;          /* radians around Y */
-    float pitch;        /* radians, [-1.2, 1.2] */
-    float zoom;         /* 0 = full body, 1 = face close-up */
-    float pan[2];       /* x, y meters */
+    float yaw;          /* radians around Y (unrestricted 360) */
+    float pitch;        /* radians (unrestricted 360 gimbal-free) */
+    float zoom;         /* -2.2..4.0 macro to wide */
+    float pan[2];       /* x, y meters (compat) */
+    float pan_world[3]; /* 3D world-space orbit pivot offset */
+    int   pan_world_active;
     float dist_full;
     float dist_face;
     float center_y;
@@ -36,6 +38,7 @@ void   uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, in
 void   uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity);
 void   uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, float leg_x_hi, float leg_x_lo);
 void   uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f);
+void   uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f);
 void   uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam);
 
 void   uni_cam_fit(UniCamera *c, const UniModel *m, float aspect);
