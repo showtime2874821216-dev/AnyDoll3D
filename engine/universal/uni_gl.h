@@ -32,6 +32,10 @@ void   uni_gl_set_background(UniGL *g, int theme_id, int show_floor, int show_ou
 void   uni_gl_set_quality(UniGL *g, float render_scale, float sharpen, int shadow_size);
 void   uni_gl_set_mat_visible(UniGL *g, int mat_idx, int visible);
 int    uni_gl_mat_visible(const UniGL *g, int mat_idx);
+void   uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, int active);
+void   uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity);
+void   uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, float leg_x_hi, float leg_x_lo);
+void   uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f);
 void   uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam);
 
 void   uni_cam_fit(UniCamera *c, const UniModel *m, float aspect);

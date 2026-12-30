@@ -135,7 +135,7 @@
 
 enum {
     P_SHADOW, P_FLOOR, P_BODY, P_FACE, P_EYE, P_OUTLINE, P_RESOLVE,
-    P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BARE_BODY, P_STOCKING, P_COUNT
+    P_FEET, P_FEET_SHADOW, P_FEET_OUTLINE, P_NORM, P_BARE_BODY, P_STOCKING, P_LIQ_DROP, P_COUNT
 };
 
 typedef struct StockSubdiv {
@@ -161,6 +161,8 @@ struct DrawGL {
     int   stocking_pull_wrinkles, stocking_wet_active;
     float stocking_pull_anchor[4], stocking_pull_disp[4], stocking_pull_nrm[4];
     float stocking_liquid_rgba[4];
+    int   air_count;
+    float air_pts[96 * 8];
     float last_arm[16];
     int   last_arm_valid, last_draw_body, last_draw_feet, last_omit_bare_feet;
     float outer_peel, skirt_peel;
@@ -170,7 +172,7 @@ struct DrawGL {
     uint8_t *tri_garment;
     float *tri_cy;
     GLuint vao_peel[2], ib_peel, ib_shell_peel;
-    GLuint vb_body_rest, vb_feet_rest, tex_knit, tex_wet;
+    GLuint vb_body_rest, vb_feet_rest, tex_knit, tex_wet, vao_air, vb_air;
     GLuint vao_stock_body, vao_stock_body_lower, vao_stock_body_no_feet, vao_stock_body_lower_no_feet;
     GLuint vao_stock_body_std, vao_stock_body_lower_std;
     GLuint vb_body_stock_std, vb_body_stock_std_rest, ib_body_stock_std, ib_body_stock_lower_std;
@@ -202,6 +204,10 @@ struct DrawGL {
     uint8_t mat_hidden[ROBIN_MAX_MAT];
     GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
+    GLint loc_body_wet, loc_body_liq, loc_body_wcfg;
+    GLint loc_bbody_wet, loc_bbody_liq, loc_bbody_wcfg;
+    GLint loc_feet_wet, loc_feet_liq, loc_feet_wcfg;
+    GLint loc_drop_liq;
     GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_stocking_wet, loc_liquid_col, loc_wet_cfg;
     GLint loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12], loc_tear_nrm[12];
     GLint loc_pull_anchor, loc_pull_disp, loc_pull_nrm, loc_phys_cfg;
@@ -374,6 +380,8 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
+        "    vec3 rp_arm = transpose(mat3(g_arm)) * (v_wpos - g_arm[3].xyz);\n"
+        "    col = apply_robin_liquid(col, rp_arm, npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const FS_FEET_OUTLINE =
@@ -454,6 +462,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
+        "    col = apply_robin_liquid(col, v_misc.xyz, npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const VS_STOCKING =
@@ -757,55 +766,61 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float fres = 0.0204 + 0.9796 * pow(1.0 - vh, 5.0);\n"
         "    return vec3(1.0, 0.96, 0.91) * min(dist * vis * fres * nl * sat * 0.45, 0.075);\n"
         "}\n"
-        "vec4 shadeLiquidInterface(vec3 n, vec3 v, vec3 l, vec3 up, vec3 tint, float opacity, float depth) {\n"
-        "    float nv = max(dot(n, v), 0.035), nl = max(dot(n, l), 0.0);\n"
+        "vec4 shadeLiquidInterface(vec3 n, vec3 baseN, vec3 v, vec3 l, vec3 up, vec3 tint, float opacity, float depth, float gmag) {\n"
+        "    float nv = max(dot(n, v), 0.03), nl = max(dot(n, l), 0.0);\n"
         "    vec3 sum = l + v;\n"
         "    vec3 h = sum * inversesqrt(max(dot(sum, sum), 1e-8));\n"
         "    float nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.0);\n"
-        "    float body = smoothstep(0.00004, 0.0014, depth);\n"
-        "    float rough = mix(0.43, 0.24, body);\n"
+        "    float bead = smoothstep(0.00025, 0.00145, depth);\n"
+        "    float rough = mix(0.26, 0.055, bead);\n"
         "    float r2 = rough * rough; float a2 = r2 * r2;\n"
         "    float den = nh * nh * (a2 - 1.0) + 1.0;\n"
         "    float dist = a2 / max(3.14159265 * den * den, 1e-7);\n"
         "    float k = (rough + 1.0) * (rough + 1.0) * 0.125;\n"
         "    float vis = 0.25 / max((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k), 0.008);\n"
         "    float fres = 0.0204 + 0.9796 * pow(1.0 - vh, 5.0);\n"
-        "    float direct = min(dist * vis * fres * nl * 0.58, 0.20);\n"
+        "    float direct = min(dist * vis * fres * nl * 0.65, 1.25);\n"
         "    vec3 refl = reflect(-v, n);\n"
-        "    vec3 keyDir = normalize(l - 0.52 * up);\n"
+        "    vec3 keyDir = normalize(l - 0.45 * up);\n"
         "    vec3 lU = normalize(cross(up + vec3(0.001, 0.002, 0.003), keyDir));\n"
         "    vec3 lV = cross(keyDir, lU);\n"
-        "    vec2 key = vec2(dot(refl, lU) / 0.13, dot(refl, lV) / 0.46);\n"
-        "    float keyL = exp(-0.5 * dot(key, key)) * smoothstep(0.10, 0.40, dot(refl, keyDir));\n"
+        "    vec2 key = vec2(dot(refl, lU) / mix(0.14, 0.07, bead), dot(refl, lV) / mix(0.42, 0.22, bead));\n"
+        "    float keyL = exp(-0.5 * dot(key, key)) * smoothstep(0.08, 0.36, dot(refl, keyDir));\n"
         "    vec3 fillDir = normalize(l - 0.85 * lU + 0.18 * up);\n"
         "    vec3 fU = normalize(cross(up + vec3(0.002, 0.001, 0.003), fillDir));\n"
         "    vec3 fV = cross(fillDir, fU);\n"
-        "    vec2 fill = vec2(dot(refl, fU) / 0.28, dot(refl, fV) / 0.48);\n"
-        "    float fillL = exp(-0.5 * dot(fill, fill)) * smoothstep(0.10, 0.40, dot(refl, fillDir));\n"
-        "    float grazing = pow(1.0 - nv, 3.0);\n"
-        "    float reflection = min(0.48, direct + keyL * (0.34 + 0.10 * grazing) + fillL * (0.03 + 0.04 * grazing));\n"
-        "    reflection *= smoothstep(0.00001, 0.00008, depth);\n"
-        "    float surW = (0.018 + 0.032 * grazing) * body * (1.0 - reflection);\n"
-        "    vec3 sur = mix(vec3(0.12, 0.10, 0.105), vec3(0.46, 0.41, 0.40), smoothstep(-0.4, 0.85, dot(refl, up)));\n"
-        "    float optP = depth * (1.0 + 0.35 * (1.0 - nv) * (1.0 - nv));\n"
-        "    float bodyA = 1.0 - pow(max(1.0 - clamp(opacity, 0.0, 1.0), 1e-6), optP / 0.002);\n"
-        "    float bodyW = bodyA * (1.0 - reflection - surW);\n"
-        "    float alpha = reflection + surW + bodyW;\n"
-        "    float wrapL = max((dot(n, l) + 0.35) / 1.35, 0.0);\n"
-        "    vec3 bodyCol = tint * (0.24 + 0.40 * wrapL + 0.06 * max(dot(n, up), 0.0));\n"
-        "    vec3 col = (bodyCol * bodyW + sur * surW + vec3(1.0, 0.97, 0.93) * reflection) / max(alpha, 1e-5);\n"
+        "    vec2 fill = vec2(dot(refl, fU) / 0.24, dot(refl, fV) / 0.42);\n"
+        "    float fillL = exp(-0.5 * dot(fill, fill)) * smoothstep(0.08, 0.36, dot(refl, fillDir));\n"
+        "    float grazing = pow(1.0 - nv, 3.6);\n"
+        "    /* Plano-convex refractive caustic bright crescent on lower light-opposite rim */\n"
+        "    vec3 n_tan = n - baseN * dot(n, baseN);\n"
+        "    float nt_l = max(length(n_tan), 1e-4);\n"
+        "    float caust_dir = max(dot(-n_tan / nt_l, normalize(l - baseN * dot(l, baseN) + vec3(1e-4))), 0.0);\n"
+        "    float caustic = pow(caust_dir, 2.3) * smoothstep(0.12, 0.55, gmag) * (0.25 + 0.75 * bead) * (1.0 - clamp(opacity, 0.0, 1.0) * 0.78) * 0.48;\n"
+        "    float reflection = min(0.95, direct + keyL * (0.42 + 0.22 * grazing) + fillL * (0.05 + 0.06 * grazing) + grazing * (0.18 + 0.26 * bead));\n"
+        "    reflection *= smoothstep(0.00001, 0.00007, depth);\n"
+        "    float surW = (0.02 + 0.05 * grazing) * bead * (1.0 - min(reflection, 0.95));\n"
+        "    vec3 sur = mix(vec3(0.10, 0.09, 0.11), vec3(0.55, 0.52, 0.54), smoothstep(-0.35, 0.85, dot(refl, up)));\n"
+        "    float optP = depth * (1.0 + 0.40 * (1.0 - nv) * (1.0 - nv));\n"
+        "    float bodyA = 1.0 - pow(max(1.0 - clamp(opacity, 0.0, 1.0), 1e-6), optP / 0.0018);\n"
+        "    float bodyW = bodyA * (1.0 - min(reflection, 0.95) - surW);\n"
+        "    float alpha = clamp(reflection + surW + bodyW + caustic * 0.45, 0.0, 0.98);\n"
+        "    float wrapL = max((dot(n, l) + 0.36) / 1.36, 0.0);\n"
+        "    vec3 beer = exp(-(vec3(1.0) - tint) * (optP * 950.0));\n"
+        "    vec3 bodyCol = mix(tint * beer, tint, clamp(opacity, 0.0, 1.0)) * (0.28 + 0.56 * wrapL + 0.08 * max(dot(n, up), 0.0));\n"
+        "    vec3 col = (bodyCol * bodyW + sur * surW + vec3(1.0, 0.98, 0.96) * (reflection + caustic * 0.72)) / max(alpha, 1e-5);\n"
         "    return vec4(col, alpha);\n"
         "}\n"
-        "/* Seamless periodic dual-leg wetness grid lookup (zero azimuth seam, zero cross-leg bleed) */\n"
+        "/* Seamless periodic dual-leg wetness+droplet grid lookup in 256x128 3-region atlas */\n"
         "vec4 sampleWetField(float leg_id, float u01, float vh) {\n"
-        "    float u0 = leg_id * 0.5;\n"
-        "    float vv = clamp(vh, 0.005, 0.995);\n"
+        "    float u0 = leg_id * 0.25;\n"
+        "    float vv = clamp(vh, 0.004, 0.996);\n"
         "    float sx = fract(u01) * 64.0;\n"
         "    float f = fract(sx);\n"
         "    float c0 = mod(floor(sx), 64.0);\n"
         "    float c1 = mod(c0 + 1.0, 64.0);\n"
-        "    vec4 w0 = texture(t_wet, vec2(u0 + (c0 + 0.5) / 128.0, vv));\n"
-        "    vec4 w1 = texture(t_wet, vec2(u0 + (c1 + 0.5) / 128.0, vv));\n"
+        "    vec4 w0 = texture(t_wet, vec2(u0 + (c0 + 0.5) / 256.0, vv));\n"
+        "    vec4 w1 = texture(t_wet, vec2(u0 + (c1 + 0.5) / 256.0, vv));\n"
         "    return mix(w0, w1, f);\n"
         "}\n"
         "/* Fitted 8-knot Robin leg centerline (abs_x, z) for cylindrical fishnet/rib/lace & wetness map */\n"
@@ -1036,21 +1051,61 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    col = (col - silkLight * tear_rim * 0.65) * (1.0 - tear_rim * 0.16);\n"
         "    col *= (1.0 - cuff * 0.18 * (0.5 + 0.5 * sin(ry * 260.0)));\n"
         "    col = max(col, vec3(0.0));\n"
-        "    /* Pooled free-liquid meniscus overlay (supported only by intact fabric) */\n"
+        "    /* Pooled free-liquid & 3D beaded droplet meniscus overlay (supported only by intact fabric) */\n"
         "    vec4 out_premul = vec4(col * a, clamp(a, 0.0, 0.985));\n"
-        "    if (film_norm > 0.004 && tear_open < 0.5) {\n"
-        "        float depth = film_norm * max(u_wet_cfg.z, 0.0018);\n"
-        "        float fcov = smoothstep(0.00001, 0.00008, depth) * edge_aa;\n"
-        "        vec3 n_film = normalize(N - B_yarn * (film_grad.x * 1.35) - T_yarn * (film_grad.y * 1.35));\n"
+        "    if (film_norm > 0.008 && tear_open < 0.5) {\n"
+        "        float depth = film_norm * max(u_wet_cfg.z, 0.0022);\n"
+        "        float fcov = smoothstep(0.00001, 0.00007, depth) * edge_aa;\n"
+        "        float gmag = length(film_grad) * 2.38;\n"
+        "        vec3 n_film = normalize(N - B_yarn * (film_grad.x * 2.45) - T_yarn * (film_grad.y * 2.45));\n"
+        "        /* Delicate contact-line ambient occlusion shadow right around bulging 3D bead rims */\n"
+        "        float ao_rim = smoothstep(0.14, 0.58, gmag) * (1.0 - smoothstep(0.55, 0.95, film_norm)) * 0.22 * fcov;\n"
+        "        out_premul.rgb *= (1.0 - ao_rim);\n"
         "        vec3 liqTint = pow(max(u_liquid_col.rgb, vec3(0.0)), vec3(2.2));\n"
-        "        vec4 liq = shadeLiquidInterface(n_film, V, L, vec3(0.0, 1.0, 0.0), liqTint, u_liquid_col.a, depth);\n"
-        "        float la = clamp(liq.a * fcov, 0.0, 0.96);\n"
+        "        vec4 liq = shadeLiquidInterface(n_film, N, V, L, vec3(0.0, 1.0, 0.0), liqTint, u_liquid_col.a, depth, gmag);\n"
+        "        float la = clamp(liq.a * fcov, 0.0, 0.97);\n"
         "        out_premul.rgb = liq.rgb * la + out_premul.rgb * (1.0 - la);\n"
         "        out_premul.a   = la + out_premul.a * (1.0 - la);\n"
         "    }\n"
         "    frag_color = vec4(out_premul.rgb, clamp(out_premul.a, 0.0, 0.985));\n"
         "}\n";
-    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[22] = {
+    static const char *const VS_LIQ_DROP =
+        "layout(location=0) in vec3 a_pos;\n"
+        "layout(location=1) in vec2 a_uv;\n"
+        "layout(location=2) in float a_alpha;\n"
+        "out vec2 v_uv;\n"
+        "out float v_alpha;\n"
+        "void main() {\n"
+        "    v_uv = a_uv;\n"
+        "    v_alpha = a_alpha;\n"
+        "    gl_Position = g_proj * (g_view * vec4(a_pos, 1.0));\n"
+        "}\n";
+    static const char *const FS_LIQ_DROP =
+        "uniform vec4 u_liquid_col;\n"
+        "in vec2 v_uv;\n"
+        "in float v_alpha;\n"
+        "layout(location=0) out vec4 frag_color;\n"
+        "void main() {\n"
+        "    /* Teardrop lens SDF in [-1,1]^2: plump lower bulb (y<0), tapered upper tail (y>0) */\n"
+        "    float y = v_uv.y;\n"
+        "    float taper = (y > 0.0) ? (1.0 - 0.52 * y) : 1.0;\n"
+        "    vec2 q = vec2(v_uv.x / max(taper, 0.28), y);\n"
+        "    float r2 = dot(q, q);\n"
+        "    if (r2 >= 1.0) discard;\n"
+        "    float z = sqrt(1.0 - r2);\n"
+        "    vec3 N = normalize(vec3(q.x, q.y, z));\n"
+        "    vec3 L = normalize(vec3(0.35, 0.65, 0.68));\n"
+        "    vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));\n"
+        "    float fres = 0.04 + 0.96 * pow(1.0 - z, 3.2);\n"
+        "    float spec = pow(max(dot(N, H), 0.0), 64.0) * 1.45;\n"
+        "    float caust = pow(max(dot(vec2(-q.x, -q.y), L.xy), 0.0), 2.2) * smoothstep(0.35, 0.92, r2) * (1.0 - u_liquid_col.a * 0.75) * 0.65;\n"
+        "    vec3 tint = pow(max(u_liquid_col.rgb, vec3(0.0)), vec3(2.2));\n"
+        "    float bodyA = mix(0.18, 0.94, u_liquid_col.a);\n"
+        "    float a = clamp((bodyA * z + fres * 0.75 + spec * 0.6 + caust * 0.5) * smoothstep(1.0, 0.78, r2) * v_alpha, 0.0, 0.96);\n"
+        "    vec3 col = tint * (0.45 + 0.45 * max(dot(N, L), 0.0)) * bodyA + vec3(1.0, 0.98, 0.96) * (fres * 0.65 + spec + caust);\n"
+        "    frag_color = vec4(col * a, a);\n"
+        "}\n";
+    const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[24] = {
         {GL_VERTEX_SHADER,   4, "vs_surf",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SURFACE, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shell", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHELL, NULL}},
         {GL_VERTEX_SHADER,   4, "vs_shad",  {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_VS_ATTRIBS, ROBIN_GL_VS_SHADOW, NULL}},
@@ -1072,25 +1127,37 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         {GL_FRAGMENT_SHADER, 5, "fs_bbody", {h, ROBIN_GL_UBO_FRAME, ROBIN_GL_FS_COMMON_A, ROBIN_GL_FS_COMMON_B, FS_BARE_BODY}},
         {GL_VERTEX_SHADER,   3, "vs_stock", {h, ROBIN_GL_UBO_FRAME, VS_STOCKING, NULL, NULL}},
         {GL_FRAGMENT_SHADER, 3, "fs_stock", {h, ROBIN_GL_UBO_FRAME, FS_STOCKING, NULL, NULL}},
-        {GL_VERTEX_SHADER,   3, "vs_bbody", {h, ROBIN_GL_UBO_FRAME, VS_BARE_BODY, NULL, NULL}}
+        {GL_VERTEX_SHADER,   3, "vs_bbody", {h, ROBIN_GL_UBO_FRAME, VS_BARE_BODY, NULL, NULL}},
+        {GL_VERTEX_SHADER,   3, "vs_ldrop", {h, ROBIN_GL_UBO_FRAME, VS_LIQ_DROP, NULL, NULL}},
+        {GL_FRAGMENT_SHADER, 2, "fs_ldrop", {h, FS_LIQ_DROP, NULL, NULL, NULL}}
     };
     static const struct { int vs, fs; const char *lbl; } P[P_COUNT] = {
         {2,9,"shadow"}, {3,10,"floor"}, {0,5,"body"}, {0,6,"face"}, {0,7,"eye"}, {1,8,"outline"}, {4,11,"resolve"},
         {12,13,"feet"}, {14,9,"feet_shadow"}, {15,16,"feet_outline"}, {12,17,"norm"}, {21,18,"bare_body"},
-        {19,20,"stocking"}
+        {19,20,"stocking"}, {22,23,"liq_drop"}
     };
-    GLuint sh[22] = {0}; int rc = -1;
-    for (int i = 0; i < 22; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
+    GLuint sh[24] = {0}; int rc = -1;
+    for (int i = 0; i < 24; i++) if (!(sh[i] = compile_sh(S[i].t, S[i].p, S[i].n, S[i].lbl, err, el))) goto end;
     for (int i = 0; i < P_COUNT; i++) if (!(d->prog[i] = link_prog(sh[P[i].vs], sh[P[i].fs], P[i].lbl, err, el))) goto end;
     d->loc_taps_body         = glGetUniformLocation(d->prog[P_BODY], "u_shadow_taps");
+    d->loc_body_wet          = glGetUniformLocation(d->prog[P_BODY], "t_wet");
+    d->loc_body_liq          = glGetUniformLocation(d->prog[P_BODY], "u_liquid_col");
+    d->loc_body_wcfg         = glGetUniformLocation(d->prog[P_BODY], "u_wet_cfg");
     d->loc_taps_outline      = glGetUniformLocation(d->prog[P_OUTLINE], "u_shadow_taps");
     d->loc_outline_is_face   = glGetUniformLocation(d->prog[P_OUTLINE], "u_is_face");
     d->loc_resolve           = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
     d->loc_resolve_so        = glGetUniformLocation(d->prog[P_RESOLVE], "u_so");
     d->loc_resolve_norm      = glGetUniformLocation(d->prog[P_RESOLVE], "t_norm");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
+    d->loc_feet_wet          = glGetUniformLocation(d->prog[P_FEET], "t_wet");
+    d->loc_feet_liq          = glGetUniformLocation(d->prog[P_FEET], "u_liquid_col");
+    d->loc_feet_wcfg         = glGetUniformLocation(d->prog[P_FEET], "u_wet_cfg");
     d->loc_taps_feet_outline = glGetUniformLocation(d->prog[P_FEET_OUTLINE], "u_shadow_taps");
     d->loc_taps_bare_body    = glGetUniformLocation(d->prog[P_BARE_BODY], "u_shadow_taps");
+    d->loc_bbody_wet         = glGetUniformLocation(d->prog[P_BARE_BODY], "t_wet");
+    d->loc_bbody_liq         = glGetUniformLocation(d->prog[P_BARE_BODY], "u_liquid_col");
+    d->loc_bbody_wcfg        = glGetUniformLocation(d->prog[P_BARE_BODY], "u_wet_cfg");
+    d->loc_drop_liq          = glGetUniformLocation(d->prog[P_LIQ_DROP], "u_liquid_col");
     d->loc_stocking_cfg      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_cfg");
     d->loc_stocking_col      = glGetUniformLocation(d->prog[P_STOCKING], "u_stocking_col");
     d->loc_stocking_knit     = glGetUniformLocation(d->prog[P_STOCKING], "t_knit");
@@ -1113,7 +1180,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_phys_cfg    = glGetUniformLocation(d->prog[P_STOCKING], "u_phys_cfg");
     rc = 0;
 end:
-    for (int i = 0; i < 22; i++) if (sh[i]) glDeleteShader(sh[i]);
+    for (int i = 0; i < 24; i++) if (sh[i]) glDeleteShader(sh[i]);
     return rc;
 }
 
@@ -2218,6 +2285,8 @@ void draw_gl_destroy(DrawGL *d)
     if (d->ib_peel) glDeleteBuffers(1, &d->ib_peel);
     if (d->ib_shell_peel) glDeleteBuffers(1, &d->ib_shell_peel);
     if (d->vb_body_rest) glDeleteBuffers(1, &d->vb_body_rest);
+    if (d->vao_air) glDeleteVertexArrays(1, &d->vao_air);
+    if (d->vb_air) glDeleteBuffers(1, &d->vb_air);
     if (d->vb_feet_rest) glDeleteBuffers(1, &d->vb_feet_rest);
     if (d->tex_knit) glDeleteTextures(1, &d->tex_knit);
     if (d->tex_wet) glDeleteTextures(1, &d->tex_wet);
@@ -2539,6 +2608,15 @@ void draw_gl_set_stocking_liquid(DrawGL *d, float r, float g, float b, float opa
     d->stocking_liquid_rgba[1] = g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
     d->stocking_liquid_rgba[2] = b < 0.0f ? 0.0f : (b > 1.0f ? 1.0f : b);
     d->stocking_liquid_rgba[3] = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
+}
+
+void draw_gl_set_liquid_particles(DrawGL *d, int count, const float *pts_8f)
+{
+    if (!d) return;
+    if (!pts_8f || count <= 0) { d->air_count = 0; return; }
+    if (count > 96) count = 96;
+    memcpy(d->air_pts, pts_8f, (size_t)count * 8 * sizeof(float));
+    d->air_count = count;
 }
 
 typedef struct StockPickCtx {
@@ -3097,6 +3175,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS); glFrontFace(GL_CCW); glDisable(GL_BLEND);
     glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, d->shadow_tex); glBindSampler(9, d->samp_shadow);
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 10)); glBindTexture(GL_TEXTURE_2D, d->tex_wet ? d->tex_wet : d->tex_white); glBindSampler(10, 0);
 
     glBindVertexArray(main_vao);
     for (int s = 0; s < d->sc.n_slots; s++) {
@@ -3104,7 +3183,13 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         if (sd->pass != 0 || sd->eye || !sd->index_count || d->mat_hidden[sd->material]) continue;
         apply_cull(sd->cull); bind_slot(d, sd, 0);
         if (sd->shader == BODY_SHADER_FACE) glUseProgram(d->prog[P_FACE]);
-        else { glUseProgram(d->prog[P_BODY]); if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps); }
+        else {
+            glUseProgram(d->prog[P_BODY]);
+            if (d->loc_taps_body >= 0) glUniform1i(d->loc_taps_body, d->profile.shadow_taps);
+            if (d->loc_body_wet >= 0) glUniform1i(d->loc_body_wet, 10);
+            if (d->loc_body_liq >= 0) glUniform4f(d->loc_body_liq, d->stocking_liquid_rgba[0], d->stocking_liquid_rgba[1], d->stocking_liquid_rgba[2], d->stocking_liquid_rgba[3]);
+            if (d->loc_body_wcfg >= 0) glUniform4f(d->loc_body_wcfg, d->stocking_wet_active ? 1.0f : 0.0f, 1.0f, 0.0022f, 0.0f);
+        }
         draw_slot(sd);
     }
 
@@ -3113,6 +3198,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         bind_slot(d, body_slot, 0);
         glUseProgram(d->prog[P_FEET]);
         if (d->loc_taps_feet >= 0) glUniform1i(d->loc_taps_feet, d->profile.shadow_taps);
+        if (d->loc_feet_wet >= 0) glUniform1i(d->loc_feet_wet, 10);
+        if (d->loc_feet_liq >= 0) glUniform4f(d->loc_feet_liq, d->stocking_liquid_rgba[0], d->stocking_liquid_rgba[1], d->stocking_liquid_rgba[2], d->stocking_liquid_rgba[3]);
+        if (d->loc_feet_wcfg >= 0) glUniform4f(d->loc_feet_wcfg, d->stocking_wet_active ? 1.0f : 0.0f, 1.0f, 0.0022f, 0.0f);
         glBindVertexArray(d->vao_feet);
         glDrawElements(GL_TRIANGLES, (GLsizei)d->feet.n_indices, GL_UNSIGNED_INT, (const void *)0);
     }
@@ -3131,6 +3219,9 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         bind_slot(d, body_slot, 0);
         glUseProgram(d->prog[P_BARE_BODY]);
         if (d->loc_taps_bare_body >= 0) glUniform1i(d->loc_taps_bare_body, d->profile.shadow_taps);
+        if (d->loc_bbody_wet >= 0) glUniform1i(d->loc_bbody_wet, 10);
+        if (d->loc_bbody_liq >= 0) glUniform4f(d->loc_bbody_liq, d->stocking_liquid_rgba[0], d->stocking_liquid_rgba[1], d->stocking_liquid_rgba[2], d->stocking_liquid_rgba[3]);
+        if (d->loc_bbody_wcfg >= 0) glUniform4f(d->loc_bbody_wcfg, d->stocking_wet_active ? 1.0f : 0.0f, 1.0f, 0.0022f, 0.0f);
         glBindVertexArray(bb_vao);
         glDrawElements(GL_TRIANGLES, (GLsizei)bb_nidx, GL_UNSIGNED_INT, (const void *)0);
     }
@@ -3273,7 +3364,76 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         const SlotDraw *sd = &d->sc.slots[s];
         if (sd->pass == 0 && sd->eye && sd->index_count && !d->mat_hidden[sd->material]) { apply_cull(sd->cull); bind_slot(d, sd, 1); draw_slot(sd); }
     }
-    glDepthMask(GL_TRUE); glDisable(GL_BLEND); glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);
+    if (d->air_count > 0 && d->prog[P_LIQ_DROP]) {
+        if (!d->vao_air) {
+            glGenVertexArrays(1, &d->vao_air);
+            glGenBuffers(1, &d->vb_air);
+            glBindVertexArray(d->vao_air);
+            glBindBuffer(GL_ARRAY_BUFFER, d->vb_air);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(96 * 6 * 6 * sizeof(float)), NULL, GL_STREAM_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 24, (const void *)20);
+            glBindVertexArray(0);
+        }
+        float vbuf[96 * 6 * 6];
+        const float *cam_m = v->cam;
+        float cam_r[3] = { cam_m[0], cam_m[1], cam_m[2] };
+        float cam_u[3] = { cam_m[4], cam_m[5], cam_m[6] };
+        float cam_f[3] = { -cam_m[8], -cam_m[9], -cam_m[10] };
+        int n = d->air_count > 96 ? 96 : d->air_count;
+        int out_v = 0;
+        for (int i = 0; i < n; i++) {
+            const float *p = d->air_pts + i * 8;
+            float px = p[0], py = p[1], pz = p[2];
+            float vx = p[3], vy = p[4], vz = p[5];
+            float rad = p[6] * 1.45f;
+            float alpha = p[7];
+            /* Align teardrop tail opposite velocity in camera plane */
+            float spd = sqrtf(vx * vx + vy * vy + vz * vz);
+            float upx = cam_u[0], upy = cam_u[1], upz = cam_u[2];
+            if (spd > 0.08f) {
+                float tx = -vx / spd, ty = -vy / spd, tz = -vz / spd;
+                float dt_f = tx * cam_f[0] + ty * cam_f[1] + tz * cam_f[2];
+                tx -= cam_f[0] * dt_f; ty -= cam_f[1] * dt_f; tz -= cam_f[2] * dt_f;
+                float tl = sqrtf(tx * tx + ty * ty + tz * tz);
+                if (tl > 0.05f) { upx = tx / tl; upy = ty / tl; upz = tz / tl; }
+            }
+            float rtx = upy * cam_f[2] - upz * cam_f[1];
+            float rty = upz * cam_f[0] - upx * cam_f[2];
+            float rtz = upx * cam_f[1] - upy * cam_f[0];
+            float rl = sqrtf(rtx * rtx + rty * rty + rtz * rtz);
+            if (rl > 1e-5f) { rtx /= rl; rty /= rl; rtz /= rl; }
+            else { rtx = cam_r[0]; rty = cam_r[1]; rtz = cam_r[2]; }
+            float stretch = 1.0f + (spd * 0.85f > 2.2f ? 2.2f : spd * 0.85f);
+            float rx = rtx * rad, ry = rty * rad, rz = rtz * rad;
+            float ux = upx * rad * stretch, uy = upy * rad * stretch, uz = upz * rad * stretch;
+            static const float Q[6][2] = { {-1,-1},{1,-1},{1,1}, {-1,-1},{1,1},{-1,1} };
+            for (int k = 0; k < 6; k++) {
+                float *o = vbuf + (out_v++) * 6;
+                o[0] = px + rx * Q[k][0] + ux * Q[k][1];
+                o[1] = py + ry * Q[k][0] + uy * Q[k][1];
+                o[2] = pz + rz * Q[k][0] + uz * Q[k][1];
+                o[3] = Q[k][0]; o[4] = Q[k][1]; o[5] = alpha;
+            }
+        }
+        glDisable(GL_CULL_FACE);
+        glUseProgram(d->prog[P_LIQ_DROP]);
+        if (d->loc_drop_liq >= 0) {
+            glUniform4f(d->loc_drop_liq, d->stocking_liquid_rgba[0], d->stocking_liquid_rgba[1],
+                        d->stocking_liquid_rgba[2], d->stocking_liquid_rgba[3]);
+        }
+        glBindVertexArray(d->vao_air);
+        glBindBuffer(GL_ARRAY_BUFFER, d->vb_air);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(out_v * 6 * sizeof(float)), vbuf);
+        glDrawArrays(GL_TRIANGLES, 0, out_v);
+    }
+    glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 10)); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture((GLenum)(GL_TEXTURE0 + 9)); glBindTexture(GL_TEXTURE_2D, 0);
 
     /* Pass 2b: Bare-body normal & visibility mask G-buffer.
      * Pre-pass native preserved meshes depth-only so hair, choker, and gloved hands

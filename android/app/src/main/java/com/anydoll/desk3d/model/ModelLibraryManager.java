@@ -172,14 +172,16 @@ public final class ModelLibraryManager {
         public float stockingTension = 1.00f;
         public float stockingAdhesion = 0.12f;
         public boolean stockingPullWrinkles = true;
-        public float liquidFlow = 4.0f;           /* 单次水量 ml [0.5 .. 40] */
+        public float liquidFlow = 4.5f;           /* 单次水量 ml [0.5 .. 40] */
         public float liquidSpread = 0.032f;       /* 落点范围 m [0.008 .. 0.095] */
-        public float liquidViscosity = 2.2f;      /* 液体黏度 [1.0 .. 8.0] */
+        public float liquidViscosity = 1.4f;      /* 液体黏度 [1.0 .. 8.0] */
         public float liquidSurfaceTension = 1.0f; /* 表面张力 [0.3 .. 1.5] */
         public float liquidAbsorption = 1.0f;     /* 浸透速度 [0.2 .. 3.0] */
-        public float liquidEvaporation = 0.5f;    /* 干燥速度 [0.0 .. 3.0], 0=保持湿润 */
+        public float liquidEvaporation = 0.45f;   /* 干燥速度 [0.0 .. 3.0], 0=保持湿润 */
         public int liquidPresetIdx = 0;           /* 0=清水, 1=牛奶, 2=蜂蜜, 3=玫瑰 */
-        public float liquidOpacity = 0.08f;       /* 液体不透明度 [0.0 .. 1.0] */
+        public float liquidOpacity = 0.07f;       /* 液体不透明度 [0.0 .. 1.0] */
+        public boolean liquidRain = false;        /* 持续细雨模式 */
+        public boolean liquidSlowMo = false;      /* 0.25x 液体慢动作模式 */
     }
 
     public static final float[][] STOCKING_PRESET_RGB = {
@@ -257,14 +259,16 @@ public final class ModelLibraryManager {
         o.stockingTension = p.getFloat("stocking_tension", 1.00f);
         o.stockingAdhesion = p.getFloat("stocking_adhesion", 0.12f);
         o.stockingPullWrinkles = p.getBoolean("stocking_pull_wrinkles", true);
-        o.liquidFlow = p.getFloat("liquid_flow", 4.0f);
+        o.liquidFlow = p.getFloat("liquid_flow", 4.5f);
         o.liquidSpread = p.getFloat("liquid_spread", 0.032f);
-        o.liquidViscosity = p.getFloat("liquid_viscosity", 2.2f);
+        o.liquidViscosity = p.getFloat("liquid_viscosity", 1.4f);
         o.liquidSurfaceTension = p.getFloat("liquid_surface_tension", 1.0f);
         o.liquidAbsorption = p.getFloat("liquid_absorption", 1.0f);
-        o.liquidEvaporation = p.getFloat("liquid_evaporation", 0.5f);
+        o.liquidEvaporation = p.getFloat("liquid_evaporation", 0.45f);
         o.liquidPresetIdx = p.getInt("liquid_preset_idx", 0);
-        o.liquidOpacity = p.getFloat("liquid_opacity", 0.08f);
+        o.liquidOpacity = p.getFloat("liquid_opacity", 0.07f);
+        o.liquidRain = p.getBoolean("liquid_rain", false);
+        o.liquidSlowMo = p.getBoolean("liquid_slow_mo", false);
         return o;
     }
 
@@ -321,6 +325,8 @@ public final class ModelLibraryManager {
                 .putFloat("liquid_evaporation", o.liquidEvaporation)
                 .putInt("liquid_preset_idx", o.liquidPresetIdx)
                 .putFloat("liquid_opacity", o.liquidOpacity)
+                .putBoolean("liquid_rain", o.liquidRain)
+                .putBoolean("liquid_slow_mo", o.liquidSlowMo)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }

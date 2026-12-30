@@ -179,6 +179,9 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void stockingSplashDemo() { engine.stockingSplashDemo(); }
     public void stockingDryAll() { engine.stockingDryAll(); }
     public float getStockingWetMl() { return engine.getStockingWetMl(); }
+    public void setStockingLiquidModes(boolean rainEnabled, boolean slowMo) {
+        engine.setStockingLiquidModes(rainEnabled, slowMo);
+    }
     public int holdBegin(float nx, float ny) { return engine.holdBegin(nx, ny); }
     public int holdMove(float nx, float ny) { return engine.holdMove(nx, ny); }
     public void holdEnd() { engine.holdEnd(); }
@@ -411,11 +414,6 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setStockingPhysics(activeOptions.stockingStiffness, activeOptions.stockingToughness,
                             activeOptions.stockingRunTendency, activeOptions.stockingTension,
                             activeOptions.stockingAdhesion, activeOptions.stockingPullWrinkles);
-                    float[] liq = ModelLibraryManager.liquidRgba(activeOptions.liquidPresetIdx);
-                    engine.setStockingLiquid(activeOptions.liquidFlow, activeOptions.liquidSpread,
-                            activeOptions.liquidViscosity, activeOptions.liquidSurfaceTension,
-                            activeOptions.liquidAbsorption, activeOptions.liquidEvaporation,
-                            liq[0], liq[1], liq[2], activeOptions.liquidOpacity);
                     engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
                     if (activeOptions.stockingTearPreset > 0) engine.presetStockingTears(activeOptions.stockingTearPreset);
                 }
@@ -423,6 +421,12 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             }
+            float[] liq = ModelLibraryManager.liquidRgba(activeOptions.liquidPresetIdx);
+            engine.setStockingLiquid(activeOptions.liquidFlow, activeOptions.liquidSpread,
+                    activeOptions.liquidViscosity, activeOptions.liquidSurfaceTension,
+                    activeOptions.liquidAbsorption, activeOptions.liquidEvaporation,
+                    liq[0], liq[1], liq[2], activeOptions.liquidOpacity);
+            engine.setStockingLiquidModes(activeOptions.liquidRain, activeOptions.liquidSlowMo);
         }
         notifyStatus(engine.getSummary(), null);
     }

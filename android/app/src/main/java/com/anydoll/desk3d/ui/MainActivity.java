@@ -306,7 +306,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         addNavBtn(bottomBar, "本地库", 0xFF1F6FEB, () -> toggleSheet(SHEET_LOCAL));
         addNavBtn(bottomBar, "动作",   0xFF28375E, () -> toggleSheet(SHEET_ACTION));
         addNavBtn(bottomBar, "精调",   0xFF0EA5E9, () -> toggleSheet(SHEET_DETAIL));
-        addNavBtn(bottomBar, "丝袜",   0xFFC7337B, () -> toggleSheet(SHEET_STOCKING));
+        addNavBtn(bottomBar, "丝·液", 0xFFC7337B, () -> toggleSheet(SHEET_STOCKING));
         addNavBtn(bottomBar, "图层",   0xFF28375E, () -> toggleSheet(SHEET_PARTS));
         addNavBtn(bottomBar, "设置",   0xFF0FA968, () -> toggleSheet(SHEET_SETTINGS));
         bottomStack.addView(bottomBar);
@@ -365,6 +365,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 options.liquidViscosity, options.liquidSurfaceTension,
                 options.liquidAbsorption, options.liquidEvaporation,
                 liq[0], liq[1], liq[2], options.liquidOpacity);
+        renderer.setStockingLiquidModes(options.liquidRain, options.liquidSlowMo);
         renderer.setGarmentPeel(options.outerPeel, options.skirtPeel);
         if (save) ModelLibraryManager.saveOptions(this, options);
     }
@@ -376,7 +377,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, sub == INTERACT_SUB_PEEL);
         if (interactTearBtn != null) styleSegBtn(interactTearBtn, sub == INTERACT_SUB_TEAR);
         if (interactSplashBtn != null) styleSegBtn(interactSplashBtn, sub == INTERACT_SUB_SPLASH);
-        if ((sub == INTERACT_SUB_TEAR || sub == INTERACT_SUB_SPLASH) && !options.stockingOn) {
+        if (sub == INTERACT_SUB_TEAR && !options.stockingOn) {
             options.stockingOn = true;
             if (options.stockingLeft < 0.1f && options.stockingRight < 0.1f) {
                 options.stockingLeft = 0.98f;
@@ -392,7 +393,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             } else if (sub == INTERACT_SUB_TEAR) {
                 interactHintLabel.setText("✂️ 按住双腿丝袜任意位置拖拽拉扯，超过韧性即可精准撕裂抽丝");
             } else if (sub == INTERACT_SUB_SPLASH) {
-                interactHintLabel.setText("💧 点击或滑动丝袜表面实时泼水浸透与重力滴流（空白处拖动可旋转镜头）");
+                interactHintLabel.setText("💧 全模态实时泼水：点触/滑动任意模型表面触发水花飞溅、水珠融合滑落与滴流（空白处可旋转）");
             } else {
                 interactHintLabel.setText("✨ 精准 3D 表面轻触：按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
             }
@@ -400,7 +401,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (sub == INTERACT_SUB_HOLD) showFeedback("✊ 已切换【捏住不放】：指哪捏哪，全形态持续抓握拖拽并实时物理形变（点空白处可旋转）");
         else if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
         else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【拉扯撕袜】：按住丝袜任意位置拖拽拉扯，超过韧性即精准撕裂（点空白处可旋转）");
-        else if (sub == INTERACT_SUB_SPLASH) showFeedback("💧 已切换【泼水打湿】：轻点或滑动丝袜实时泼水浸透、白丝透肤、黑丝加深与滴流");
+        else if (sub == INTERACT_SUB_SPLASH) showFeedback("💧 已切换【全模态泼水】：点触/滑动任意模型（知更鸟/Demo/VRM/PMX）触发水珠融合滑落与 3D 飞溅");
         else showFeedback("✨ 已切换【物理轻触】：精准 3D 表面拾取，拖动触发头发裙摆与身体软体物理");
     }
 
@@ -962,9 +963,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 addBottomMargin(sheetBody, row, dp(5));
             }
         } else if (activeSheet == SHEET_STOCKING) {
-            sheetTitle.setText("丝袜实验室 · 光学尼龙 & 手动捏脱");
+            sheetTitle.setText("液体 & 丝袜实验室 · 全模态流体物理");
 
-            /* Top Quick Actions */
+            /* Top Quick Actions (Robin Stockings) */
             LinearLayout topRow = new LinearLayout(this);
             topRow.setOrientation(LinearLayout.HORIZONTAL);
             TextView swBtn = makeGridChip(options.stockingOn ? "● 丝袜已穿戴" : "○ 开启丝袜",
@@ -1033,8 +1034,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             tHs.addView(tearRow);
             addBottomMargin(sheetBody, tHs, dp(8));
 
-            /* Real-Time Liquid / Splash Lab (upgraded from fabric-tear.vercel.app) */
-            addSectionLabel(sheetBody, "💧 泼水与液膜实验室（浸透透肤 · 重力滴流 · 弯月面高光）");
+            /* Full-Modality Physical Liquid Lab (Robin / Demo / VRM / PMX) */
+            addSectionLabel(sheetBody, "💧 全模态流体实验室（全模型适用 · 滞回水珠滑落 · 融合 · 焦散与3D飞溅）");
             HorizontalScrollView wHs = new HorizontalScrollView(this);
             wHs.setHorizontalScrollBarEnabled(false);
             LinearLayout wetRow = new LinearLayout(this);
@@ -1047,15 +1048,33 @@ public final class MainActivity extends Activity implements SensorEventListener 
             });
             TextView splashDemoBtn = makeChip("🌊 泼水演示", 0xFF1D4ED8, 0xFFEAF2FF);
             splashDemoBtn.setOnClickListener(v -> {
-                options.stockingOn = true;
                 syncStockingToEngine(true);
                 renderer.stockingSplashDemo();
-                showFeedback("🌊 已向丝袜表面泼洒液体（观察毛细浸透与滴流）");
+                showFeedback("🌊 已向模型表面泼洒液体（含水珠滑落融合与 3D 飞溅）");
+            });
+            TextView rainBtn = makeChip(options.liquidRain ? "🌧 细雨中" : "○ 细雨",
+                    options.liquidRain ? 0xFF0369A1 : 0xFF1A2540, 0xFFFFFFFF);
+            rainBtn.setOnClickListener(v -> {
+                options.liquidRain = !options.liquidRain;
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.liquidRain ? "🌧 已开启连续细雨滴落与挂珠滑流" : "已关闭细雨模式");
+            });
+            TextView slowBtn = makeChip(options.liquidSlowMo ? "⏱ 慢动作中" : "○ 慢动作",
+                    options.liquidSlowMo ? 0xFF6D28D9 : 0xFF1A2540, 0xFFFFFFFF);
+            slowBtn.setOnClickListener(v -> {
+                options.liquidSlowMo = !options.liquidSlowMo;
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.liquidSlowMo ? "⏱ 已开启 0.25x 液体慢动作观察" : "已恢复 1.0x 正常流速");
             });
             TextView dryBtn = makeChip("💨 一键烘干", 0xFF1F3A52, 0xFFEAF2FF);
             dryBtn.setOnClickListener(v -> {
+                options.liquidRain = false;
                 renderer.stockingDryAll();
-                showFeedback("💨 丝袜已完全烘干");
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback("💨 表面液体已完全烘干");
             });
             boolean stayWet = options.liquidEvaporation <= 0.01f;
             TextView stayWetBtn = makeChip(stayWet ? "✓ 保持湿润" : "○ 保持湿润",
@@ -1068,6 +1087,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             });
             wetRow.addView(splashModeBtn);
             wetRow.addView(splashDemoBtn);
+            wetRow.addView(rainBtn);
+            wetRow.addView(slowBtn);
             wetRow.addView(dryBtn);
             wetRow.addView(stayWetBtn);
             wHs.addView(wetRow);
@@ -1090,10 +1111,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     options.liquidPresetIdx = lIdx;
                     float[] rgba = ModelLibraryManager.liquidRgba(lIdx);
                     options.liquidOpacity = rgba[3];
-                    if (lIdx == 0) options.liquidViscosity = 1.8f;
-                    else if (lIdx == 1) options.liquidViscosity = 3.2f;
-                    else if (lIdx == 2) options.liquidViscosity = 6.2f;
-                    else options.liquidViscosity = 3.6f;
+                    if (lIdx == 0) options.liquidViscosity = 1.3f;
+                    else if (lIdx == 1) options.liquidViscosity = 2.8f;
+                    else if (lIdx == 2) options.liquidViscosity = 6.8f;
+                    else options.liquidViscosity = 1.9f;
                     syncStockingToEngine(true);
                     refreshSheetContent();
                     showFeedback("💧 已切换液体材质：" + lpNames[lIdx]);

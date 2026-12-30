@@ -390,6 +390,14 @@ public final class NativeDollEngine {
     public synchronized float getStockingWetMl() {
         return handle != 0 ? nativeStockingWetMl(handle) : 0f;
     }
+
+    public synchronized void setStockingLiquidModes(boolean rainEnabled, boolean slowMo) {
+        if (handle != 0) nativeSetStockingLiquidModes(handle, rainEnabled ? 1 : 0, slowMo ? 1 : 0);
+    }
+
+    public synchronized int getStockingActiveDrops() {
+        return handle != 0 ? nativeStockingActiveDrops(handle) : 0;
+    }
     public synchronized int holdBegin(float nx, float ny) {
         return handle != 0 ? nativeHoldBegin(handle, nx, ny) : 0;
     }
@@ -863,6 +871,8 @@ public final class NativeDollEngine {
     private static native void nativeStockingSplashDemo(long h);
     private static native void nativeStockingDryAll(long h);
     private static native float nativeStockingWetMl(long h);
+    private static native void nativeSetStockingLiquidModes(long h, int rainEnabled, int slowMo);
+    private static native int nativeStockingActiveDrops(long h);
     private static native int nativeHoldBegin(long h, float nx, float ny);
     private static native int nativeHoldMove(long h, float nx, float ny);
     private static native void nativeHoldEnd(long h);

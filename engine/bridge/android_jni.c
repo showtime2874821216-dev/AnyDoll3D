@@ -611,6 +611,20 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingWetMl(
     return (jfloat)anydoll_stocking_wet_ml(eng(h));
 }
 
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStockingLiquidModes(
+        JNIEnv *env, jclass cls, jlong h, jint rainEnabled, jint slowMo) {
+    (void)env; (void)cls;
+    anydoll_set_stocking_liquid_modes(eng(h), (int)rainEnabled, (int)slowMo);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingActiveDrops(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return (jint)anydoll_stocking_active_drops(eng(h));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldBegin(
         JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {

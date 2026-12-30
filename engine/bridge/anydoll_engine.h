@@ -122,6 +122,8 @@ int  anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y);
 void anydoll_stocking_splash_demo(AnyDollEngine *e);
 void anydoll_stocking_dry_all(AnyDollEngine *e);
 float anydoll_stocking_wet_ml(const AnyDollEngine *e);
+void anydoll_set_stocking_liquid_modes(AnyDollEngine *e, int rain_enabled, int slow_mo);
+int  anydoll_stocking_active_drops(const AnyDollEngine *e);
 int  anydoll_hold_begin(AnyDollEngine *e, float norm_x, float norm_y);
 int  anydoll_hold_move(AnyDollEngine *e, float norm_x, float norm_y);
 void anydoll_hold_end(AnyDollEngine *e);

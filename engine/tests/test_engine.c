@@ -512,19 +512,82 @@ int main(void) {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }
 
-    /* 6. Test v3.9.96 Stocking Lab Liquid / Splash Simulation API */
+    /* 6. Test v3.9.97 Full-Modality Hybrid Eulerian-Lagrangian Fluid Physics */
     {
+        printf("[6/6] Testing v3.9.97 Full-Modality Fluid Physics (Robin / Demo / VRM / PMX)...\n");
         float lp[10] = {0};
-        anydoll_set_stocking_liquid(e, 6.5f, 0.036f, 2.5f, 1.1f, 1.2f, 0.0f, 0.99f, 0.98f, 0.95f, 0.92f);
+        anydoll_set_stocking_liquid(e, 6.5f, 0.036f, 1.3f, 1.05f, 1.2f, 0.0f, 0.88f, 0.96f, 1.0f, 0.34f);
         anydoll_get_stocking_liquid(e, lp);
         assert(fabsf(lp[0] - 6.5f) < 1e-4f && fabsf(lp[1] - 0.036f) < 1e-4f);
-        assert(fabsf(lp[5] - 0.0f) < 1e-4f && fabsf(lp[9] - 0.92f) < 1e-4f);
+        assert(fabsf(lp[5] - 0.0f) < 1e-4f && fabsf(lp[9] - 0.34f) < 1e-4f);
+
+        /* 6a. Robin (Full Outfit / Stocking OFF) */
+        if (chk) {
+            anydoll_set_stocking(e, 0, 0.08f, 0.07f, 0.09f, 20.0f, 0, 0.98f, 0.98f);
+            anydoll_stocking_dry_all(e);
+            assert(anydoll_stocking_wet_ml(e) < 1e-5f);
+            assert(anydoll_stocking_active_drops(e) == 0);
+            anydoll_stocking_splash_demo(e);
+            for (int f = 0; f < 45; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            float r_wet = anydoll_stocking_wet_ml(e);
+            int r_drops = anydoll_stocking_active_drops(e);
+            assert(r_wet > 0.2f && r_drops > 4);
+            /* Drizzle + Slow-mo mode check */
+            anydoll_stocking_dry_all(e);
+            anydoll_set_stocking_liquid_modes(e, 1, 0);
+            for (int f = 0; f < 45; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            assert(anydoll_stocking_active_drops(e) > 0 && anydoll_stocking_wet_ml(e) > 0.0f);
+            anydoll_set_stocking_liquid_modes(e, 0, 1);
+            for (int f = 0; f < 15; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            anydoll_set_stocking_liquid_modes(e, 0, 0);
+            anydoll_stocking_dry_all(e);
+            assert(anydoll_stocking_wet_ml(e) < 1e-5f && anydoll_stocking_active_drops(e) == 0);
+            printf("  OK: Robin bare/full-outfit fluid + drizzle + slow-mo PASSED (wet=%.2f ml, drops=%d)\n", r_wet, r_drops);
+        }
+
+        /* 6b. Universal Built-in Demo (Aether-Chan) + screen-space Möller-Trumbore splash raycast */
+        assert(anydoll_load_demo(e, err, sizeof err) == 0);
+        anydoll_gl_resize(e, 1080, 1920);
+        anydoll_set_stocking_liquid(e, 7.0f, 0.036f, 1.3f, 1.0f, 1.1f, 0.0f, 0.88f, 0.96f, 1.0f, 0.34f);
         anydoll_stocking_dry_all(e);
-        assert(anydoll_stocking_wet_ml(e) < 1e-5f);
+        anydoll_step_and_render(e, 1.0 / 60.0);
+        int demo_hit = 0;
+        for (int ti = 0; ti < 5 && !demo_hit; ti++) {
+            demo_hit = anydoll_stocking_splash_at(e, 0.50f, 0.40f + ti * 0.06f);
+        }
+        assert(demo_hit == 1);
         anydoll_stocking_splash_demo(e);
+        for (int f = 0; f < 50; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        float d_wet = anydoll_stocking_wet_ml(e);
+        int d_drops = anydoll_stocking_active_drops(e);
+        assert(d_wet > 0.2f && d_drops > 4);
+        /* Rain drizzle on Universal Demo */
+        anydoll_stocking_dry_all(e);
+        anydoll_set_stocking_liquid_modes(e, 1, 0);
+        for (int f = 0; f < 40; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        assert(anydoll_stocking_active_drops(e) > 0);
+        anydoll_set_stocking_liquid_modes(e, 0, 0);
+        anydoll_stocking_dry_all(e);
+        printf("  OK: Universal Demo fluid + raycast splash + drizzle PASSED (wet=%.2f ml, drops=%d)\n", d_wet, d_drops);
+
+        /* 6c. Universal VRM 0.x */
+        assert(anydoll_load_glb_vrm(e, vrm_path, err, sizeof err) == 0);
+        anydoll_stocking_dry_all(e);
+        anydoll_stocking_splash_demo(e);
+        for (int f = 0; f < 30; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        assert(anydoll_stocking_wet_ml(e) > 0.1f && anydoll_stocking_active_drops(e) > 2);
         anydoll_stocking_dry_all(e);
         assert(anydoll_stocking_wet_ml(e) < 1e-5f);
-        printf("  OK: Stocking Lab Liquid / Splash / Dry C11 API PASSED\n");
+
+        /* 6d. Universal MMD PMX 2.0 */
+        assert(anydoll_load_pmx(e, pmx_path, err, sizeof err) == 0);
+        anydoll_stocking_dry_all(e);
+        anydoll_stocking_splash_demo(e);
+        for (int f = 0; f < 30; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        assert(anydoll_stocking_wet_ml(e) > 0.1f && anydoll_stocking_active_drops(e) > 2);
+        anydoll_stocking_dry_all(e);
+        assert(anydoll_stocking_wet_ml(e) < 1e-5f);
+        printf("  OK: Universal VRM 0.x & PMX 2.0 fluid simulation PASSED\n");
     }
 
     anydoll_destroy(e);

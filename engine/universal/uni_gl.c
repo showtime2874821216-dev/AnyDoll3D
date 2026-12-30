@@ -48,21 +48,28 @@ struct UniGL {
     uint32_t n_tex;
     float *dyn_vb;
 
-    GLuint vao_mesh, vao_empty;
-    GLuint vb_dyn, vb_uv, ib;
+    GLuint vao_mesh, vao_empty, vao_air;
+    GLuint vb_dyn, vb_uv, vb_rest, vb_air, ib;
     GLuint tex[UNI_MAX_TEX];
-    GLuint tex_white;
+    GLuint tex_white, tex_wet;
     uint8_t mat_hidden[UNI_MAX_MAT];
+    int   wet_active, air_count;
+    float liquid_rgba[4];
+    float body_bounds[4]; /* y_foot, y_hip, y_top, 0 */
+    float leg_x[2];       /* leg_x_hi, leg_x_lo */
+    float air_pts[96 * 8];
 
     GLuint shadow_fbo, shadow_tex;
     GLuint msaa_fbo, msaa_col_rb, msaa_dep_rb;
     GLuint res_fbo, res_tex, res_dep_rb;
 
-    GLuint prog_bg, prog_shadow, prog_floor, prog_toon, prog_outline, prog_resolve;
+    GLuint prog_bg, prog_shadow, prog_floor, prog_toon, prog_outline, prog_resolve, prog_drop;
     GLint bg_top, bg_bot;
     GLint sh_lvp;
     GLint fl_vp, fl_y, fl_col;
     GLint tn_vp, tn_lvp, tn_cam, tn_light, tn_base, tn_shade, tn_rim, tn_emis, tn_shd, tn_flg, tn_tex, tn_shtex, tn_shon;
+    GLint tn_wet, tn_liq, tn_wcfg, tn_bnds;
+    GLint dr_vp, dr_liq;
     GLint ol_vp, ol_cam, ol_w, ol_col, ol_flg, ol_shd, ol_tex;
     GLint rs_tex, rs_cfg;
 };
@@ -270,7 +277,8 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->prog_toon    = make_prog(UNI_VS_SURF, UNI_FS_TOON, err, errlen);
     g->prog_outline = make_prog(UNI_VS_OUTLINE, UNI_FS_OUTLINE, err, errlen);
     g->prog_resolve = make_prog(UNI_VS_BG, UNI_FS_RESOLVE, err, errlen);
-    if (!g->prog_bg || !g->prog_shadow || !g->prog_floor || !g->prog_toon || !g->prog_outline || !g->prog_resolve) {
+    g->prog_drop    = make_prog(UNI_VS_DROP, UNI_FS_DROP, err, errlen);
+    if (!g->prog_bg || !g->prog_shadow || !g->prog_floor || !g->prog_toon || !g->prog_outline || !g->prog_resolve || !g->prog_drop) {
         uni_gl_destroy(g); return NULL;
     }
 
@@ -293,6 +301,12 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->tn_tex   = glGetUniformLocation(g->prog_toon, "t_base");
     g->tn_shtex = glGetUniformLocation(g->prog_toon, "t_shadow");
     g->tn_shon  = glGetUniformLocation(g->prog_toon, "u_shadow_on");
+    g->tn_wet   = glGetUniformLocation(g->prog_toon, "t_wet");
+    g->tn_liq   = glGetUniformLocation(g->prog_toon, "u_liquid_col");
+    g->tn_wcfg  = glGetUniformLocation(g->prog_toon, "u_wet_cfg");
+    g->tn_bnds  = glGetUniformLocation(g->prog_toon, "u_body_bounds");
+    g->dr_vp    = glGetUniformLocation(g->prog_drop, "u_vp");
+    g->dr_liq   = glGetUniformLocation(g->prog_drop, "u_liquid_col");
     g->ol_vp    = glGetUniformLocation(g->prog_outline, "u_vp");
     g->ol_cam   = glGetUniformLocation(g->prog_outline, "u_cam_pos");
     g->ol_w     = glGetUniformLocation(g->prog_outline, "u_outline_w");
@@ -303,10 +317,22 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->rs_tex   = glGetUniformLocation(g->prog_resolve, "t_color");
     g->rs_cfg   = glGetUniformLocation(g->prog_resolve, "u_res");
 
+    g->liquid_rgba[0] = 1.0f; g->liquid_rgba[1] = 1.0f; g->liquid_rgba[2] = 1.0f; g->liquid_rgba[3] = 0.07f;
+    {
+        float mh = fmaxf(m->bounds_max[1] - m->bounds_min[1], 0.5f);
+        g->body_bounds[0] = m->bounds_min[1];
+        g->body_bounds[1] = m->bounds_min[1] + mh * 0.55f;
+        g->body_bounds[2] = m->bounds_max[1];
+        g->body_bounds[3] = 0.0f;
+        g->leg_x[0] = mh * 0.055f;
+        g->leg_x[1] = mh * 0.062f;
+    }
+
     glGenVertexArrays(1, &g->vao_mesh);
     glGenVertexArrays(1, &g->vao_empty);
     glGenBuffers(1, &g->vb_dyn);
     glGenBuffers(1, &g->vb_uv);
+    glGenBuffers(1, &g->vb_rest);
     glGenBuffers(1, &g->ib);
 
     glBindVertexArray(g->vao_mesh);
@@ -321,6 +347,11 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 2 * sizeof(float)), m->uv, GL_STATIC_DRAW);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 8, (const void *)0);
+
+    glBindBuffer(GL_ARRAY_BUFFER, g->vb_rest);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 3 * sizeof(float)), m->rest_pos, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 12, (const void *)0);
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->ib);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_indices * sizeof(uint32_t)), m->indices, GL_STATIC_DRAW);
@@ -355,13 +386,18 @@ void uni_gl_destroy(UniGL *g) {
     if (g->prog_toon) glDeleteProgram(g->prog_toon);
     if (g->prog_outline) glDeleteProgram(g->prog_outline);
     if (g->prog_resolve) glDeleteProgram(g->prog_resolve);
+    if (g->prog_drop) glDeleteProgram(g->prog_drop);
     if (g->vao_mesh) glDeleteVertexArrays(1, &g->vao_mesh);
     if (g->vao_empty) glDeleteVertexArrays(1, &g->vao_empty);
+    if (g->vao_air) glDeleteVertexArrays(1, &g->vao_air);
     if (g->vb_dyn) glDeleteBuffers(1, &g->vb_dyn);
     if (g->vb_uv) glDeleteBuffers(1, &g->vb_uv);
+    if (g->vb_rest) glDeleteBuffers(1, &g->vb_rest);
+    if (g->vb_air) glDeleteBuffers(1, &g->vb_air);
     if (g->ib) glDeleteBuffers(1, &g->ib);
     for (uint32_t i = 0; i < UNI_MAX_TEX; i++) if (g->tex[i]) glDeleteTextures(1, &g->tex[i]);
     if (g->tex_white) glDeleteTextures(1, &g->tex_white);
+    if (g->tex_wet) glDeleteTextures(1, &g->tex_wet);
     free(g->dyn_vb);
     free(g);
 }
@@ -551,6 +587,8 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
 
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g->shadow_tex ? g->shadow_tex : g->tex_white);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, g->tex_wet ? g->tex_wet : g->tex_white);
 
     glUseProgram(g->prog_toon);
     glUniformMatrix4fv(g->tn_vp, 1, GL_FALSE, vp);
@@ -559,6 +597,10 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform3fv(g->tn_light, 1, light);
     glUniform1i(g->tn_shtex, 1);
     glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
+    if (g->tn_wet >= 0) glUniform1i(g->tn_wet, 2);
+    if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
+    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
+    if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     glBindVertexArray(g->vao_mesh);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
@@ -600,6 +642,10 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform3fv(g->tn_light, 1, light);
     glUniform1i(g->tn_shtex, 1);
     glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
+    if (g->tn_wet >= 0) glUniform1i(g->tn_wet, 2);
+    if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
+    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
+    if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
         const UniMaterial *mt = &m->materials[pr->material];
@@ -607,7 +653,71 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         if (pr->material < UNI_MAX_MAT && g->mat_hidden[pr->material]) continue;
         draw_prim_toon(g, m, pr);
     }
+
+    /* 3D Airborne Splash Crown & Falling Drip Teardrops */
+    if (g->air_count > 0 && g->prog_drop) {
+        if (!g->vao_air) {
+            glGenVertexArrays(1, &g->vao_air);
+            glGenBuffers(1, &g->vb_air);
+            glBindVertexArray(g->vao_air);
+            glBindBuffer(GL_ARRAY_BUFFER, g->vb_air);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(96 * 6 * 6 * sizeof(float)), NULL, GL_STREAM_DRAW);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (const void *)0);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 24, (const void *)12);
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 24, (const void *)20);
+            glBindVertexArray(0);
+        }
+        float vbuf[96 * 6 * 6];
+        float cf[3] = { -cam_fwd[0], -cam_fwd[1], -cam_fwd[2] };
+        int n = g->air_count > 96 ? 96 : g->air_count;
+        int out_v = 0;
+        for (int i = 0; i < n; i++) {
+            const float *p = g->air_pts + i * 8;
+            float px = p[0], py = p[1], pz = p[2];
+            float vx = p[3], vy = p[4], vz = p[5];
+            float rad = p[6] * 1.45f;
+            float alpha = p[7];
+            float spd = sqrtf(vx * vx + vy * vy + vz * vz);
+            float upx = cam_up[0], upy = cam_up[1], upz = cam_up[2];
+            if (spd > 0.08f) {
+                float tx = -vx / spd, ty = -vy / spd, tz = -vz / spd;
+                float dtf = tx * cf[0] + ty * cf[1] + tz * cf[2];
+                tx -= cf[0] * dtf; ty -= cf[1] * dtf; tz -= cf[2] * dtf;
+                float tl = sqrtf(tx * tx + ty * ty + tz * tz);
+                if (tl > 0.05f) { upx = tx / tl; upy = ty / tl; upz = tz / tl; }
+            }
+            float rtx = upy * cf[2] - upz * cf[1];
+            float rty = upz * cf[0] - upx * cf[2];
+            float rtz = upx * cf[1] - upy * cf[0];
+            float rl = sqrtf(rtx * rtx + rty * rty + rtz * rtz);
+            if (rl > 1e-5f) { rtx /= rl; rty /= rl; rtz /= rl; }
+            else { rtx = right[0]; rty = right[1]; rtz = right[2]; }
+            float stretch = 1.0f + (spd * 0.85f > 2.2f ? 2.2f : spd * 0.85f);
+            float rx = rtx * rad, ry = rty * rad, rz = rtz * rad;
+            float ux = upx * rad * stretch, uy = upy * rad * stretch, uz = upz * rad * stretch;
+            static const float Q[6][2] = { {-1,-1},{1,-1},{1,1}, {-1,-1},{1,1},{-1,1} };
+            for (int k = 0; k < 6; k++) {
+                float *o = vbuf + (out_v++) * 6;
+                o[0] = px + rx * Q[k][0] + ux * Q[k][1];
+                o[1] = py + ry * Q[k][0] + uy * Q[k][1];
+                o[2] = pz + rz * Q[k][0] + uz * Q[k][1];
+                o[3] = Q[k][0]; o[4] = Q[k][1]; o[5] = alpha;
+            }
+        }
+        glDisable(GL_CULL_FACE);
+        glUseProgram(g->prog_drop);
+        if (g->dr_vp >= 0) glUniformMatrix4fv(g->dr_vp, 1, GL_FALSE, vp);
+        if (g->dr_liq >= 0) glUniform4fv(g->dr_liq, 1, g->liquid_rgba);
+        glBindVertexArray(g->vao_air);
+        glBindBuffer(GL_ARRAY_BUFFER, g->vb_air);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(out_v * 6 * sizeof(float)), vbuf);
+        glDrawArrays(GL_TRIANGLES, 0, out_v);
+    }
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
 
     /* Pass 2: MSAA Blit + SSAA Downscale + CAS Crisp Sharpen + sRGB OETF to Screen */
     if (g->msaa_samples >= 2) {
@@ -642,6 +752,48 @@ int uni_gl_mat_visible(const UniGL *g, int mat_idx) {
     if (!g || mat_idx < 0 || mat_idx >= UNI_MAX_MAT) return 1;
     return g->mat_hidden[mat_idx] ? 0 : 1;
 }
+
+void uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, int active) {
+    if (!g) return;
+    g->wet_active = active ? 1 : 0;
+    if (!rgba || w <= 0 || h <= 0) return;
+    if (!g->tex_wet) glGenTextures(1, &g->tex_wet);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, g->tex_wet);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity) {
+    if (!g) return;
+    g->liquid_rgba[0] = um_clampf(r, 0.0f, 1.0f);
+    g->liquid_rgba[1] = um_clampf(g_col, 0.0f, 1.0f);
+    g->liquid_rgba[2] = um_clampf(b, 0.0f, 1.0f);
+    g->liquid_rgba[3] = um_clampf(opacity, 0.0f, 1.0f);
+}
+
+void uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, float leg_x_hi, float leg_x_lo) {
+    if (!g) return;
+    g->body_bounds[0] = y_foot;
+    g->body_bounds[1] = y_hip;
+    g->body_bounds[2] = y_top;
+    g->body_bounds[3] = 0.0f;
+    g->leg_x[0] = leg_x_hi;
+    g->leg_x[1] = leg_x_lo;
+}
+
+void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) {
+    if (!g) return;
+    if (!pts_8f || count <= 0) { g->air_count = 0; return; }
+    if (count > 96) count = 96;
+    memcpy(g->air_pts, pts_8f, (size_t)count * 8 * sizeof(float));
+    g->air_count = count;
+}
 #else
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen) {
     (void)m; (void)width; (void)height; set_err(err, errlen, "headless stub"); return NULL;
@@ -653,6 +805,10 @@ void uni_gl_set_background(UniGL *g, int t, int f, int o) { (void)g; (void)t; (v
 void uni_gl_set_quality(UniGL *g, float rs, float sh, int ss) { (void)g; (void)rs; (void)sh; (void)ss; }
 void uni_gl_set_mat_visible(UniGL *g, int mat_idx, int visible) { (void)g; (void)mat_idx; (void)visible; }
 int  uni_gl_mat_visible(const UniGL *g, int mat_idx) { (void)g; (void)mat_idx; return 1; }
+void uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, int active) { (void)g; (void)w; (void)h; (void)rgba; (void)active; }
+void uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity) { (void)g; (void)r; (void)g_col; (void)b; (void)opacity; }
+void uni_gl_set_liquid_bounds(UniGL *g, float yf, float yh, float yt, float lx0, float lx1) { (void)g; (void)yf; (void)yh; (void)yt; (void)lx0; (void)lx1; }
+void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) { (void)g; (void)count; (void)pts_8f; }
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) { (void)g; (void)m; (void)st; (void)cam; }
 #endif
 
