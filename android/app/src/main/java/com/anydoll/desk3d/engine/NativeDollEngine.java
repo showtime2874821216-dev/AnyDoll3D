@@ -372,6 +372,24 @@ public final class NativeDollEngine {
     public synchronized void stockingGrabEnd() {
         if (handle != 0) nativeStockingGrabEnd(handle);
     }
+    public synchronized void setStockingLiquid(float flow, float spread, float viscosity,
+                                               float surfaceTension, float absorption, float evaporation,
+                                               float r, float g, float b, float opacity) {
+        if (handle != 0) nativeSetStockingLiquid(handle, flow, spread, viscosity,
+                surfaceTension, absorption, evaporation, r, g, b, opacity);
+    }
+    public synchronized int stockingSplashAt(float nx, float ny) {
+        return handle != 0 ? nativeStockingSplashAt(handle, nx, ny) : 0;
+    }
+    public synchronized void stockingSplashDemo() {
+        if (handle != 0) nativeStockingSplashDemo(handle);
+    }
+    public synchronized void stockingDryAll() {
+        if (handle != 0) nativeStockingDryAll(handle);
+    }
+    public synchronized float getStockingWetMl() {
+        return handle != 0 ? nativeStockingWetMl(handle) : 0f;
+    }
     public synchronized int holdBegin(float nx, float ny) {
         return handle != 0 ? nativeHoldBegin(handle, nx, ny) : 0;
     }
@@ -838,6 +856,13 @@ public final class NativeDollEngine {
     private static native int nativeStockingGrabBegin(long h, float nx, float ny);
     private static native int nativeStockingGrabMove(long h, float nx, float ny);
     private static native void nativeStockingGrabEnd(long h);
+    private static native void nativeSetStockingLiquid(long h, float flow, float spread, float viscosity,
+                                                       float surfaceTension, float absorption, float evaporation,
+                                                       float r, float g, float b, float opacity);
+    private static native int nativeStockingSplashAt(long h, float nx, float ny);
+    private static native void nativeStockingSplashDemo(long h);
+    private static native void nativeStockingDryAll(long h);
+    private static native float nativeStockingWetMl(long h);
     private static native int nativeHoldBegin(long h, float nx, float ny);
     private static native int nativeHoldMove(long h, float nx, float ny);
     private static native void nativeHoldEnd(long h);

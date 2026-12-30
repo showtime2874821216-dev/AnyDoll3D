@@ -512,6 +512,21 @@ int main(void) {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }
 
+    /* 6. Test v3.9.96 Stocking Lab Liquid / Splash Simulation API */
+    {
+        float lp[10] = {0};
+        anydoll_set_stocking_liquid(e, 6.5f, 0.036f, 2.5f, 1.1f, 1.2f, 0.0f, 0.99f, 0.98f, 0.95f, 0.92f);
+        anydoll_get_stocking_liquid(e, lp);
+        assert(fabsf(lp[0] - 6.5f) < 1e-4f && fabsf(lp[1] - 0.036f) < 1e-4f);
+        assert(fabsf(lp[5] - 0.0f) < 1e-4f && fabsf(lp[9] - 0.92f) < 1e-4f);
+        anydoll_stocking_dry_all(e);
+        assert(anydoll_stocking_wet_ml(e) < 1e-5f);
+        anydoll_stocking_splash_demo(e);
+        anydoll_stocking_dry_all(e);
+        assert(anydoll_stocking_wet_ml(e) < 1e-5f);
+        printf("  OK: Stocking Lab Liquid / Splash / Dry C11 API PASSED\n");
+    }
+
     anydoll_destroy(e);
     printf("ALL C11 ENGINE TESTS PASSED!\n");
     return 0;

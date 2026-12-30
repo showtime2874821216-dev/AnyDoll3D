@@ -113,6 +113,15 @@ void anydoll_get_stocking_physics(const AnyDollEngine *e, float out6[6]);
 int  anydoll_stocking_grab_begin(AnyDollEngine *e, float norm_x, float norm_y);
 int  anydoll_stocking_grab_move(AnyDollEngine *e, float norm_x, float norm_y);
 void anydoll_stocking_grab_end(AnyDollEngine *e);
+void anydoll_set_stocking_liquid(AnyDollEngine *e,
+                                 float flow, float spread, float viscosity,
+                                 float surface_tension, float absorption, float evaporation,
+                                 float r, float g, float b, float opacity);
+void anydoll_get_stocking_liquid(const AnyDollEngine *e, float out10[10]);
+int  anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y);
+void anydoll_stocking_splash_demo(AnyDollEngine *e);
+void anydoll_stocking_dry_all(AnyDollEngine *e);
+float anydoll_stocking_wet_ml(const AnyDollEngine *e);
 int  anydoll_hold_begin(AnyDollEngine *e, float norm_x, float norm_y);
 int  anydoll_hold_move(AnyDollEngine *e, float norm_x, float norm_y);
 void anydoll_hold_end(AnyDollEngine *e);

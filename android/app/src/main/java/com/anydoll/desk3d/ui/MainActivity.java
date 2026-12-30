@@ -107,13 +107,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private float animDurationSec = 3.0f;
     private float animCurTimeSec = 0.0f;
     private String pendingExportAnimJson = null;
-    private TextView interactTouchBtn, interactHoldBtn, interactPeelBtn, interactTearBtn, interactHintLabel;
-    private static final int INTERACT_SUB_TOUCH = 0;
-    private static final int INTERACT_SUB_PEEL  = 1;
-    private static final int INTERACT_SUB_TEAR  = 2;
-    private static final int INTERACT_SUB_HOLD  = 3;
+    private TextView interactTouchBtn, interactHoldBtn, interactPeelBtn, interactTearBtn, interactSplashBtn, interactHintLabel;
+    private static final int INTERACT_SUB_TOUCH  = 0;
+    private static final int INTERACT_SUB_PEEL   = 1;
+    private static final int INTERACT_SUB_TEAR   = 2;
+    private static final int INTERACT_SUB_HOLD   = 3;
+    private static final int INTERACT_SUB_SPLASH = 4;
     private int stockingGrabLeg = 0;
     private int modelHoldZone = 0;
+    private int splashHitLeg = 0;
+    private long lastSplashMs = 0L;
     private int interactSubMode = INTERACT_SUB_TOUCH;
     private TextView sheetTitle;
 
@@ -357,6 +360,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         renderer.setStockingPhysics(options.stockingStiffness, options.stockingToughness,
                 options.stockingRunTendency, options.stockingTension,
                 options.stockingAdhesion, options.stockingPullWrinkles);
+        float[] liq = ModelLibraryManager.liquidRgba(options.liquidPresetIdx);
+        renderer.setStockingLiquid(options.liquidFlow, options.liquidSpread,
+                options.liquidViscosity, options.liquidSurfaceTension,
+                options.liquidAbsorption, options.liquidEvaporation,
+                liq[0], liq[1], liq[2], options.liquidOpacity);
         renderer.setGarmentPeel(options.outerPeel, options.skirtPeel);
         if (save) ModelLibraryManager.saveOptions(this, options);
     }
@@ -367,7 +375,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (interactHoldBtn != null) styleSegBtn(interactHoldBtn, sub == INTERACT_SUB_HOLD);
         if (interactPeelBtn != null) styleSegBtn(interactPeelBtn, sub == INTERACT_SUB_PEEL);
         if (interactTearBtn != null) styleSegBtn(interactTearBtn, sub == INTERACT_SUB_TEAR);
-        if (sub == INTERACT_SUB_TEAR && !options.stockingOn) {
+        if (interactSplashBtn != null) styleSegBtn(interactSplashBtn, sub == INTERACT_SUB_SPLASH);
+        if ((sub == INTERACT_SUB_TEAR || sub == INTERACT_SUB_SPLASH) && !options.stockingOn) {
             options.stockingOn = true;
             if (options.stockingLeft < 0.1f && options.stockingRight < 0.1f) {
                 options.stockingLeft = 0.98f;
@@ -382,6 +391,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 interactHintLabel.setText("🤏 捏住上衣上滑脱下 · 捏住裙摆/左右腿丝袜下滑脱到任意位置松手即停");
             } else if (sub == INTERACT_SUB_TEAR) {
                 interactHintLabel.setText("✂️ 按住双腿丝袜任意位置拖拽拉扯，超过韧性即可精准撕裂抽丝");
+            } else if (sub == INTERACT_SUB_SPLASH) {
+                interactHintLabel.setText("💧 点击或滑动丝袜表面实时泼水浸透与重力滴流（空白处拖动可旋转镜头）");
             } else {
                 interactHintLabel.setText("✨ 精准 3D 表面轻触：按住头发/裙摆/身体拖动触发实时物理，点击部位触发互动");
             }
@@ -389,6 +400,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (sub == INTERACT_SUB_HOLD) showFeedback("✊ 已切换【捏住不放】：指哪捏哪，全形态持续抓握拖拽并实时物理形变（点空白处可旋转）");
         else if (sub == INTERACT_SUB_PEEL) showFeedback("🤏 已切换【手动捏脱】：拖动上衣/裙摆/丝袜可停在任意位置");
         else if (sub == INTERACT_SUB_TEAR) showFeedback("✂️ 已切换【拉扯撕袜】：按住丝袜任意位置拖拽拉扯，超过韧性即精准撕裂（点空白处可旋转）");
+        else if (sub == INTERACT_SUB_SPLASH) showFeedback("💧 已切换【泼水打湿】：轻点或滑动丝袜实时泼水浸透、白丝透肤、黑丝加深与滴流");
         else showFeedback("✨ 已切换【物理轻触】：精准 3D 表面拾取，拖动触发头发裙摆与身体软体物理");
     }
 
@@ -404,6 +416,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         interactHintLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         addBottomMargin(box, interactHintLabel, dp(6));
 
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -412,10 +426,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         interactHoldBtn = makeSegBtn("✊ 捏住", false);
         interactPeelBtn = makeSegBtn("🤏 捏脱", false);
         interactTearBtn = makeSegBtn("✂️ 撕袜", false);
+        interactSplashBtn = makeSegBtn("💧 泼水", false);
         interactTouchBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TOUCH));
         interactHoldBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_HOLD));
         interactPeelBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_PEEL));
         interactTearBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_TEAR));
+        interactSplashBtn.setOnClickListener(v -> setInteractSubMode(INTERACT_SUB_SPLASH));
 
         TextView rstBtn = makeChip("↺ 复原", 0xFF28375E, 0xFFEAF2FF);
         rstBtn.setOnClickListener(v -> {
@@ -431,18 +447,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
             options.hideShoes = false;
             renderer.resetParts();
             renderer.clearStockingTears();
+            renderer.stockingDryAll();
             syncStockingToEngine(true);
-            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜（含撕裂缝补）");
+            showFeedback("✓ 已复原上衣、裙摆、鞋子与丝袜（含撕裂缝补与烘干）");
         });
 
         row.addView(interactTouchBtn);
         row.addView(interactHoldBtn);
         row.addView(interactPeelBtn);
         row.addView(interactTearBtn);
+        row.addView(interactSplashBtn);
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(4), 1);
         row.addView(new View(this), gap);
         row.addView(rstBtn);
-        box.addView(row);
+        hs.addView(row);
+        box.addView(hs);
         return box;
     }
 
@@ -1014,6 +1033,190 @@ public final class MainActivity extends Activity implements SensorEventListener 
             tHs.addView(tearRow);
             addBottomMargin(sheetBody, tHs, dp(8));
 
+            /* Real-Time Liquid / Splash Lab (upgraded from fabric-tear.vercel.app) */
+            addSectionLabel(sheetBody, "💧 泼水与液膜实验室（浸透透肤 · 重力滴流 · 弯月面高光）");
+            HorizontalScrollView wHs = new HorizontalScrollView(this);
+            wHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout wetRow = new LinearLayout(this);
+            wetRow.setOrientation(LinearLayout.HORIZONTAL);
+            TextView splashModeBtn = makeChip("💧 手动泼水", 0xFF0E7490, 0xFFFFFFFF);
+            splashModeBtn.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                setInteractMode(MODE_INTERACT);
+                setInteractSubMode(INTERACT_SUB_SPLASH);
+            });
+            TextView splashDemoBtn = makeChip("🌊 泼水演示", 0xFF1D4ED8, 0xFFEAF2FF);
+            splashDemoBtn.setOnClickListener(v -> {
+                options.stockingOn = true;
+                syncStockingToEngine(true);
+                renderer.stockingSplashDemo();
+                showFeedback("🌊 已向丝袜表面泼洒液体（观察毛细浸透与滴流）");
+            });
+            TextView dryBtn = makeChip("💨 一键烘干", 0xFF1F3A52, 0xFFEAF2FF);
+            dryBtn.setOnClickListener(v -> {
+                renderer.stockingDryAll();
+                showFeedback("💨 丝袜已完全烘干");
+            });
+            boolean stayWet = options.liquidEvaporation <= 0.01f;
+            TextView stayWetBtn = makeChip(stayWet ? "✓ 保持湿润" : "○ 保持湿润",
+                    stayWet ? 0xFF0284C7 : 0xFF1A2540, 0xFFFFFFFF);
+            stayWetBtn.setOnClickListener(v -> {
+                options.liquidEvaporation = (options.liquidEvaporation <= 0.01f) ? 0.5f : 0.0f;
+                syncStockingToEngine(true);
+                refreshSheetContent();
+                showFeedback(options.liquidEvaporation <= 0.01f ? "💧 已开启保持湿润（不蒸发）" : "已恢复自动干燥");
+            });
+            wetRow.addView(splashModeBtn);
+            wetRow.addView(splashDemoBtn);
+            wetRow.addView(dryBtn);
+            wetRow.addView(stayWetBtn);
+            wHs.addView(wetRow);
+            addBottomMargin(sheetBody, wHs, dp(6));
+
+            /* 4 Liquid Material Presets */
+            HorizontalScrollView lpHs = new HorizontalScrollView(this);
+            lpHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout lpRow = new LinearLayout(this);
+            lpRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] lpNames = {"清水", "牛奶", "蜂蜜", "玫瑰"};
+            int[] lpBgs = {0xFF1E3A5F, 0xFFD8D6CF, 0xFF8C621B, 0xFF8F284C};
+            for (int li = 0; li < lpNames.length; li++) {
+                final int lIdx = li;
+                boolean act = options.liquidPresetIdx == li;
+                TextView lc = makeChip((act ? "✓ " : "") + lpNames[li],
+                        act ? 0xFF0284C7 : lpBgs[li],
+                        (li == 1 && !act) ? 0xFF101828 : 0xFFFFFFFF);
+                lc.setOnClickListener(v -> {
+                    options.liquidPresetIdx = lIdx;
+                    float[] rgba = ModelLibraryManager.liquidRgba(lIdx);
+                    options.liquidOpacity = rgba[3];
+                    if (lIdx == 0) options.liquidViscosity = 1.8f;
+                    else if (lIdx == 1) options.liquidViscosity = 3.2f;
+                    else if (lIdx == 2) options.liquidViscosity = 6.2f;
+                    else options.liquidViscosity = 3.6f;
+                    syncStockingToEngine(true);
+                    refreshSheetContent();
+                    showFeedback("💧 已切换液体材质：" + lpNames[lIdx]);
+                });
+                lpRow.addView(lc);
+            }
+            lpHs.addView(lpRow);
+            addBottomMargin(sheetBody, lpHs, dp(6));
+
+            /* Liquid Lab Fine Sliders */
+            TextView flowLbl = addSectionLabel(sheetBody, String.format("单次水量：%.1f ml", options.liquidFlow));
+            SeekBar flowSb = new SeekBar(this);
+            flowSb.setMax(95);
+            flowSb.setProgress(Math.max(0, Math.min(95, Math.round((options.liquidFlow - 0.5f) * 2.5f))));
+            flowSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidFlow = 0.5f + p * 0.4f;
+                    flowLbl.setText(String.format("单次水量：%.1f ml", options.liquidFlow));
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, flowSb, dp(4));
+
+            TextView sprLbl = addSectionLabel(sheetBody, String.format("落点范围：%.1f cm", options.liquidSpread * 100f));
+            SeekBar sprSb = new SeekBar(this);
+            sprSb.setMax(88);
+            sprSb.setProgress(Math.max(0, Math.min(88, Math.round((options.liquidSpread - 0.008f) * 1000f))));
+            sprSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidSpread = 0.008f + p * 0.001f;
+                    sprLbl.setText(String.format("落点范围：%.1f cm", options.liquidSpread * 100f));
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, sprSb, dp(4));
+
+            TextView visLbl = addSectionLabel(sheetBody, String.format("液体黏度：×%.1f（越高流动与浸透越慢）", options.liquidViscosity));
+            SeekBar visSb = new SeekBar(this);
+            visSb.setMax(70);
+            visSb.setProgress(Math.max(0, Math.min(70, Math.round((options.liquidViscosity - 1.0f) * 10f))));
+            visSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidViscosity = 1.0f + p * 0.1f;
+                    visLbl.setText(String.format("液体黏度：×%.1f（越高流动与浸透越慢）", options.liquidViscosity));
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, visSb, dp(4));
+
+            TextView stLbl = addSectionLabel(sheetBody, "表面张力：" + Math.round(options.liquidSurfaceTension * 100) + "%（越高液滴越聚拢）");
+            SeekBar stSb = new SeekBar(this);
+            stSb.setMax(120);
+            stSb.setProgress(Math.max(0, Math.min(120, Math.round((options.liquidSurfaceTension - 0.3f) * 100f))));
+            stSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidSurfaceTension = 0.3f + p * 0.01f;
+                    stLbl.setText("表面张力：" + Math.round(options.liquidSurfaceTension * 100) + "%（越高液滴越聚拢）");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, stSb, dp(4));
+
+            TextView absLbl = addSectionLabel(sheetBody, String.format("浸透速度：×%.1f", options.liquidAbsorption));
+            SeekBar absSb = new SeekBar(this);
+            absSb.setMax(28);
+            absSb.setProgress(Math.max(0, Math.min(28, Math.round((options.liquidAbsorption - 0.2f) * 10f))));
+            absSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidAbsorption = 0.2f + p * 0.1f;
+                    absLbl.setText(String.format("浸透速度：×%.1f", options.liquidAbsorption));
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, absSb, dp(4));
+
+            TextView evpLbl = addSectionLabel(sheetBody, options.liquidEvaporation <= 0.01f
+                    ? "干燥速度：保持湿润" : String.format("干燥速度：×%.1f", options.liquidEvaporation));
+            SeekBar evpSb = new SeekBar(this);
+            evpSb.setMax(30);
+            evpSb.setProgress(Math.max(0, Math.min(30, Math.round(options.liquidEvaporation * 10f))));
+            evpSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidEvaporation = p * 0.1f;
+                    evpLbl.setText(p == 0 ? "干燥速度：保持湿润" : String.format("干燥速度：×%.1f", options.liquidEvaporation));
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, evpSb, dp(4));
+
+            TextView opqLbl = addSectionLabel(sheetBody, "液体不透明度：" + Math.round(options.liquidOpacity * 100) + "%");
+            SeekBar opqSb = new SeekBar(this);
+            opqSb.setMax(100);
+            opqSb.setProgress(Math.max(0, Math.min(100, Math.round(options.liquidOpacity * 100f))));
+            opqSb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                    if (!fromUser) return;
+                    options.liquidOpacity = p / 100f;
+                    opqLbl.setText("液体不透明度：" + p + "%");
+                    syncStockingToEngine(false);
+                }
+                @Override public void onStartTrackingTouch(SeekBar sb) {}
+                @Override public void onStopTrackingTouch(SeekBar sb) { syncStockingToEngine(true); }
+            });
+            addBottomMargin(sheetBody, opqSb, dp(8));
+
             /* Quick Wear / Pull-Off Presets */
             HorizontalScrollView qHs = new HorizontalScrollView(this);
             qHs.setHorizontalScrollBarEnabled(false);
@@ -1481,10 +1684,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
             draggingDetailNode = -1;
             stockingGrabLeg = 0;
             modelHoldZone = 0;
+            splashHitLeg = 0;
             if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_TEAR) {
                 stockingGrabLeg = renderer.stockingGrabBegin(downX / vw, downY / vh);
                 if (stockingGrabLeg != 0) {
                     gizmoOverlay.showTouchRipple(downX, downY);
+                }
+            } else if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_SPLASH) {
+                splashHitLeg = renderer.stockingSplashAt(downX / vw, downY / vh);
+                if (splashHitLeg != 0) {
+                    lastSplashMs = System.currentTimeMillis();
+                    gizmoOverlay.showTouchRipple(downX, downY);
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                 }
             } else if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_HOLD) {
                 modelHoldZone = renderer.holdBegin(downX / vw, downY / vh);
@@ -1545,6 +1756,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.holdEnd();
                 modelHoldZone = 0;
             }
+            splashHitLeg = 0;
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
             draggingDetailNode = -1;
@@ -1589,6 +1801,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     if (interactSubMode == INTERACT_SUB_HOLD) {
                         if (modelHoldZone != 0) {
                             renderer.holdMove(nx, ny);
+                        } else {
+                            renderer.orbit(dx, dy);
+                        }
+                    } else if (interactSubMode == INTERACT_SUB_SPLASH) {
+                        if (splashHitLeg != 0) {
+                            long now = System.currentTimeMillis();
+                            if (now - lastSplashMs >= 95L) {
+                                int hit = renderer.stockingSplashAt(nx, ny);
+                                if (hit != 0) {
+                                    lastSplashMs = now;
+                                    gizmoOverlay.showTouchRipple(e.getX(), e.getY());
+                                }
+                            }
                         } else {
                             renderer.orbit(dx, dy);
                         }

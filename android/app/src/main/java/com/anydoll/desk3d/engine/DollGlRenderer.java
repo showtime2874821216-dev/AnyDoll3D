@@ -170,6 +170,15 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public int stockingGrabBegin(float nx, float ny) { return engine.stockingGrabBegin(nx, ny); }
     public int stockingGrabMove(float nx, float ny) { return engine.stockingGrabMove(nx, ny); }
     public void stockingGrabEnd() { engine.stockingGrabEnd(); }
+    public void setStockingLiquid(float flow, float spread, float viscosity,
+                                  float surfaceTension, float absorption, float evaporation,
+                                  float r, float g, float b, float opacity) {
+        engine.setStockingLiquid(flow, spread, viscosity, surfaceTension, absorption, evaporation, r, g, b, opacity);
+    }
+    public int stockingSplashAt(float nx, float ny) { return engine.stockingSplashAt(nx, ny); }
+    public void stockingSplashDemo() { engine.stockingSplashDemo(); }
+    public void stockingDryAll() { engine.stockingDryAll(); }
+    public float getStockingWetMl() { return engine.getStockingWetMl(); }
     public int holdBegin(float nx, float ny) { return engine.holdBegin(nx, ny); }
     public int holdMove(float nx, float ny) { return engine.holdMove(nx, ny); }
     public void holdEnd() { engine.holdEnd(); }
@@ -402,6 +411,11 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setStockingPhysics(activeOptions.stockingStiffness, activeOptions.stockingToughness,
                             activeOptions.stockingRunTendency, activeOptions.stockingTension,
                             activeOptions.stockingAdhesion, activeOptions.stockingPullWrinkles);
+                    float[] liq = ModelLibraryManager.liquidRgba(activeOptions.liquidPresetIdx);
+                    engine.setStockingLiquid(activeOptions.liquidFlow, activeOptions.liquidSpread,
+                            activeOptions.liquidViscosity, activeOptions.liquidSurfaceTension,
+                            activeOptions.liquidAbsorption, activeOptions.liquidEvaporation,
+                            liq[0], liq[1], liq[2], activeOptions.liquidOpacity);
                     engine.setGarmentPeel(activeOptions.outerPeel, activeOptions.skirtPeel);
                     if (activeOptions.stockingTearPreset > 0) engine.presetStockingTears(activeOptions.stockingTearPreset);
                 }

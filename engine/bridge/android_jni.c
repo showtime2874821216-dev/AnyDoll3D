@@ -572,6 +572,45 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingGrabEnd(
     anydoll_stocking_grab_end(eng(h));
 }
 
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStockingLiquid(
+        JNIEnv *env, jclass cls, jlong h,
+        jfloat flow, jfloat spread, jfloat viscosity,
+        jfloat surfaceTension, jfloat absorption, jfloat evaporation,
+        jfloat r, jfloat g, jfloat b, jfloat opacity) {
+    (void)env; (void)cls;
+    anydoll_set_stocking_liquid(eng(h), flow, spread, viscosity,
+                                surfaceTension, absorption, evaporation, r, g, b, opacity);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingSplashAt(
+        JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {
+    (void)env; (void)cls;
+    return (jint)anydoll_stocking_splash_at(eng(h), nx, ny);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingSplashDemo(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_stocking_splash_demo(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingDryAll(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_stocking_dry_all(eng(h));
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeStockingWetMl(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return (jfloat)anydoll_stocking_wet_ml(eng(h));
+}
+
 JNIEXPORT jint JNICALL
 Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldBegin(
         JNIEnv *env, jclass cls, jlong h, jfloat nx, jfloat ny) {

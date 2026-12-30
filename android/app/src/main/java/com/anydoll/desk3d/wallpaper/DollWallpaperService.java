@@ -538,6 +538,11 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.setStockingPhysics(opts.stockingStiffness, opts.stockingToughness,
                             opts.stockingRunTendency, opts.stockingTension,
                             opts.stockingAdhesion, opts.stockingPullWrinkles);
+                    float[] liq = ModelLibraryManager.liquidRgba(opts.liquidPresetIdx);
+                    engine.setStockingLiquid(opts.liquidFlow, opts.liquidSpread,
+                            opts.liquidViscosity, opts.liquidSurfaceTension,
+                            opts.liquidAbsorption, opts.liquidEvaporation,
+                            liq[0], liq[1], liq[2], opts.liquidOpacity);
                     engine.setGarmentPeel(opts.outerPeel, opts.skirtPeel);
                     engine.presetStockingTears(opts.stockingTearPreset);
                 }

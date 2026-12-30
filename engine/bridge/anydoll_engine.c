@@ -10,6 +10,7 @@
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
 #include "../robin_core/draw_gl.h"
+#include "../robin_core/stocking_lab.h"
 #include "../universal/anydoll_types.h"
 #include "../universal/uni_gl.h"
 #include "../universal/uni_math.h"
@@ -132,6 +133,8 @@ struct AnyDollEngine {
     float    stocking_tension;
     float    stocking_adhesion;
     int      stocking_pull_wrinkles;
+    StockingLab stocking_lab;
+    uint32_t stocking_lab_uploaded_ver;
     int      sp_grabbing;
     int      sp_active;
     int      sp_tear_idx;
@@ -307,6 +310,8 @@ AnyDollEngine *anydoll_create(void) {
     e->stocking_tension = 1.00f;
     e->stocking_adhesion = 0.12f;
     e->stocking_pull_wrinkles = 1;
+    stocking_lab_init(&e->stocking_lab);
+    e->stocking_lab_uploaded_ver = 0;
     e->sp_tear_idx = -1;
     e->outer_peel = 0.0f;
     e->skirt_peel = 0.0f;
@@ -494,6 +499,7 @@ int anydoll_gl_init(AnyDollEngine *e, int width, int height, int gpu_tier, char 
         e->robin_gl = draw_gl_create(&e->robin_pk, e->robin_look_side, e->robin_look_len,
                                      e->width, e->height, init_tier, NULL, err, errlen);
         if (!e->robin_gl) return -1;
+        e->stocking_lab_uploaded_ver = 0;
         draw_gl_set_outfit(e->robin_gl, e->robin_shoes_hidden, e->robin_outer_hidden, e->robin_skirt_hidden);
         draw_gl_set_inner_bare(e->robin_gl, e->robin_inner_bare);
         apply_robin_bg(e);
@@ -699,6 +705,21 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
                                       e->sp_disp, e->sp_strain, e->sp_anchor_rnrm);
         } else {
             draw_gl_set_stocking_pull(e->robin_gl, NULL, 0.0f, NULL, 0.0f, NULL);
+        }
+        if (!e->paused && e->stocking_lab.active) {
+            if (stocking_lab_step(&e->stocking_lab, (float)(dt > 0.0 ? dt : (1.0 / 60.0)))) {
+                e->robin_app.dirty = 1;
+            }
+        }
+        draw_gl_set_stocking_liquid(e->robin_gl,
+                                    e->stocking_lab.params.color[0],
+                                    e->stocking_lab.params.color[1],
+                                    e->stocking_lab.params.color[2],
+                                    e->stocking_lab.params.opacity);
+        if (e->stocking_lab_uploaded_ver != e->stocking_lab.tex_version) {
+            draw_gl_set_stocking_wet_tex(e->robin_gl, SLAB_W, SLAB_H,
+                                         e->stocking_lab.rgba_tex, e->stocking_lab.active);
+            e->stocking_lab_uploaded_ver = e->stocking_lab.tex_version;
         }
         draw_gl_set_garment_peel(e->robin_gl, e->outer_peel, e->skirt_peel);
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
@@ -2874,6 +2895,63 @@ int anydoll_tear_stocking(AnyDollEngine *e, float norm_x, float norm_y, float dx
     float grow = um_clampf(dmag * 0.00055f, 0.0020f, 0.009f);
     spawn_or_widen_stocking_tear(e, rest, rnrm, ang, grow, -1);
     return (rest[0] >= 0.0f) ? 1 : 2;
+}
+
+void anydoll_set_stocking_liquid(AnyDollEngine *e,
+                                 float flow, float spread, float viscosity,
+                                 float surface_tension, float absorption, float evaporation,
+                                 float r, float g, float b, float opacity) {
+    if (!e) return;
+    stocking_lab_set_liquid(&e->stocking_lab, flow, spread, viscosity,
+                            surface_tension, absorption, evaporation, r, g, b, opacity);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+void anydoll_get_stocking_liquid(const AnyDollEngine *e, float out10[10]) {
+    if (!out10) return;
+    if (!e) { memset(out10, 0, 10 * sizeof(float)); return; }
+    out10[0] = e->stocking_lab.params.flow;
+    out10[1] = e->stocking_lab.params.spread;
+    out10[2] = e->stocking_lab.params.viscosity;
+    out10[3] = e->stocking_lab.params.surface_tension;
+    out10[4] = e->stocking_lab.params.absorption;
+    out10[5] = e->stocking_lab.params.evaporation;
+    out10[6] = e->stocking_lab.params.color[0];
+    out10[7] = e->stocking_lab.params.color[1];
+    out10[8] = e->stocking_lab.params.color[2];
+    out10[9] = e->stocking_lab.params.opacity;
+}
+
+int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
+    if (!e || e->mode != ANYDOLL_MODE_ROBIN_PACK || !e->robin_app_ready || !e->robin_gl) return 0;
+    if (!e->stocking_on) return 0;
+    float ro[3], rd[3], world[3], wnrm[3], rest[3], rnrm[3];
+    build_robin_ray(e, norm_x, norm_y, ro, rd);
+    if (!draw_gl_pick_stocking_surface(e->robin_gl, ro, rd, world, wnrm, rest, rnrm)) {
+        return 0;
+    }
+    if (stocking_lab_splash(&e->stocking_lab, rest, 1.0f) > 0.0f) {
+        live_app_set_look(&e->robin_app, (norm_x - 0.5f) * 0.85f, (0.42f - norm_y) * 0.60f);
+        e->robin_app.dirty = 1;
+        return (rest[0] >= 0.0f) ? 1 : 2;
+    }
+    return 0;
+}
+
+void anydoll_stocking_splash_demo(AnyDollEngine *e) {
+    if (!e) return;
+    stocking_lab_splash_demo(&e->stocking_lab);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+void anydoll_stocking_dry_all(AnyDollEngine *e) {
+    if (!e) return;
+    stocking_lab_dry(&e->stocking_lab);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) e->robin_app.dirty = 1;
+}
+
+float anydoll_stocking_wet_ml(const AnyDollEngine *e) {
+    return e ? e->stocking_lab.retained_ml : 0.0f;
 }
 
 void anydoll_swipe_impulse(AnyDollEngine *e, float dx_px, float dy_px) {

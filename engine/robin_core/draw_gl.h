@@ -52,6 +52,8 @@ void draw_gl_set_stocking_physics(DrawGL *d, float stiffness, float toughness,
                                   float run_tendency, float tension, float adhesion, int pull_wrinkles);
 void draw_gl_set_stocking_pull(DrawGL *d, const float anchor_rest[3], float tent_r,
                                const float disp_world[3], float strain, const float anchor_rnrm[3]);
+void draw_gl_set_stocking_wet_tex(DrawGL *d, int w, int h, const uint8_t *rgba, int active);
+void draw_gl_set_stocking_liquid(DrawGL *d, float r, float g, float b, float opacity);
 int  draw_gl_pick_stocking_surface(const DrawGL *d, const float ray_o_w[3], const float ray_d_w[3],
                                    float out_world[3], float out_wnrm[3],
                                    float out_rest[3], float out_rnrm[3]);
