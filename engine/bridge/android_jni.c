@@ -701,4 +701,125 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimLoadPreset(
     return anydoll_anim_load_preset(eng(h), (int)presetId) ? JNI_TRUE : JNI_FALSE;
 }
 
+/* v3.9.90 Granular Facial/Eye Gaze, Single-Hand 30-Finger, Single-Foot Toe & L/R Mirror */
+JNIEXPORT jfloat JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetManualExpr(
+        JNIEnv *env, jclass cls, jlong h, jint slot) {
+    (void)env; (void)cls;
+    return (jfloat)anydoll_get_manual_expr(eng(h), (int)slot);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeResetManualExpr(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_reset_manual_expr(eng(h));
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetEyeGaze(
+        JNIEnv *env, jclass cls, jlong h, jboolean lock,
+        jfloat yawNorm, jfloat pitchNorm, jfloat headFollow, jfloat converge) {
+    (void)env; (void)cls;
+    anydoll_set_eye_gaze(eng(h), lock ? 1 : 0, yawNorm, pitchNorm, headFollow, converge);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetEyeGaze(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float gz[5] = {0};
+    anydoll_get_eye_gaze(eng(h), gz);
+    jfloatArray arr = (*env)->NewFloatArray(env, 5);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 5, gz);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetHandPreset(
+        JNIEnv *env, jclass cls, jlong h, jint side, jint presetId) {
+    (void)env; (void)cls;
+    anydoll_set_hand_preset(eng(h), (int)side, (int)presetId);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetHandGrip(
+        JNIEnv *env, jclass cls, jlong h, jint side, jfloat grip, jfloat spread) {
+    (void)env; (void)cls;
+    anydoll_set_hand_grip(eng(h), (int)side, grip, spread);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetFinger(
+        JNIEnv *env, jclass cls, jlong h, jint side, jint fingerIdx, jfloat curl, jfloat spread) {
+    (void)env; (void)cls;
+    anydoll_set_finger(eng(h), (int)side, (int)fingerIdx, curl, spread);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetWrist(
+        JNIEnv *env, jclass cls, jlong h, jint side, jfloat pitchRad, jfloat yawRad, jfloat rollRad) {
+    (void)env; (void)cls;
+    anydoll_set_wrist(eng(h), (int)side, pitchRad, yawRad, rollRad);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetHandState(
+        JNIEnv *env, jclass cls, jlong h, jint side) {
+    (void)cls;
+    float st[14] = {0};
+    anydoll_get_hand_state(eng(h), (int)side, st);
+    jfloatArray arr = (*env)->NewFloatArray(env, 14);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 14, st);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeResetHand(
+        JNIEnv *env, jclass cls, jlong h, jint side) {
+    (void)env; (void)cls;
+    anydoll_reset_hand(eng(h), (int)side);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetToePreset(
+        JNIEnv *env, jclass cls, jlong h, jint side, jint presetId) {
+    (void)env; (void)cls;
+    anydoll_set_toe_preset(eng(h), (int)side, (int)presetId);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetToe(
+        JNIEnv *env, jclass cls, jlong h, jint side,
+        jfloat curl, jfloat spread, jfloat bigToeCurl, jfloat ballPitch) {
+    (void)env; (void)cls;
+    anydoll_set_toe(eng(h), (int)side, curl, spread, bigToeCurl, ballPitch);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetToeState(
+        JNIEnv *env, jclass cls, jlong h, jint side) {
+    (void)cls;
+    float st[5] = {0};
+    anydoll_get_toe_state(eng(h), (int)side, st);
+    jfloatArray arr = (*env)->NewFloatArray(env, 5);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 5, st);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeResetToe(
+        JNIEnv *env, jclass cls, jlong h, jint side) {
+    (void)env; (void)cls;
+    anydoll_reset_toe(eng(h), (int)side);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeMirrorPose(
+        JNIEnv *env, jclass cls, jlong h, jint scopeMask) {
+    (void)env; (void)cls;
+    anydoll_mirror_pose(eng(h), (int)scopeMask);
+}
+
 #endif /* __ANDROID__ */
+

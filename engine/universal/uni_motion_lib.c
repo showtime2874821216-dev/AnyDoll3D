@@ -77,7 +77,7 @@ int uni_motion_lib_load_mem(UniMotionLib *lib, const uint8_t *buf, size_t len) {
         memcpy(&c->slot_mask, lib->raw + pos, 4); pos += 4;
         if (c->n_frames < 2 || c->n_frames > 100000) { uni_motion_lib_free(lib); return -1; }
 
-        for (int s = 0; s < UNI_H_COUNT; s++) {
+        for (int s = 0; s < UNI_H_COUNT && s < 32; s++) {
             if (c->slot_mask & (1u << s)) {
                 size_t bytes = (size_t)c->n_frames * 4 * sizeof(float);
                 if (pos + bytes > len) { uni_motion_lib_free(lib); return -1; }

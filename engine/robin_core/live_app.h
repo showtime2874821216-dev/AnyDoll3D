@@ -67,6 +67,17 @@ typedef struct LiveApp {
     float hips_pos_ov[3];         /* world/local pelvis shift */
     int has_bone_ov;
 
+    /* v3.9.90+ Granular Facial Shape-Key Overrides & Persistent Eye Gaze Lock */
+    float *shape_ov;              /* n_shapes, [0..1.2] manual blendshape overrides */
+    uint8_t *shape_ov_used;       /* n_shapes */
+    int has_shape_ov;
+    int manual_eye_shape_active;  /* 1 = suppress auto-blink while manual eye shape is active */
+    int eye_gaze_lock;            /* 1 = persistent manual eye gaze override */
+    float manual_eye_yaw;         /* radians (-0.75..+0.75) */
+    float manual_eye_pitch;       /* radians (-0.45..+0.45) */
+    float manual_eye_head_follow; /* [0..1] 0=eyes only, 1=head follows */
+    float manual_eye_converge;    /* [-0.35..+0.35] inward/outward eye convergence */
+
     /* v4.0 Real-Time XPBD/Verlet Multi-Body, Soft-Tissue & Full-Body Muscle Physics */
     RobinPhysWorld phys;
 
@@ -101,6 +112,10 @@ void live_app_phys_swipe(LiveApp *a, const float vel_world[3]);
 void live_app_set_skirt_hold(LiveApp *a, int active, const float anchor_arm[3],
                              const float pull_arm[3], float radius);
 void live_app_clear_bone_overrides(LiveApp *a);
+void live_app_set_shape_override(LiveApp *a, int shape_idx, float weight);
+void live_app_clear_shape_overrides(LiveApp *a);
+void live_app_set_eye_gaze(LiveApp *a, int lock, float yaw_rad, float pitch_rad,
+                           float head_follow, float converge);
 void live_app_repose_now(LiveApp *a);
 void live_app_status_text(const LiveApp *a, char *buf, size_t cap);
 const char *live_app_selected_gesture(const LiveApp *a);

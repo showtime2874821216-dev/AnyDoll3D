@@ -29,10 +29,17 @@ enum {
     CUSTOM_LOOP_PINGPONG = 2
 };
 
+#define CUSTOM_ANIM_MAX_EXPRS 64
+
 typedef struct CustomAnimBone {
     int   bone_id;
     float quat[4]; /* (w, x, y, z) */
 } CustomAnimBone;
+
+typedef struct CustomAnimExpr {
+    int   slot;
+    float weight;
+} CustomAnimExpr;
 
 typedef struct CustomAnimKey {
     float           time_sec;
@@ -41,6 +48,10 @@ typedef struct CustomAnimKey {
     float           hips_pos[3];
     CustomAnimBone *bones;
     int             n_bones;
+    CustomAnimExpr *exprs;
+    int             n_exprs;
+    int             has_gaze;
+    float           gaze[4]; /* yaw, pitch, head_follow, converge */
 } CustomAnimKey;
 
 typedef struct CustomAnimClip {
@@ -74,8 +85,15 @@ void custom_anim_step(CustomAnimClip *c, float dt);
 
 /* Evaluate interpolated hips_pos & sparse bone quaternions at time_sec.
  * Returns number of output bones written (<= max_bones). */
+int  custom_anim_set_key_face(CustomAnimClip *c, int key_idx,
+                              const int *expr_slots, const float *expr_weights, int n_exprs,
+                              int has_gaze, const float gaze4[4]);
+int  custom_anim_has_face_track(const CustomAnimClip *c);
 int  custom_anim_eval(const CustomAnimClip *c, float time_sec,
                       float out_hips[3], int *out_bone_ids, float *out_quats_wxyz, int max_bones);
+int  custom_anim_eval_face(const CustomAnimClip *c, float time_sec,
+                           int *out_slots, float *out_weights, int max_exprs,
+                           int *out_has_gaze, float out_gaze4[4]);
 
 /* Serialize clip to .adanim JSON (returns byte length written, or -1 if buffer too small). */
 int  custom_anim_serialize_json(const CustomAnimClip *c, char *out_buf, size_t cap);
@@ -167,6 +185,11 @@ static void ca_free_key(CustomAnimKey *k) {
     free(k->bones);
     k->bones = NULL;
     k->n_bones = 0;
+    free(k->exprs);
+    k->exprs = NULL;
+    k->n_exprs = 0;
+    k->has_gaze = 0;
+    k->gaze[0] = k->gaze[1] = k->gaze[2] = k->gaze[3] = 0.0f;
 }
 
 void custom_anim_init(CustomAnimClip *c) {
@@ -297,7 +320,17 @@ int custom_anim_dup_key(CustomAnimClip *c, int src_idx, float dst_time_sec) {
     memcpy(bez, sk->bezier, sizeof bez);
     memcpy(hips, sk->hips_pos, sizeof hips);
     int eas = sk->easing;
-    return custom_anim_set_key(c, dst_time_sec, eas, bez, hips, ids, qs, nb);
+    int eslots[CUSTOM_ANIM_MAX_EXPRS];
+    float ewgts[CUSTOM_ANIM_MAX_EXPRS];
+    int ne = sk->n_exprs < CUSTOM_ANIM_MAX_EXPRS ? sk->n_exprs : CUSTOM_ANIM_MAX_EXPRS;
+    for (int i = 0; i < ne; i++) { eslots[i] = sk->exprs[i].slot; ewgts[i] = sk->exprs[i].weight; }
+    int hg = sk->has_gaze;
+    float gz[4] = { sk->gaze[0], sk->gaze[1], sk->gaze[2], sk->gaze[3] };
+    int dst_idx = custom_anim_set_key(c, dst_time_sec, eas, bez, hips, ids, qs, nb);
+    if (dst_idx >= 0 && (ne > 0 || hg)) {
+        custom_anim_set_key_face(c, dst_idx, eslots, ewgts, ne, hg, gz);
+    }
+    return dst_idx;
 }
 
 void custom_anim_step(CustomAnimClip *c, float dt) {
@@ -412,6 +445,120 @@ int custom_anim_eval(const CustomAnimClip *c, float time_sec,
     return out_n;
 }
 
+int custom_anim_set_key_face(CustomAnimClip *c, int key_idx,
+                             const int *expr_slots, const float *expr_weights, int n_exprs,
+                             int has_gaze, const float gaze4[4]) {
+    if (!c || key_idx < 0 || key_idx >= c->count) return 0;
+    CustomAnimKey *k = &c->keys[key_idx];
+    free(k->exprs);
+    k->exprs = NULL;
+    k->n_exprs = 0;
+    if (n_exprs > CUSTOM_ANIM_MAX_EXPRS) n_exprs = CUSTOM_ANIM_MAX_EXPRS;
+    if (n_exprs > 0 && expr_slots && expr_weights) {
+        k->exprs = (CustomAnimExpr *)malloc((size_t)n_exprs * sizeof(CustomAnimExpr));
+        if (!k->exprs) return 0;
+        for (int i = 0; i < n_exprs; i++) {
+            k->exprs[i].slot = expr_slots[i];
+            k->exprs[i].weight = ca_clampf(expr_weights[i], 0.0f, 1.0f);
+        }
+        k->n_exprs = n_exprs;
+    }
+    k->has_gaze = has_gaze ? 1 : 0;
+    if (has_gaze && gaze4) memcpy(k->gaze, gaze4, 16);
+    else memset(k->gaze, 0, 16);
+    return 1;
+}
+
+int custom_anim_has_face_track(const CustomAnimClip *c) {
+    if (!c) return 0;
+    for (int i = 0; i < c->count; i++) {
+        if (c->keys[i].n_exprs > 0 || c->keys[i].has_gaze) return 1;
+    }
+    return 0;
+}
+
+static float ca_find_expr_w(const CustomAnimKey *k, int slot) {
+    for (int i = 0; i < k->n_exprs; i++) {
+        if (k->exprs[i].slot == slot) return k->exprs[i].weight;
+    }
+    return 0.0f;
+}
+
+int custom_anim_eval_face(const CustomAnimClip *c, float time_sec,
+                          int *out_slots, float *out_weights, int max_exprs,
+                          int *out_has_gaze, float out_gaze4[4]) {
+    if (out_has_gaze) *out_has_gaze = 0;
+    if (out_gaze4) { out_gaze4[0] = out_gaze4[1] = out_gaze4[3] = 0.0f; out_gaze4[2] = 0.35f; }
+    if (!c || c->count <= 0) return 0;
+
+    float dur = c->duration_sec > 0.05f ? c->duration_sec : 0.05f;
+    if (time_sec < 0.0f) time_sec = 0.0f;
+    if (time_sec > dur) time_sec = dur;
+
+    const CustomAnimKey *ka = &c->keys[0];
+    const CustomAnimKey *kb = &c->keys[0];
+    float u = 0.0f;
+
+    if (c->count == 1) {
+        ka = kb = &c->keys[0]; u = 0.0f;
+    } else if (time_sec <= c->keys[0].time_sec) {
+        if (c->loop_mode == CUSTOM_LOOP_WRAP && c->keys[0].time_sec > 1e-4f) {
+            ka = &c->keys[c->count - 1]; kb = &c->keys[0];
+            float span = (dur - ka->time_sec) + kb->time_sec;
+            float elapsed = (dur - ka->time_sec) + time_sec;
+            u = span > 1e-5f ? ca_clampf(elapsed / span, 0.0f, 1.0f) : 0.0f;
+        } else { ka = kb = &c->keys[0]; u = 0.0f; }
+    } else if (time_sec >= c->keys[c->count - 1].time_sec) {
+        if (c->loop_mode == CUSTOM_LOOP_WRAP) {
+            ka = &c->keys[c->count - 1]; kb = &c->keys[0];
+            float span = (dur - ka->time_sec) + kb->time_sec;
+            float elapsed = time_sec - ka->time_sec;
+            u = span > 1e-5f ? ca_clampf(elapsed / span, 0.0f, 1.0f) : 0.0f;
+        } else { ka = kb = &c->keys[c->count - 1]; u = 0.0f; }
+    } else {
+        for (int i = 0; i + 1 < c->count; i++) {
+            if (time_sec >= c->keys[i].time_sec && time_sec <= c->keys[i + 1].time_sec) {
+                ka = &c->keys[i]; kb = &c->keys[i + 1];
+                float span = kb->time_sec - ka->time_sec;
+                u = span > 1e-5f ? ca_clampf((time_sec - ka->time_sec) / span, 0.0f, 1.0f) : 0.0f;
+                break;
+            }
+        }
+    }
+
+    float t = (ka == kb) ? 0.0f : ca_apply_easing(u, ka->easing, ka->bezier);
+    int out_n = 0;
+    for (int i = 0; i < ka->n_exprs && out_n < max_exprs; i++) {
+        int sl = ka->exprs[i].slot;
+        float wb = ca_find_expr_w(kb, sl);
+        out_slots[out_n] = sl;
+        out_weights[out_n] = ka->exprs[i].weight + (wb - ka->exprs[i].weight) * t;
+        out_n++;
+    }
+    if (kb != ka) {
+        for (int i = 0; i < kb->n_exprs && out_n < max_exprs; i++) {
+            int sl = kb->exprs[i].slot;
+            int seen = 0;
+            for (int j = 0; j < ka->n_exprs; j++) if (ka->exprs[j].slot == sl) { seen = 1; break; }
+            if (seen) continue;
+            out_slots[out_n] = sl;
+            out_weights[out_n] = kb->exprs[i].weight * t;
+            out_n++;
+        }
+    }
+    if (ka->has_gaze || kb->has_gaze) {
+        if (out_has_gaze) *out_has_gaze = 1;
+        if (out_gaze4) {
+            float ga[4] = { ka->has_gaze ? ka->gaze[0] : 0.0f, ka->has_gaze ? ka->gaze[1] : 0.0f,
+                            ka->has_gaze ? ka->gaze[2] : 0.35f, ka->has_gaze ? ka->gaze[3] : 0.0f };
+            float gb[4] = { kb->has_gaze ? kb->gaze[0] : 0.0f, kb->has_gaze ? kb->gaze[1] : 0.0f,
+                            kb->has_gaze ? kb->gaze[2] : 0.35f, kb->has_gaze ? kb->gaze[3] : 0.0f };
+            for (int i = 0; i < 4; i++) out_gaze4[i] = ga[i] + (gb[i] - ga[i]) * t;
+        }
+    }
+    return out_n;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Zero-dependency .adanim JSON serializer & deserializer                     */
 /* -------------------------------------------------------------------------- */
@@ -461,7 +608,21 @@ int custom_anim_serialize_json(const CustomAnimClip *c, char *out_buf, size_t ca
                      k->bones[j].quat[2], k->bones[j].quat[3]);
             if (!ca_append(out_buf, cap, &pos, tmp)) return -1;
         }
-        if (!ca_append(out_buf, cap, &pos, "]}")) return -1;
+        if (!ca_append(out_buf, cap, &pos, "]")) return -1;
+        if (k->n_exprs > 0) {
+            if (!ca_append(out_buf, cap, &pos, ",\"f\":[")) return -1;
+            for (int j = 0; j < k->n_exprs; j++) {
+                snprintf(tmp, sizeof tmp, "%s[%d,%.4f]", j > 0 ? "," : "", k->exprs[j].slot, k->exprs[j].weight);
+                if (!ca_append(out_buf, cap, &pos, tmp)) return -1;
+            }
+            if (!ca_append(out_buf, cap, &pos, "]")) return -1;
+        }
+        if (k->has_gaze) {
+            snprintf(tmp, sizeof tmp, ",\"g\":[%.4f,%.4f,%.4f,%.4f]",
+                     k->gaze[0], k->gaze[1], k->gaze[2], k->gaze[3]);
+            if (!ca_append(out_buf, cap, &pos, tmp)) return -1;
+        }
+        if (!ca_append(out_buf, cap, &pos, "}")) return -1;
     }
     if (!ca_append(out_buf, cap, &pos, "]}")) return -1;
     return (int)pos;
@@ -584,7 +745,46 @@ int custom_anim_deserialize_json(CustomAnimClip *c, const char *json) {
                 }
             }
         }
-        custom_anim_set_key(c, t_sec, easing, bez, hips, ids, qs, nb);
+        int kidx = custom_anim_set_key(c, t_sec, easing, bez, hips, ids, qs, nb);
+        if (kidx >= 0) {
+            int eslots[CUSTOM_ANIM_MAX_EXPRS];
+            float ewgts[CUSTOM_ANIM_MAX_EXPRS];
+            int ne = 0, hg = 0;
+            float gz[4] = { 0.0f, 0.0f, 0.35f, 0.0f };
+            if ((p = ca_find_field(obj_start, obj_end, "f")) != NULL && *p == '[') {
+                p++;
+                while (p < obj_end && ne < CUSTOM_ANIM_MAX_EXPRS) {
+                    p = ca_skip_ws(p);
+                    if (*p == ']') break;
+                    if (*p == ',') { p++; continue; }
+                    if (*p != '[') break;
+                    p++;
+                    float sf = 0.0f, wf = 0.0f;
+                    if (ca_parse_float(p, &sf, &p)) {
+                        p = ca_skip_ws(p); if (*p == ',') p++;
+                        if (ca_parse_float(p, &wf, &p)) {
+                            eslots[ne] = (int)(sf + (sf >= 0.0f ? 0.5f : -0.5f));
+                            ewgts[ne] = wf;
+                            ne++;
+                        }
+                    }
+                    while (p < obj_end && *p != ']') p++;
+                    if (*p == ']') p++;
+                }
+            }
+            if ((p = ca_find_field(obj_start, obj_end, "g")) != NULL && *p == '[') {
+                p++;
+                int ok_g = 1;
+                for (int gi = 0; gi < 4; gi++) {
+                    if (!ca_parse_float(p, &gz[gi], &p)) { ok_g = 0; break; }
+                    p = ca_skip_ws(p); if (*p == ',') p++;
+                }
+                if (ok_g) hg = 1;
+            }
+            if (ne > 0 || hg) {
+                custom_anim_set_key_face(c, kidx, eslots, ewgts, ne, hg, gz);
+            }
+        }
     }
     return c->count > 0 ? 1 : 0;
 }

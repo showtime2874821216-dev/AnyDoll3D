@@ -180,6 +180,69 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeSetManualExpr(handle, slot, weight);
     }
 
+    /* v3.9.90 Granular Facial/Eye Gaze, Single-Hand 30-Finger, Single-Foot Toe & L/R Mirror */
+    public static final int SIDE_LEFT  = 0;
+    public static final int SIDE_RIGHT = 1;
+    public static final int SIDE_BOTH  = 2;
+
+    public static final int MIRROR_BODY  = 1;
+    public static final int MIRROR_HANDS = 2;
+    public static final int MIRROR_TOES  = 4;
+    public static final int MIRROR_FACE  = 8;
+    public static final int MIRROR_ALL   = 15;
+
+    public synchronized float getManualExpr(int slot) {
+        return handle != 0L ? nativeGetManualExpr(handle, slot) : 0.0f;
+    }
+    public synchronized void resetManualExpr() {
+        if (handle != 0L) nativeResetManualExpr(handle);
+    }
+    public synchronized void setEyeGaze(boolean lock, float yawNorm, float pitchNorm, float headFollow, float converge) {
+        if (handle != 0L) nativeSetEyeGaze(handle, lock, yawNorm, pitchNorm, headFollow, converge);
+    }
+    public synchronized float[] getEyeGaze() {
+        if (handle == 0L) return new float[5];
+        float[] gz = nativeGetEyeGaze(handle);
+        return (gz != null && gz.length == 5) ? gz : new float[5];
+    }
+    public synchronized void setHandPreset(int side, int presetId) {
+        if (handle != 0L) nativeSetHandPreset(handle, side, presetId);
+    }
+    public synchronized void setHandGrip(int side, float grip, float spread) {
+        if (handle != 0L) nativeSetHandGrip(handle, side, grip, spread);
+    }
+    public synchronized void setFinger(int side, int fingerIdx, float curl, float spread) {
+        if (handle != 0L) nativeSetFinger(handle, side, fingerIdx, curl, spread);
+    }
+    public synchronized void setWrist(int side, float pitchRad, float yawRad, float rollRad) {
+        if (handle != 0L) nativeSetWrist(handle, side, pitchRad, yawRad, rollRad);
+    }
+    public synchronized float[] getHandState(int side) {
+        if (handle == 0L) return new float[14];
+        float[] st = nativeGetHandState(handle, side);
+        return (st != null && st.length == 14) ? st : new float[14];
+    }
+    public synchronized void resetHand(int side) {
+        if (handle != 0L) nativeResetHand(handle, side);
+    }
+    public synchronized void setToePreset(int side, int presetId) {
+        if (handle != 0L) nativeSetToePreset(handle, side, presetId);
+    }
+    public synchronized void setToe(int side, float curl, float spread, float bigToeCurl, float ballPitch) {
+        if (handle != 0L) nativeSetToe(handle, side, curl, spread, bigToeCurl, ballPitch);
+    }
+    public synchronized float[] getToeState(int side) {
+        if (handle == 0L) return new float[5];
+        float[] st = nativeGetToeState(handle, side);
+        return (st != null && st.length == 5) ? st : new float[5];
+    }
+    public synchronized void resetToe(int side) {
+        if (handle != 0L) nativeResetToe(handle, side);
+    }
+    public synchronized void mirrorPose(int scopeMask) {
+        if (handle != 0L) nativeMirrorPose(handle, scopeMask);
+    }
+
     public synchronized void setManualHipsY(float y) {
         if (handle != 0L) nativeSetManualHipsY(handle, y);
     }
@@ -796,6 +859,21 @@ public final class NativeDollEngine {
     private static native String nativeAnimSaveJson(long h, String name);
     private static native boolean nativeAnimLoadJson(long h, String json);
     private static native boolean nativeAnimLoadPreset(long h, int presetId);
+    private static native float nativeGetManualExpr(long h, int slot);
+    private static native void nativeResetManualExpr(long h);
+    private static native void nativeSetEyeGaze(long h, boolean lock, float yawNorm, float pitchNorm, float headFollow, float converge);
+    private static native float[] nativeGetEyeGaze(long h);
+    private static native void nativeSetHandPreset(long h, int side, int presetId);
+    private static native void nativeSetHandGrip(long h, int side, float grip, float spread);
+    private static native void nativeSetFinger(long h, int side, int fingerIdx, float curl, float spread);
+    private static native void nativeSetWrist(long h, int side, float pitchRad, float yawRad, float rollRad);
+    private static native float[] nativeGetHandState(long h, int side);
+    private static native void nativeResetHand(long h, int side);
+    private static native void nativeSetToePreset(long h, int side, int presetId);
+    private static native void nativeSetToe(long h, int side, float curl, float spread, float bigToeCurl, float ballPitch);
+    private static native float[] nativeGetToeState(long h, int side);
+    private static native void nativeResetToe(long h, int side);
+    private static native void nativeMirrorPose(long h, int scopeMask);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }

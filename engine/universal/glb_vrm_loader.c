@@ -349,6 +349,18 @@ static int vrm_human_slot(const char *name) {
         {"leftFoot", UNI_H_L_FOOT}, {"leftToes", UNI_H_L_TOES},
         {"rightUpperLeg", UNI_H_R_UPPER_LEG}, {"rightLowerLeg", UNI_H_R_LOWER_LEG},
         {"rightFoot", UNI_H_R_FOOT}, {"rightToes", UNI_H_R_TOES},
+        {"leftThumbMetacarpal", UNI_H_L_THUMB_1}, {"leftThumbProximal", UNI_H_L_THUMB_1},
+        {"leftThumbIntermediate", UNI_H_L_THUMB_2}, {"leftThumbDistal", UNI_H_L_THUMB_3},
+        {"leftIndexProximal", UNI_H_L_INDEX_1}, {"leftIndexIntermediate", UNI_H_L_INDEX_2}, {"leftIndexDistal", UNI_H_L_INDEX_3},
+        {"leftMiddleProximal", UNI_H_L_MIDDLE_1}, {"leftMiddleIntermediate", UNI_H_L_MIDDLE_2}, {"leftMiddleDistal", UNI_H_L_MIDDLE_3},
+        {"leftRingProximal", UNI_H_L_RING_1}, {"leftRingIntermediate", UNI_H_L_RING_2}, {"leftRingDistal", UNI_H_L_RING_3},
+        {"leftLittleProximal", UNI_H_L_PINKY_1}, {"leftLittleIntermediate", UNI_H_L_PINKY_2}, {"leftLittleDistal", UNI_H_L_PINKY_3},
+        {"rightThumbMetacarpal", UNI_H_R_THUMB_1}, {"rightThumbProximal", UNI_H_R_THUMB_1},
+        {"rightThumbIntermediate", UNI_H_R_THUMB_2}, {"rightThumbDistal", UNI_H_R_THUMB_3},
+        {"rightIndexProximal", UNI_H_R_INDEX_1}, {"rightIndexIntermediate", UNI_H_R_INDEX_2}, {"rightIndexDistal", UNI_H_R_INDEX_3},
+        {"rightMiddleProximal", UNI_H_R_MIDDLE_1}, {"rightMiddleIntermediate", UNI_H_R_MIDDLE_2}, {"rightMiddleDistal", UNI_H_R_MIDDLE_3},
+        {"rightRingProximal", UNI_H_R_RING_1}, {"rightRingIntermediate", UNI_H_R_RING_2}, {"rightRingDistal", UNI_H_R_RING_3},
+        {"rightLittleProximal", UNI_H_R_PINKY_1}, {"rightLittleIntermediate", UNI_H_R_PINKY_2}, {"rightLittleDistal", UNI_H_R_PINKY_3},
     };
     if (!name) return -1;
     for (size_t i = 0; i < sizeof(MAP)/sizeof(MAP[0]); i++) {

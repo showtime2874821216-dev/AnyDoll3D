@@ -43,10 +43,22 @@ typedef enum UniHumanBone {
     UNI_H_R_LOWER_LEG,
     UNI_H_R_FOOT,
     UNI_H_R_TOES,
+    /* v3.9.90+ Full 30-Bone Hand & Finger Rig (Left 15 + Right 15) */
+    UNI_H_L_THUMB_1,  UNI_H_L_THUMB_2,  UNI_H_L_THUMB_3,
+    UNI_H_L_INDEX_1,  UNI_H_L_INDEX_2,  UNI_H_L_INDEX_3,
+    UNI_H_L_MIDDLE_1, UNI_H_L_MIDDLE_2, UNI_H_L_MIDDLE_3,
+    UNI_H_L_RING_1,   UNI_H_L_RING_2,   UNI_H_L_RING_3,
+    UNI_H_L_PINKY_1,  UNI_H_L_PINKY_2,  UNI_H_L_PINKY_3,
+    UNI_H_R_THUMB_1,  UNI_H_R_THUMB_2,  UNI_H_R_THUMB_3,
+    UNI_H_R_INDEX_1,  UNI_H_R_INDEX_2,  UNI_H_R_INDEX_3,
+    UNI_H_R_MIDDLE_1, UNI_H_R_MIDDLE_2, UNI_H_R_MIDDLE_3,
+    UNI_H_R_RING_1,   UNI_H_R_RING_2,   UNI_H_R_RING_3,
+    UNI_H_R_PINKY_1,  UNI_H_R_PINKY_2,  UNI_H_R_PINKY_3,
     UNI_H_COUNT
 } UniHumanBone;
 
 typedef enum UniExprSlot {
+    /* Legacy 0..12 (100% backward compatible with VRM/VMD) */
     UNI_E_BLINK = 0,
     UNI_E_BLINK_L,
     UNI_E_BLINK_R,
@@ -60,6 +72,40 @@ typedef enum UniExprSlot {
     UNI_E_OU,
     UNI_E_EE,
     UNI_E_OH,
+    /* v3.9.90+ Granular Eyebrow Controls (Left/Right Independent) */
+    UNI_E_BROW_L_UP,
+    UNI_E_BROW_R_UP,
+    UNI_E_BROW_L_DOWN,
+    UNI_E_BROW_R_DOWN,
+    UNI_E_BROW_L_ANGRY,
+    UNI_E_BROW_R_ANGRY,
+    UNI_E_BROW_L_SAD,
+    UNI_E_BROW_R_SAD,
+    UNI_E_BROW_L_RELAX,
+    UNI_E_BROW_R_RELAX,
+    /* v3.9.90+ Granular Eye Controls */
+    UNI_E_EYE_L_WIDE,
+    UNI_E_EYE_R_WIDE,
+    UNI_E_EYE_HALF_CLOSE,
+    UNI_E_EYE_ANGRY,
+    UNI_E_EYE_SAD,
+    UNI_E_EYE_SMILE,
+    /* v3.9.90+ Granular Mouth / Lip / Mouth Corner / Teeth Controls */
+    UNI_E_MTH_SHOUT,
+    UNI_E_MTH_LAUGH,
+    UNI_E_MTH_L_UP,
+    UNI_E_MTH_R_UP,
+    UNI_E_MTH_L_DOWN,
+    UNI_E_MTH_R_DOWN,
+    UNI_E_MTH_L_OUT,
+    UNI_E_MTH_R_OUT,
+    UNI_E_MTH_L_IN,
+    UNI_E_MTH_R_IN,
+    UNI_E_MTH_UP,
+    UNI_E_MTH_DOWN,
+    UNI_E_MTH_LEFT,
+    UNI_E_MTH_RIGHT,
+    UNI_E_TOOTH_SHOW,
     UNI_E_COUNT
 } UniExprSlot;
 
@@ -291,6 +337,11 @@ typedef struct UniAnimState {
     float target_look_pitch;
     float cur_look_yaw;
     float cur_look_pitch;
+    int   eye_gaze_lock;                /* 1 = persistent manual eye gaze override */
+    float manual_eye_yaw;               /* radians (-0.75..+0.75) */
+    float manual_eye_pitch;             /* radians (-0.45..+0.45) */
+    float manual_eye_head_follow;       /* [0..1] 0=eyes only, 1=head follows */
+    float manual_eye_converge;          /* [-0.35..+0.35] inward/outward eye convergence */
     float gyro_x;
     float gyro_y;
 
@@ -327,6 +378,9 @@ void uni_anim_set_action_preset(UniAnimState *st, int preset_0_to_11, int hold_l
 void uni_anim_set_manual_bone(UniAnimState *st, int human_slot, float yaw, float pitch, float roll);
 void uni_anim_add_world_rot(UniAnimState *st, int human_slot, const float axis_world[3], float angle_rad);
 void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight);
+void uni_anim_reset_manual_expr(UniAnimState *st);
+void uni_anim_set_eye_gaze(UniAnimState *st, int lock, float yaw_rad, float pitch_rad,
+                           float head_follow, float converge);
 void uni_anim_reset_manual(UniAnimState *st);
 void uni_anim_touch_zone(UniAnimState *st, UniTouchZone zone, float rel_x, float rel_y);
 void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz);

@@ -50,7 +50,7 @@ static void live_place(LiveApp *a, BodyFrame *fr, int track_off) {
 static void frame_finish(const BodyPack *pk, BodyFrame *fr) { body_skin(pk, fr); body_attach_world(pk, fr); }
 
 static void live_pre(LiveApp *a, const float *campos) {
-    int direct_gaze_active = (a->t < a->look_ov_until) ||
+    int direct_gaze_active = a->eye_gaze_lock || (a->t < a->look_ov_until) ||
         (fabsf(a->cur_look_yaw) > 1e-2f || fabsf(a->cur_look_pitch) > 1e-2f ||
          fabsf(a->cur_eye_yaw)  > 1e-2f || fabsf(a->cur_eye_pitch)  > 1e-2f);
     if (direct_gaze_active) {
@@ -60,7 +60,7 @@ static void live_pre(LiveApp *a, const float *campos) {
         float p[3] = { campos[0] + a->off[0], campos[1] + a->off[1], campos[2] + a->off[2] };
         motion_look_at(a->m, p);
     }
-    if (a->blinks && a->t + 1e-9 >= a->next_blink) {
+    if (a->blinks && !a->manual_eye_shape_active && a->t + 1e-9 >= a->next_blink) {
         int r = motion_blink(a->m);
         a->next_blink = a->t + (r == 0 ? 2.5 + 4.0 * urand(&a->brng) : 0.5);
     }
@@ -148,21 +148,29 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
         }
     }
 
-    /* Sensitive eye tracking + smooth head turn with gentle natural return-to-center (works on raw clips too!) */
+    /* Sensitive eye tracking + smooth head turn + persistent manual eye gaze lock */
     {
-        int gazing = (a->t < a->look_ov_until);
-        float goal_y = gazing ? a->look_yaw_ov   : 0.0f;
-        float goal_p = gazing ? a->look_pitch_ov : 0.0f;
+        int gazing = a->eye_gaze_lock || (a->t < a->look_ov_until);
+        float goal_hy = a->eye_gaze_lock ? (a->manual_eye_yaw * a->manual_eye_head_follow)
+                                         : (gazing ? a->look_yaw_ov : 0.0f);
+        float goal_hp = a->eye_gaze_lock ? (a->manual_eye_pitch * a->manual_eye_head_follow)
+                                         : (gazing ? a->look_pitch_ov : 0.0f);
+        float goal_ey = a->eye_gaze_lock ? a->manual_eye_yaw
+                                         : (gazing ? a->look_yaw_ov : 0.0f);
+        float goal_ep = a->eye_gaze_lock ? a->manual_eye_pitch
+                                         : (gazing ? a->look_pitch_ov : 0.0f);
         double dte = fmax(dt, 0.016);
         /* Asymmetric dynamics: head turns naturally (6.0) and eases back slowly (1.75); eyes dart fast (18.5) */
-        float k_head = 1.0f - expf((float)(-dte * (gazing ? 6.0 : 1.75)));
-        float k_eye  = 1.0f - expf((float)(-dte * (gazing ? 18.5 : 5.5)));
-        a->cur_look_yaw   += (goal_y - a->cur_look_yaw)   * k_head;
-        a->cur_look_pitch += (goal_p - a->cur_look_pitch) * k_head;
-        a->cur_eye_yaw    += (goal_y - a->cur_eye_yaw)    * k_eye;
-        a->cur_eye_pitch  += (goal_p - a->cur_eye_pitch)  * k_eye;
+        float k_head = a->eye_gaze_lock ? 1.0f : (1.0f - expf((float)(-dte * (gazing ? 6.0 : 1.75))));
+        float k_eye  = a->eye_gaze_lock ? 1.0f : (1.0f - expf((float)(-dte * (gazing ? 18.5 : 5.5))));
+        a->cur_look_yaw   += (goal_hy - a->cur_look_yaw)   * k_head;
+        a->cur_look_pitch += (goal_hp - a->cur_look_pitch) * k_head;
+        a->cur_eye_yaw    += (goal_ey - a->cur_eye_yaw)    * k_eye;
+        a->cur_eye_pitch  += (goal_ep - a->cur_eye_pitch)  * k_eye;
+        float conv = a->eye_gaze_lock ? a->manual_eye_converge : 0.0f;
         if (fabsf(a->cur_look_yaw) > 1e-3f || fabsf(a->cur_look_pitch) > 1e-3f ||
-            fabsf(a->cur_eye_yaw)  > 1e-3f || fabsf(a->cur_eye_pitch)  > 1e-3f) {
+            fabsf(a->cur_eye_yaw)  > 1e-3f || fabsf(a->cur_eye_pitch)  > 1e-3f ||
+            fabsf(conv) > 1e-3f) {
             const float *M = a->view.cam;
             float cam_r[3] = { M[0], M[1], M[2] };
             float cam_u[3] = { M[4], M[5], M[6] };
@@ -199,18 +207,20 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
              * Hoyoverse-style iris cards pivot ~5.3 cm behind the cornea, large rotations
              * pull the card behind the sclera; clamp to an elliptical socket boundary and
              * compensate chordal Z-recession along the cornea forward axis. */
-            if (fabsf(a->cur_eye_yaw) > 1e-3f || fabsf(a->cur_eye_pitch) > 1e-3f) {
+            if (fabsf(a->cur_eye_yaw) > 1e-3f || fabsf(a->cur_eye_pitch) > 1e-3f || fabsf(conv) > 1e-3f) {
                 if (touched) body_pose(a->pk, &a->fr);
                 const char *eye_bones[4] = { "Skn_L_Eye", "Skn_R_Eye", "Eye_L", "Eye_R" };
                 for (int ei = 0; ei < 4; ei++) {
                     int eb = body_find_bone(a->pk, eye_bones[ei]);
                     if (eb < 0) continue;
                     int is_skn = (ei < 2);
+                    int is_left = (ei == 0 || ei == 2);
                     /* Responsive initial gain with smooth tanh saturation into elliptical orbital bounds */
                     float max_y  = is_skn ? 0.092f : 0.240f;
                     float max_pu = is_skn ? 0.052f : 0.160f;
                     float max_pd = is_skn ? 0.055f : 0.160f;
-                    float ey_y = max_y * tanhf(a->cur_eye_yaw * (is_skn ? 2.2f : 1.4f));
+                    float eye_in_yaw = a->cur_eye_yaw + (is_left ? -conv : conv);
+                    float ey_y = max_y * tanhf(eye_in_yaw * (is_skn ? 2.2f : 1.4f));
                     float max_p = (a->cur_eye_pitch >= 0.0f) ? max_pu : max_pd;
                     float ey_p = max_p * tanhf(a->cur_eye_pitch * (is_skn ? 2.2f : 1.4f));
                     /* Elliptical orbital socket clamp so diagonal gazes never clip corners */
@@ -251,6 +261,15 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                     touched = 1;
                 }
             }
+        }
+    }
+
+    /* Apply granular facial shape-key overrides directly onto fr.chan (after motion/blink) */
+    if (a->has_shape_ov && a->shape_ov && a->shape_ov_used) {
+        uint32_t sh_base = a->pk->n_bones * 10;
+        for (uint32_t s = 0; s < a->pk->n_shapes; s++) {
+            if (!a->shape_ov_used[s]) continue;
+            a->fr.chan[sh_base + s] = r_clampf(a->shape_ov[s], 0.0f, 1.2f);
         }
     }
 
@@ -401,8 +420,13 @@ int live_app_init(LiveApp *a, const BodyPack *pk, int in_place, int auto_blinks,
 
     a->bone_q_ov = calloc((size_t)(pk->n_bones + 1) * 4, sizeof(float));
     a->bone_ov_used = calloc((size_t)(pk->n_bones + 1), sizeof(uint8_t));
+    a->shape_ov = calloc((size_t)(pk->n_shapes + 1), sizeof(float));
+    a->shape_ov_used = calloc((size_t)(pk->n_shapes + 1), sizeof(uint8_t));
+    a->manual_eye_head_follow = 0.35f;
     a->raw_clip_idx = -1;
-    if (!a->bone_q_ov || !a->bone_ov_used) { set_err(err, errlen, "out of memory"); goto fail; }
+    if (!a->bone_q_ov || !a->bone_ov_used || !a->shape_ov || !a->shape_ov_used) {
+        set_err(err, errlen, "out of memory"); goto fail;
+    }
     for (uint32_t b = 0; b < pk->n_bones; b++) a->bone_q_ov[b * 4] = 1.0f;
     if (robin_phys_init(&a->phys, pk) != 0) { set_err(err, errlen, "out of memory"); goto fail; }
 
@@ -424,6 +448,7 @@ void live_app_free(LiveApp *a) {
     free(a->mkey); free(a->mval); free(a->face);
     robin_phys_free(&a->phys);
     free(a->bone_q_ov); free(a->bone_ov_used);
+    free(a->shape_ov); free(a->shape_ov_used);
     memset(a, 0, sizeof *a);
 }
 
@@ -486,7 +511,7 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
         a->steps++; a->t += motion_dt;
         live_place(a, &a->fr, 1);
         apply_direct_overlays(a, clamped);
-    } else if ((a->repose || a->phys.active) && a->steps > 0) {
+    } else if (a->repose || a->phys.active) {
         live_out(a); live_place(a, &a->fr, 1);
         apply_direct_overlays(a, clamped);
     }
@@ -769,4 +794,43 @@ void live_app_select_gesture(LiveApp *a, int idx) {
     if (!a || !a->m) return;
     int n = motion_set_count(a->m); if (n <= 0) return;
     a->sel = ((idx % n) + n) % n; a->dirty = 1;
+}
+
+void live_app_set_shape_override(LiveApp *a, int shape_idx, float weight) {
+    if (!a || !a->pk || !a->shape_ov || !a->shape_ov_used) return;
+    if (shape_idx < 0 || (uint32_t)shape_idx >= a->pk->n_shapes) return;
+    float w = r_clampf(weight, 0.0f, 1.2f);
+    if (w <= 1e-4f) {
+        a->shape_ov[shape_idx] = 0.0f;
+        a->shape_ov_used[shape_idx] = 0;
+    } else {
+        a->shape_ov[shape_idx] = w;
+        a->shape_ov_used[shape_idx] = 1;
+    }
+    int any = 0;
+    for (uint32_t s = 0; s < a->pk->n_shapes; s++) {
+        if (a->shape_ov_used[s]) { any = 1; break; }
+    }
+    a->has_shape_ov = any;
+    a->repose = 1; a->dirty = 1;
+}
+
+void live_app_clear_shape_overrides(LiveApp *a) {
+    if (!a || !a->pk) return;
+    if (a->shape_ov) memset(a->shape_ov, 0, sizeof(float) * a->pk->n_shapes);
+    if (a->shape_ov_used) memset(a->shape_ov_used, 0, sizeof(uint8_t) * a->pk->n_shapes);
+    a->has_shape_ov = 0;
+    a->manual_eye_shape_active = 0;
+    a->repose = 1; a->dirty = 1;
+}
+
+void live_app_set_eye_gaze(LiveApp *a, int lock, float yaw_rad, float pitch_rad,
+                           float head_follow, float converge) {
+    if (!a) return;
+    a->eye_gaze_lock = lock ? 1 : 0;
+    a->manual_eye_yaw = r_clampf(yaw_rad, -0.75f, 0.75f);
+    a->manual_eye_pitch = r_clampf(pitch_rad, -0.45f, 0.45f);
+    a->manual_eye_head_follow = r_clampf(head_follow, 0.0f, 1.0f);
+    a->manual_eye_converge = r_clampf(converge, -0.35f, 0.35f);
+    a->repose = 1; a->dirty = 1;
 }

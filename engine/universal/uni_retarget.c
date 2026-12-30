@@ -157,6 +157,38 @@ static const BonePattern BONE_PATTERNS[] = {
     { UNI_H_R_TOES,
       {"右つま先", "右脚尖", NULL},
       {"righttoes", "righttoebase", "toer", "bip001rtoe0", "jbiprtoebase", NULL} },
+    /* Left Hand 15 Finger Bones (MMD PMX / VRM / VRoid / Mixamo / Biped) */
+    { UNI_H_L_THUMB_1,  {"左親指０", "左拇指1", NULL}, {"leftthumbproximal", "leftthumbmetacarpal", "lefthandthumb1", "bip001lfinger0", "jbiplthumb1", "thumb1l", NULL} },
+    { UNI_H_L_THUMB_2,  {"左親指１", "左拇指2", NULL}, {"leftthumbintermediate", "lefthandthumb2", "bip001lfinger01", "jbiplthumb2", "thumb2l", NULL} },
+    { UNI_H_L_THUMB_3,  {"左親指２", "左拇指3", NULL}, {"leftthumbdistal", "lefthandthumb3", "bip001lfinger02", "jbiplthumb3", "thumb3l", NULL} },
+    { UNI_H_L_INDEX_1,  {"左人指１", "左食指1", NULL}, {"leftindexproximal", "lefthandindex1", "bip001lfinger1", "jbiplindex1", "index1l", NULL} },
+    { UNI_H_L_INDEX_2,  {"左人指２", "左食指2", NULL}, {"leftindexintermediate", "lefthandindex2", "bip001lfinger11", "jbiplindex2", "index2l", NULL} },
+    { UNI_H_L_INDEX_3,  {"左人指３", "左食指3", NULL}, {"leftindexdistal", "lefthandindex3", "bip001lfinger12", "jbiplindex3", "index3l", NULL} },
+    { UNI_H_L_MIDDLE_1, {"左中指１", "左中指1", NULL}, {"leftmiddleproximal", "lefthandmiddle1", "bip001lfinger2", "jbiplmiddle1", "middle1l", NULL} },
+    { UNI_H_L_MIDDLE_2, {"左中指２", "左中指2", NULL}, {"leftmiddleintermediate", "lefthandmiddle2", "bip001lfinger21", "jbiplmiddle2", "middle2l", NULL} },
+    { UNI_H_L_MIDDLE_3, {"左中指３", "左中指3", NULL}, {"leftmiddledistal", "lefthandmiddle3", "bip001lfinger22", "jbiplmiddle3", "middle3l", NULL} },
+    { UNI_H_L_RING_1,   {"左薬指１", "左无名指1", NULL}, {"leftringproximal", "lefthandring1", "bip001lfinger3", "jbiplring1", "ring1l", NULL} },
+    { UNI_H_L_RING_2,   {"左薬指２", "左无名指2", NULL}, {"leftringintermediate", "lefthandring2", "bip001lfinger31", "jbiplring2", "ring2l", NULL} },
+    { UNI_H_L_RING_3,   {"左薬指３", "左无名指3", NULL}, {"leftringdistal", "lefthandring3", "bip001lfinger32", "jbiplring3", "ring3l", NULL} },
+    { UNI_H_L_PINKY_1,  {"左小指１", "左小指1", NULL}, {"leftlittleproximal", "lefthandpinky1", "bip001lfinger4", "jbipllittle1", "pinky1l", "little1l", NULL} },
+    { UNI_H_L_PINKY_2,  {"左小指２", "左小指2", NULL}, {"leftlittleintermediate", "lefthandpinky2", "bip001lfinger41", "jbipllittle2", "pinky2l", "little2l", NULL} },
+    { UNI_H_L_PINKY_3,  {"左小指３", "左小指3", NULL}, {"leftlittledistal", "lefthandpinky3", "bip001lfinger42", "jbipllittle3", "pinky3l", "little3l", NULL} },
+    /* Right Hand 15 Finger Bones */
+    { UNI_H_R_THUMB_1,  {"右親指０", "右拇指1", NULL}, {"rightthumbproximal", "rightthumbmetacarpal", "righthandthumb1", "bip001rfinger0", "jbiprthumb1", "thumb1r", NULL} },
+    { UNI_H_R_THUMB_2,  {"右親指１", "右拇指2", NULL}, {"rightthumbintermediate", "righthandthumb2", "bip001rfinger01", "jbiprthumb2", "thumb2r", NULL} },
+    { UNI_H_R_THUMB_3,  {"右親指２", "右拇指3", NULL}, {"rightthumbdistal", "righthandthumb3", "bip001rfinger02", "jbiprthumb3", "thumb3r", NULL} },
+    { UNI_H_R_INDEX_1,  {"右人指１", "右食指1", NULL}, {"rightindexproximal", "righthandindex1", "bip001rfinger1", "jbiprindex1", "index1r", NULL} },
+    { UNI_H_R_INDEX_2,  {"右人指２", "右食指2", NULL}, {"rightindexintermediate", "righthandindex2", "bip001rfinger11", "jbiprindex2", "index2r", NULL} },
+    { UNI_H_R_INDEX_3,  {"右人指３", "右食指3", NULL}, {"rightindexdistal", "righthandindex3", "bip001rfinger12", "jbiprindex3", "index3r", NULL} },
+    { UNI_H_R_MIDDLE_1, {"右中指１", "右中指1", NULL}, {"rightmiddleproximal", "righthandmiddle1", "bip001rfinger2", "jbiprmiddle1", "middle1r", NULL} },
+    { UNI_H_R_MIDDLE_2, {"右中指２", "右中指2", NULL}, {"rightmiddleintermediate", "righthandmiddle2", "bip001rfinger21", "jbiprmiddle2", "middle2r", NULL} },
+    { UNI_H_R_MIDDLE_3, {"右中指３", "右中指3", NULL}, {"rightmiddledistal", "righthandmiddle3", "bip001rfinger22", "jbiprmiddle3", "middle3r", NULL} },
+    { UNI_H_R_RING_1,   {"右薬指１", "右无名指1", NULL}, {"rightringproximal", "righthandring1", "bip001rfinger3", "jbiprring1", "ring1r", NULL} },
+    { UNI_H_R_RING_2,   {"右薬指２", "右无名指2", NULL}, {"rightringintermediate", "righthandring2", "bip001rfinger31", "jbiprring2", "ring2r", NULL} },
+    { UNI_H_R_RING_3,   {"右薬指３", "右无名指3", NULL}, {"rightringdistal", "righthandring3", "bip001rfinger32", "jbiprring3", "ring3r", NULL} },
+    { UNI_H_R_PINKY_1,  {"右小指１", "右小指1", NULL}, {"rightlittleproximal", "righthandpinky1", "bip001rfinger4", "jbiprlittle1", "pinky1r", "little1r", NULL} },
+    { UNI_H_R_PINKY_2,  {"右小指２", "右小指2", NULL}, {"rightlittleintermediate", "righthandpinky2", "bip001rfinger41", "jbiprlittle2", "pinky2r", "little2r", NULL} },
+    { UNI_H_R_PINKY_3,  {"右小指３", "右小指3", NULL}, {"rightlittledistal", "righthandpinky3", "bip001rfinger42", "jbiprlittle3", "pinky3r", "little3r", NULL} },
 };
 
 static int bone_already_mapped(const UniModel *m, int b) {
@@ -220,19 +252,53 @@ typedef struct ExprPattern {
 } ExprPattern;
 
 static const ExprPattern EXPR_PATTERNS[] = {
-    { UNI_E_BLINK,     {"blink", "まばたき", "眨眼", "eyeclose", "eyesclosed", "close", "fcl_eye_close", NULL} },
-    { UNI_E_BLINK_L,   {"blink_l", "blinkleft", "ウィンク", "ウィンク左", "eyeblinkleft", "fcl_eye_close_l", NULL} },
-    { UNI_E_BLINK_R,   {"blink_r", "blinkright", "ウィンク右", "ウィンク２", "eyeblinkright", "fcl_eye_close_r", NULL} },
-    { UNI_E_HAPPY,     {"happy", "joy", "喜び", "にこり", "笑顔", "smile", "笑い", "fcl_all_joy", "fcl_eye_joy", NULL} },
-    { UNI_E_ANGRY,     {"angry", "怒り", "怒", "anger", "fcl_all_angry", NULL} },
-    { UNI_E_SAD,       {"sad", "sorrow", "困る", "悲しみ", "sadness", "fcl_all_sorrow", NULL} },
-    { UNI_E_RELAXED,   {"relaxed", "fun", "なごみ", "微笑み", "fcl_all_fun", NULL} },
-    { UNI_E_SURPRISED, {"surprised", "surprise", "驚かす", "びっくり", "驚き", "fcl_all_surprised", NULL} },
-    { UNI_E_AA,        {"aa", "a", "あ", "fac_mth_aatalk", "fcl_mth_a", "mouthopen", NULL} },
-    { UNI_E_IH,        {"ih", "i", "い", "fac_mth_ii", "fcl_mth_i", NULL} },
-    { UNI_E_OU,        {"ou", "u", "う", "fac_mth_uu", "fcl_mth_u", NULL} },
-    { UNI_E_EE,        {"ee", "e", "え", "fac_mth_ee", "fcl_mth_e", NULL} },
-    { UNI_E_OH,        {"oh", "o", "お", "fac_mth_uuoo", "fcl_mth_o", NULL} },
+    { UNI_E_BLINK,          {"blink", "まばたき", "眨眼", "eyeclose", "eyesclosed", "close", "fcl_eye_close", "fac_eye_close", NULL} },
+    { UNI_E_BLINK_L,        {"blink_l", "blinkleft", "ウィンク", "ウィンク左", "eyeblinkleft", "fcl_eye_close_l", "fac_eye_l_wink", NULL} },
+    { UNI_E_BLINK_R,        {"blink_r", "blinkright", "ウィンク右", "ウィンク２", "eyeblinkright", "fcl_eye_close_r", "fac_eye_r_wink", NULL} },
+    { UNI_E_HAPPY,          {"happy", "joy", "喜び", "にこり", "笑顔", "smile", "笑い", "fcl_all_joy", "fcl_eye_joy", NULL} },
+    { UNI_E_ANGRY,          {"angry", "怒り", "怒", "anger", "fcl_all_angry", NULL} },
+    { UNI_E_SAD,            {"sad", "sorrow", "困る", "悲しみ", "sadness", "fcl_all_sorrow", NULL} },
+    { UNI_E_RELAXED,        {"relaxed", "fun", "なごみ", "微笑み", "fcl_all_fun", NULL} },
+    { UNI_E_SURPRISED,      {"surprised", "surprise", "驚かす", "びっくり", "驚き", "fcl_all_surprised", NULL} },
+    { UNI_E_AA,             {"aa", "a", "あ", "fac_mth_aatalk", "fcl_mth_a", "mouthopen", "jawopen", NULL} },
+    { UNI_E_IH,             {"ih", "i", "い", "fac_mth_ii", "fcl_mth_i", NULL} },
+    { UNI_E_OU,             {"ou", "u", "う", "fac_mth_uu", "fcl_mth_u", "mouthpucker", NULL} },
+    { UNI_E_EE,             {"ee", "e", "え", "fac_mth_ee", "fcl_mth_e", NULL} },
+    { UNI_E_OH,             {"oh", "o", "お", "fac_mth_uuoo", "fcl_mth_o", "mouthfunnel", NULL} },
+    /* Granular Eyebrow Morphs (ARKit / VRoid / Hoyoverse / MMD PMX) */
+    { UNI_E_BROW_L_UP,      {"fac_ebr_l_up", "browouterupleft", "browinnerup", "fcl_brw_surprised", "上", "眉上", "左眉上", "browup_l", NULL} },
+    { UNI_E_BROW_R_UP,      {"fac_ebr_r_up", "browouterupright", "browinnerup", "fcl_brw_surprised", "上", "眉上", "右眉上", "browup_r", NULL} },
+    { UNI_E_BROW_L_DOWN,    {"fac_ebr_l_down", "browdownleft", "下", "眉下", "左眉下", "真面目", "browdown_l", NULL} },
+    { UNI_E_BROW_R_DOWN,    {"fac_ebr_r_down", "browdownright", "下", "眉下", "右眉下", "真面目", "browdown_r", NULL} },
+    { UNI_E_BROW_L_ANGRY,   {"fac_ebr_l_angry", "fcl_brw_angry", "怒り眉", "左眉怒", "browangry_l", NULL} },
+    { UNI_E_BROW_R_ANGRY,   {"fac_ebr_r_angry", "fcl_brw_angry", "怒り眉", "右眉怒", "browangry_r", NULL} },
+    { UNI_E_BROW_L_SAD,     {"fac_ebr_l_sad", "fcl_brw_sorrow", "困り眉", "困る", "左眉困", "browsad_l", NULL} },
+    { UNI_E_BROW_R_SAD,     {"fac_ebr_r_sad", "fcl_brw_sorrow", "困り眉", "困る", "右眉困", "browsad_r", NULL} },
+    { UNI_E_BROW_L_RELAX,   {"fac_ebr_l_relax", "fcl_brw_fun", "fcl_brw_joy", "にこり眉", "眉柔和", NULL} },
+    { UNI_E_BROW_R_RELAX,   {"fac_ebr_r_relax", "fcl_brw_fun", "fcl_brw_joy", "にこり眉", "眉柔和", NULL} },
+    /* Granular Eye Morphs */
+    { UNI_E_EYE_L_WIDE,     {"fac_eye_l_open", "eyewideleft", "fcl_eye_surprised", "見開き", "びっくり", "睜大", NULL} },
+    { UNI_E_EYE_R_WIDE,     {"fac_eye_r_open", "eyewideright", "fcl_eye_surprised", "見開き", "びっくり", "睜大", NULL} },
+    { UNI_E_EYE_HALF_CLOSE, {"fac_eye_halfclose", "じと目", "ジト目", "半目", "eyesquintleft", "fcl_eye_close", NULL} },
+    { UNI_E_EYE_ANGRY,      {"fac_eye_angry", "fcl_eye_angry", "怒り目", "きつい目", NULL} },
+    { UNI_E_EYE_SAD,        {"fac_eye_sad", "fcl_eye_sorrow", "悲しみ目", "たれ目", NULL} },
+    { UNI_E_EYE_SMILE,      {"fac_eye_lowlidup", "fcl_eye_joy", "fcl_eye_fun", "笑い", "にっこり", "笑眼", NULL} },
+    /* Granular Mouth / Lip / Mouth Corner / Teeth Morphs */
+    { UNI_E_MTH_SHOUT,      {"fac_mth_aashout", "あ２", "大口", "mouthopenwide", "jawopen", NULL} },
+    { UNI_E_MTH_LAUGH,      {"fac_mth_laugh1", "fcl_mth_joy", "ワ", "大笑い", "grin", NULL} },
+    { UNI_E_MTH_L_UP,       {"fac_mth_l_up", "mouthsmileleft", "口角上げ", "口角上げ左", "にやり", "fcl_mth_fun", NULL} },
+    { UNI_E_MTH_R_UP,       {"fac_mth_r_up", "mouthsmileright", "口角上げ", "口角上げ右", "にやり", "fcl_mth_fun", NULL} },
+    { UNI_E_MTH_L_DOWN,     {"fac_mth_l_down", "mouthfrownleft", "口角下げ", "口角下げ左", "へ", "fcl_mth_sorrow", NULL} },
+    { UNI_E_MTH_R_DOWN,     {"fac_mth_r_down", "mouthfrownright", "口角下げ", "口角下げ右", "へ", "fcl_mth_sorrow", NULL} },
+    { UNI_E_MTH_L_OUT,      {"fac_mth_l_out", "mouthstretchleft", "口広げ", "口横広げ", NULL} },
+    { UNI_E_MTH_R_OUT,      {"fac_mth_r_out", "mouthstretchright", "口広げ", "口横広げ", NULL} },
+    { UNI_E_MTH_L_IN,       {"fac_mth_l_in", "mouthpucker", "口すぼめ", "ちゅ", NULL} },
+    { UNI_E_MTH_R_IN,       {"fac_mth_r_in", "mouthpucker", "口すぼめ", "ちゅ", NULL} },
+    { UNI_E_MTH_UP,         {"fac_mth_up", "mouthupperupleft", "上唇上げ", "口上", NULL} },
+    { UNI_E_MTH_DOWN,       {"fac_mth_down", "mouthlowerdownleft", "下唇下げ", "口下", NULL} },
+    { UNI_E_MTH_LEFT,       {"fac_mth_left", "mouthleft", "口左", NULL} },
+    { UNI_E_MTH_RIGHT,      {"fac_mth_right", "mouthright", "口右", NULL} },
+    { UNI_E_TOOTH_SHOW,     {"fac_tooth_up", "teeth", "歯", "牙", "にっ", NULL} },
 };
 
 static void auto_map_expressions(UniModel *m) {
@@ -736,6 +802,26 @@ void uni_anim_set_manual_expr(UniAnimState *st, int expr_slot, float weight) {
     st->manual_expr[expr_slot] = um_clampf(weight, 0.0f, 1.0f);
 }
 
+void uni_anim_reset_manual_expr(UniAnimState *st) {
+    if (!st) return;
+    memset(st->manual_expr, 0, sizeof st->manual_expr);
+    st->eye_gaze_lock = 0;
+    st->manual_eye_yaw = 0.0f;
+    st->manual_eye_pitch = 0.0f;
+    st->manual_eye_head_follow = 0.35f;
+    st->manual_eye_converge = 0.0f;
+}
+
+void uni_anim_set_eye_gaze(UniAnimState *st, int lock, float yaw_rad, float pitch_rad,
+                           float head_follow, float converge) {
+    if (!st) return;
+    st->eye_gaze_lock = lock ? 1 : 0;
+    st->manual_eye_yaw = um_clampf(yaw_rad, -0.75f, 0.75f);
+    st->manual_eye_pitch = um_clampf(pitch_rad, -0.45f, 0.45f);
+    st->manual_eye_head_follow = um_clampf(head_follow, 0.0f, 1.0f);
+    st->manual_eye_converge = um_clampf(converge, -0.35f, 0.35f);
+}
+
 void uni_anim_reset_manual(UniAnimState *st) {
     if (!st) return;
     memset(st->manual_rot, 0, sizeof st->manual_rot);
@@ -744,7 +830,7 @@ void uni_anim_reset_manual(UniAnimState *st) {
         st->manual_q[i][0] = 1.0f;
         st->manual_q[i][1] = st->manual_q[i][2] = st->manual_q[i][3] = 0.0f;
     }
-    memset(st->manual_expr, 0, sizeof st->manual_expr);
+    uni_anim_reset_manual_expr(st);
     st->manual_hips_pos[0] = st->manual_hips_pos[1] = st->manual_hips_pos[2] = 0.0f;
     st->manual_hips_y = 0.0f;
     st->manual_pose_lock = 0;
@@ -843,10 +929,14 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
 
     float t = (float)st->time;
 
-    /* Smooth look-at + gyroscope fusion */
-    float goal_yaw = st->look_enabled ? um_clampf(st->target_look_yaw + st->gyro_x * 0.35f, -0.75f, 0.75f) : 0.0f;
-    float goal_pit = st->look_enabled ? um_clampf(st->target_look_pitch + st->gyro_y * 0.25f, -0.40f, 0.40f) : 0.0f;
-    float k_look = 1.0f - expf((float)(-dt * 7.5));
+    /* Smooth look-at + gyroscope fusion (or persistent manual eye gaze lock) */
+    float goal_yaw = st->eye_gaze_lock
+        ? (st->manual_eye_yaw * st->manual_eye_head_follow)
+        : (st->look_enabled ? um_clampf(st->target_look_yaw + st->gyro_x * 0.35f, -0.75f, 0.75f) : 0.0f);
+    float goal_pit = st->eye_gaze_lock
+        ? (st->manual_eye_pitch * st->manual_eye_head_follow)
+        : (st->look_enabled ? um_clampf(st->target_look_pitch + st->gyro_y * 0.25f, -0.40f, 0.40f) : 0.0f);
+    float k_look = 1.0f - expf((float)(-dt * (st->eye_gaze_lock ? 16.0 : 7.5)));
     st->cur_look_yaw += (goal_yaw - st->cur_look_yaw) * k_look;
     st->cur_look_pitch += (goal_pit - st->cur_look_pitch) * k_look;
 
@@ -922,7 +1012,17 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             UNI_H_HIPS,         /* R_UPPER_LEG */
             UNI_H_R_UPPER_LEG,  /* R_LOWER_LEG */
             UNI_H_R_LOWER_LEG,  /* R_FOOT */
-            UNI_H_R_FOOT        /* R_TOES */
+            UNI_H_R_FOOT,       /* R_TOES */
+            UNI_H_L_HAND, UNI_H_L_THUMB_1, UNI_H_L_THUMB_2,
+            UNI_H_L_HAND, UNI_H_L_INDEX_1, UNI_H_L_INDEX_2,
+            UNI_H_L_HAND, UNI_H_L_MIDDLE_1, UNI_H_L_MIDDLE_2,
+            UNI_H_L_HAND, UNI_H_L_RING_1, UNI_H_L_RING_2,
+            UNI_H_L_HAND, UNI_H_L_PINKY_1, UNI_H_L_PINKY_2,
+            UNI_H_R_HAND, UNI_H_R_THUMB_1, UNI_H_R_THUMB_2,
+            UNI_H_R_HAND, UNI_H_R_INDEX_1, UNI_H_R_INDEX_2,
+            UNI_H_R_HAND, UNI_H_R_MIDDLE_1, UNI_H_R_MIDDLE_2,
+            UNI_H_R_HAND, UNI_H_R_RING_1, UNI_H_R_RING_2,
+            UNI_H_R_HAND, UNI_H_R_PINKY_1, UNI_H_R_PINKY_2
         };
         int nc = uni_motion_lib_count(st->motion_lib);
         int cur = (st->gesture_kind >= 0 && st->gesture_kind < nc) ? st->gesture_kind : 0;
@@ -1085,8 +1185,21 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         }
     }
 
-    /* 4. Facial Expressions (Suppress auto-blink during mood expressions so eyelids NEVER double-stack!) */
-    if (st->auto_blink && st->mood == UNI_MOOD_CALM) {
+    /* 3.9 Persistent Manual Eye Gaze Bones (LEFT_EYE / RIGHT_EYE with optional convergence) */
+    if (st->eye_gaze_lock) {
+        float ey_l = um_clampf(st->manual_eye_yaw * 0.38f - st->manual_eye_converge * 0.22f, -0.32f, 0.32f);
+        float ey_r = um_clampf(st->manual_eye_yaw * 0.38f + st->manual_eye_converge * 0.22f, -0.32f, 0.32f);
+        float ep   = um_clampf(st->manual_eye_pitch * 0.30f, -0.22f, 0.22f);
+        if (h_le >= 0) apply_world_euler(m, st, h_le, ey_l, ep, 0.0f);
+        if (h_re >= 0) apply_world_euler(m, st, h_re, ey_r, ep, 0.0f);
+    }
+
+    /* 4. Facial Expressions (Suppress auto-blink during mood or manual eyelid pose so eyelids NEVER double-stack!) */
+    int manual_eye_active = (st->manual_expr[UNI_E_BLINK] > 0.05f ||
+                             st->manual_expr[UNI_E_BLINK_L] > 0.05f ||
+                             st->manual_expr[UNI_E_BLINK_R] > 0.05f ||
+                             st->manual_expr[UNI_E_EYE_HALF_CLOSE] > 0.05f);
+    if (st->auto_blink && st->mood == UNI_MOOD_CALM && !manual_eye_active) {
         if (!st->blink_active) {
             st->blink_timer -= dt;
             if (st->blink_timer <= 0.0) {
@@ -1126,7 +1239,35 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
         }
     }
     for (int e = 0; e < UNI_E_COUNT; e++) {
-        if (st->manual_expr[e] > 0.001f) set_expr(m, st, (UniExprSlot)e, st->manual_expr[e]);
+        float w = st->manual_expr[e];
+        if (w <= 0.001f) continue;
+        if (m->expr_morph[e] >= 0) {
+            set_expr(m, st, (UniExprSlot)e, w);
+        } else {
+            /* Graceful fallback for basic VRM/PMX models lacking granular ARKit/Hoyoverse morphs */
+            switch ((UniExprSlot)e) {
+            case UNI_E_BROW_L_ANGRY: case UNI_E_BROW_R_ANGRY:
+            case UNI_E_EYE_ANGRY:    set_expr(m, st, UNI_E_ANGRY, w * 0.50f); break;
+            case UNI_E_BROW_L_SAD:   case UNI_E_BROW_R_SAD:
+            case UNI_E_EYE_SAD:      set_expr(m, st, UNI_E_SAD, w * 0.50f); break;
+            case UNI_E_BROW_L_UP:    case UNI_E_BROW_R_UP:
+            case UNI_E_EYE_L_WIDE:   case UNI_E_EYE_R_WIDE:
+                set_expr(m, st, UNI_E_SURPRISED, w * 0.45f); break;
+            case UNI_E_EYE_HALF_CLOSE:
+                set_expr(m, st, UNI_E_BLINK, w * 0.45f); break;
+            case UNI_E_EYE_SMILE:    case UNI_E_MTH_LAUGH:
+            case UNI_E_MTH_L_UP:     case UNI_E_MTH_R_UP:
+                set_expr(m, st, UNI_E_HAPPY, w * 0.50f); break;
+            case UNI_E_MTH_L_DOWN:   case UNI_E_MTH_R_DOWN:
+                set_expr(m, st, UNI_E_SAD, w * 0.45f); break;
+            case UNI_E_MTH_SHOUT:    set_expr(m, st, UNI_E_AA, w); break;
+            case UNI_E_MTH_L_IN:     case UNI_E_MTH_R_IN:
+                set_expr(m, st, UNI_E_OU, w * 0.55f); break;
+            case UNI_E_MTH_L_OUT:    case UNI_E_MTH_R_OUT:
+                set_expr(m, st, UNI_E_EE, w * 0.55f); break;
+            default: break;
+            }
+        }
     }
 
     /* 4.5. Apply PMX Grant/Append bone inheritance (twist bones, skirt followers, eye-aim) */

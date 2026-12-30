@@ -1,6 +1,7 @@
 /* test_engine.c: End-to-end C11 verification of Demo mascot, synthetic VRM 0.x, synthetic PMX 2.0, and real Robin pack. */
 #include "../bridge/anydoll_engine.h"
 #include "../universal/anydoll_types.h"
+#include "../universal/hand_toe_pose.h"
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
 
@@ -314,6 +315,99 @@ int main(void) {
     }
     anydoll_anim_clear(e);
     printf("  OK: Custom Loop Keyframe Engine (.adanim JSON save/load, SLERP & 4 Starter Presets) PASSED\n");
+    }
+
+    /* 4c. Test v3.9.90 Granular Face/Gaze, Single-Hand 30-Finger, Single-Foot Toe, Mirror & .adanim v2 Tracks */
+    {
+        /* Granular facial controls + persistent eye gaze */
+        anydoll_reset_manual_expr(e);
+        anydoll_set_manual_expr(e, UNI_E_BROW_L_UP, 0.85f);
+        anydoll_set_manual_expr(e, UNI_E_BROW_R_ANGRY, 0.40f);
+        anydoll_set_manual_expr(e, UNI_E_BLINK_L, 0.90f);
+        anydoll_set_manual_expr(e, UNI_E_MTH_L_UP, 0.70f);
+        anydoll_set_manual_expr(e, UNI_E_MTH_R_DOWN, 0.25f);
+        anydoll_set_manual_expr(e, UNI_E_MTH_SHOUT, 0.50f);
+        anydoll_set_manual_expr(e, UNI_E_TOOTH_SHOW, 0.60f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BROW_L_UP) - 0.85f) < 1e-4f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BLINK_L) - 0.90f) < 1e-4f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_MTH_L_UP) - 0.70f) < 1e-4f);
+        anydoll_set_eye_gaze(e, 1, 0.55f, -0.30f, 0.40f, 0.20f);
+        float gz[5] = {0};
+        anydoll_get_eye_gaze(e, gz);
+        assert(gz[0] > 0.5f && fabsf(gz[1] - 0.55f) < 1e-4f && fabsf(gz[2] + 0.30f) < 1e-4f);
+
+        /* Single-hand independent control (Left Peace V, Right stays Neutral) */
+        anydoll_reset_hand(e, 2);
+        anydoll_set_hand_preset(e, 0, ANYDOLL_HAND_PRESET_PEACE);
+        anydoll_set_finger(e, 0, 1, 0.10f, 0.35f);
+        anydoll_set_wrist(e, 0, 0.20f, -0.15f, 0.10f);
+        float hs_l[14] = {0}, hs_r[14] = {0};
+        anydoll_get_hand_state(e, 0, hs_l);
+        anydoll_get_hand_state(e, 1, hs_r);
+        assert(fabsf(hs_l[1] - 0.10f) < 1e-4f && fabsf(hs_l[6] - 0.35f) < 1e-4f && fabsf(hs_l[10] - 0.20f) < 1e-4f);
+        assert(fabsf(hs_r[1]) < 1e-4f && fabsf(hs_r[10]) < 1e-4f);
+
+        /* Single-foot toe independent control (Left Curl, Right stays Neutral) */
+        anydoll_reset_toe(e, 2);
+        anydoll_set_toe_preset(e, 0, ANYDOLL_TOE_PRESET_CURL);
+        anydoll_set_toe(e, 0, 0.75f, 0.10f, 0.60f, -0.20f);
+        float ts_l[5] = {0}, ts_r[5] = {0};
+        anydoll_get_toe_state(e, 0, ts_l);
+        anydoll_get_toe_state(e, 1, ts_r);
+        assert(fabsf(ts_l[0] - 0.75f) < 1e-4f && fabsf(ts_r[0]) < 1e-4f);
+
+        /* One-click L/R pose mirroring + involution check */
+        anydoll_mirror_pose(e, ANYDOLL_MIRROR_ALL);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BROW_R_UP) - 0.85f) < 1e-4f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BROW_L_ANGRY) - 0.40f) < 1e-4f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BLINK_R) - 0.90f) < 1e-4f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_MTH_R_UP) - 0.70f) < 1e-4f);
+        anydoll_get_eye_gaze(e, gz);
+        assert(fabsf(gz[1] + 0.55f) < 1e-4f); /* yaw flipped */
+        anydoll_get_hand_state(e, 0, hs_l);
+        anydoll_get_hand_state(e, 1, hs_r);
+        assert(fabsf(hs_r[1] - 0.10f) < 1e-4f && fabsf(hs_r[10] - 0.20f) < 1e-4f && fabsf(hs_l[10]) < 1e-4f);
+        anydoll_get_toe_state(e, 0, ts_l);
+        anydoll_get_toe_state(e, 1, ts_r);
+        assert(fabsf(ts_r[0] - 0.75f) < 1e-4f && fabsf(ts_l[0]) < 1e-4f);
+        /* Mirror back -> involution */
+        anydoll_mirror_pose(e, ANYDOLL_MIRROR_ALL);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BROW_L_UP) - 0.85f) < 1e-4f);
+        anydoll_get_eye_gaze(e, gz);
+        assert(fabsf(gz[1] - 0.55f) < 1e-4f);
+
+        /* .adanim v2 keyframe tracks (body + hands + toes + 44 face slots + eye gaze) */
+        anydoll_anim_clear(e);
+        assert(anydoll_anim_capture_key(e, 0.0f, 1) == 0);
+        anydoll_set_manual_expr(e, UNI_E_BROW_L_UP, 0.05f);
+        anydoll_set_eye_gaze(e, 1, -0.45f, 0.30f, 0.40f, 0.20f);
+        anydoll_set_hand_preset(e, 0, ANYDOLL_HAND_PRESET_FIST);
+        assert(anydoll_anim_capture_key(e, 2.0f, 1) == 1);
+        anydoll_anim_set_playback(e, 1, 1, 1, 2.0f, 1.0f);
+        anydoll_anim_seek(e, 1.0f); /* midpoint interpolation */
+        float mid_brow = anydoll_get_manual_expr(e, UNI_E_BROW_L_UP);
+        assert(fabsf(mid_brow - 0.45f) < 0.05f);
+        anydoll_get_eye_gaze(e, gz);
+        assert(fabsf(gz[1] - 0.05f) < 0.05f);
+        char v2_json[32768];
+        int v2_len = anydoll_anim_save_json(e, "FaceHandLoop", v2_json, sizeof v2_json);
+        assert(v2_len > 100 && strstr(v2_json, "\"adanim\"") != NULL && strstr(v2_json, "\"f\":") != NULL && strstr(v2_json, "\"g\":") != NULL);
+        anydoll_anim_clear(e);
+        anydoll_reset_manual_expr(e);
+        anydoll_reset_hand(e, 2);
+        anydoll_reset_toe(e, 2);
+        assert(anydoll_anim_load_json(e, v2_json) == 1);
+        assert(anydoll_anim_key_count(e) == 2);
+        anydoll_anim_set_playback(e, 1, 1, 1, 2.0f, 1.0f);
+        anydoll_anim_seek(e, 0.0f);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BROW_L_UP) - 0.85f) < 0.02f);
+        anydoll_get_eye_gaze(e, gz);
+        assert(fabsf(gz[1] - 0.55f) < 0.02f);
+        anydoll_anim_clear(e);
+        anydoll_reset_manual_expr(e);
+        anydoll_reset_hand(e, 2);
+        anydoll_reset_toe(e, 2);
+        printf("  OK: v3.9.90 Face/Gaze, Single-Hand 30-Finger, Toe, Mirror & .adanim v2 Tracks PASSED\n");
     }
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */

@@ -78,6 +78,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int SHEET_PARTS = 3;
     private static final int SHEET_SETTINGS = 4;
     private static final int SHEET_STOCKING = 5;
+    private static final int SHEET_DETAIL = 6;
+    private final DetailStudioBuilder detailStudio = new DetailStudioBuilder();
 
     private GLSurfaceView glView;
     private DollGlRenderer renderer;
@@ -299,6 +301,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         addNavBtn(bottomBar, "全网库", 0xFF7B3FE4, this::openModelHub);
         addNavBtn(bottomBar, "本地库", 0xFF1F6FEB, () -> toggleSheet(SHEET_LOCAL));
         addNavBtn(bottomBar, "动作",   0xFF28375E, () -> toggleSheet(SHEET_ACTION));
+        addNavBtn(bottomBar, "精调",   0xFF0EA5E9, () -> toggleSheet(SHEET_DETAIL));
         addNavBtn(bottomBar, "丝袜",   0xFFC7337B, () -> toggleSheet(SHEET_STOCKING));
         addNavBtn(bottomBar, "图层",   0xFF28375E, () -> toggleSheet(SHEET_PARTS));
         addNavBtn(bottomBar, "设置",   0xFF0FA968, () -> toggleSheet(SHEET_SETTINGS));
@@ -478,6 +481,20 @@ public final class MainActivity extends Activity implements SensorEventListener 
         animStudioToggleBtn = makeChip("🎬 帧动画", 0xFF1D4ED8, 0xFFE0F2FE);
         animStudioToggleBtn.setOnClickListener(v -> toggleAnimStudio(!animStudioOpen));
         addRightMargin(row, animStudioToggleBtn, dp(6));
+
+        TextView poseMirrorBtn = makeChip("⇄ 镜像", 0xFF6D28D9, 0xFFF5F3FF);
+        poseMirrorBtn.setOnClickListener(v -> {
+            renderer.mirrorPose(NativeDollEngine.MIRROR_ALL);
+            gizmoOverlay.updateHandles(renderer.getPoseHandles());
+            gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+            if (activeSheet == SHEET_DETAIL) refreshSheetContent();
+            showFeedback("⇄ 已一键左右镜像全身 / 手指 / 脚趾 / 面部");
+        });
+        addRightMargin(row, poseMirrorBtn, dp(6));
+
+        TextView poseDetailBtn = makeChip("🎭 精调", 0xFF0284C7, 0xFFE0F2FE);
+        poseDetailBtn.setOnClickListener(v -> toggleSheet(SHEET_DETAIL));
+        addRightMargin(row, poseDetailBtn, dp(6));
 
         TextView saveTpl = makeChip("💾 保存模板", 0xFF0F766E, 0xFFD1FAE5);
         saveTpl.setOnClickListener(v -> showSavePoseTemplateDialog());
@@ -2398,12 +2415,28 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (idx >= 0) {
                 renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
                 refreshAnimStudioUi(false);
-                showFeedback(String.format(Locale.US, "◆ 已在 %.2fs 记录关键帧 (#%d)", animCurTimeSec, idx + 1));
+                showFeedback(String.format(Locale.US, "◆ 已在 %.2fs 记录全身+表情+手脚关键帧 (#%d)", animCurTimeSec, idx + 1));
             } else {
                 showFeedback("请先拖动角色关节点摆出姿势，再点打帧");
             }
         });
         addRightMargin(row, animAddKeyBtn, dp(6));
+
+        TextView animMirrorBtn = makeChip("⇄ 镜像", 0xFF6D28D9, 0xFFF5F3FF);
+        animMirrorBtn.setOnClickListener(v -> {
+            renderer.mirrorPose(NativeDollEngine.MIRROR_ALL);
+            if (gizmoOverlay != null) {
+                gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+            }
+            if (activeSheet == SHEET_DETAIL) refreshSheetContent();
+            showFeedback("⇄ 已镜像当前姿势（点「打帧」即可生成对称动画）");
+        });
+        addRightMargin(row, animMirrorBtn, dp(6));
+
+        TextView animDetailBtn = makeChip("🎭 精调", 0xFF0284C7, 0xFFE0F2FE);
+        animDetailBtn.setOnClickListener(v -> toggleSheet(SHEET_DETAIL));
+        addRightMargin(row, animDetailBtn, dp(6));
 
         TextView prevKeyBtn = makeChip("⏮ 上帧", 0xFF1E293B, 0xFFBAE6FD);
         prevKeyBtn.setOnClickListener(v -> jumpAnimKeyframe(-1));

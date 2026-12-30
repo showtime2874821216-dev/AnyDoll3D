@@ -115,6 +115,23 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public boolean hasVmd() { return engine.hasVmd(); }
     public void setManualBone(int slot, float yaw, float pitch, float roll) { engine.setManualBone(slot, yaw, pitch, roll); }
     public void setManualExpr(int slot, float weight) { engine.setManualExpr(slot, weight); }
+    public float getManualExpr(int slot) { return engine.getManualExpr(slot); }
+    public void resetManualExpr() { engine.resetManualExpr(); }
+    public void setEyeGaze(boolean lock, float yawNorm, float pitchNorm, float headFollow, float converge) {
+        engine.setEyeGaze(lock, yawNorm, pitchNorm, headFollow, converge);
+    }
+    public float[] getEyeGaze() { return engine.getEyeGaze(); }
+    public void setHandPreset(int side, int presetId) { engine.setHandPreset(side, presetId); }
+    public void setHandGrip(int side, float grip, float spread) { engine.setHandGrip(side, grip, spread); }
+    public void setFinger(int side, int fingerIdx, float curl, float spread) { engine.setFinger(side, fingerIdx, curl, spread); }
+    public void setWrist(int side, float pitchRad, float yawRad, float rollRad) { engine.setWrist(side, pitchRad, yawRad, rollRad); }
+    public float[] getHandState(int side) { return engine.getHandState(side); }
+    public void resetHand(int side) { engine.resetHand(side); }
+    public void setToePreset(int side, int presetId) { engine.setToePreset(side, presetId); }
+    public void setToe(int side, float curl, float spread, float bigToeCurl, float ballPitch) { engine.setToe(side, curl, spread, bigToeCurl, ballPitch); }
+    public float[] getToeState(int side) { return engine.getToeState(side); }
+    public void resetToe(int side) { engine.resetToe(side); }
+    public void mirrorPose(int scopeMask) { engine.mirrorPose(scopeMask); }
     public void setManualHipsY(float y) { engine.setManualHipsY(y); }
     public void setPoseLock(boolean lock) { engine.setPoseLock(lock); }
     public void resetManual() { engine.resetManual(); }

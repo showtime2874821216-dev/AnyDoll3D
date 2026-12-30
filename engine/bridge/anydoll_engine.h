@@ -131,11 +131,36 @@ void        anydoll_set_part_visible(AnyDollEngine *e, int idx, int visible);
 void        anydoll_reset_parts(AnyDollEngine *e);
 
 /* Pose & Expression Studio Sliders */
-void anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);
-void anydoll_set_manual_expr(AnyDollEngine *e, int expr_slot, float weight);
-void anydoll_set_manual_hips_y(AnyDollEngine *e, float y_meters);
-void anydoll_set_pose_lock(AnyDollEngine *e, int lock);
-void anydoll_reset_manual(AnyDollEngine *e);
+void  anydoll_set_manual_bone(AnyDollEngine *e, int human_slot, float yaw_rad, float pitch_rad, float roll_rad);
+void  anydoll_set_manual_expr(AnyDollEngine *e, int expr_slot, float weight);
+float anydoll_get_manual_expr(const AnyDollEngine *e, int expr_slot);
+void  anydoll_reset_manual_expr(AnyDollEngine *e);
+void  anydoll_set_eye_gaze(AnyDollEngine *e, int lock, float yaw_rad, float pitch_rad,
+                           float head_follow, float converge);
+void  anydoll_get_eye_gaze(const AnyDollEngine *e, float out5[5]);
+void  anydoll_set_manual_hips_y(AnyDollEngine *e, float y_meters);
+void  anydoll_set_pose_lock(AnyDollEngine *e, int lock);
+void  anydoll_reset_manual(AnyDollEngine *e);
+
+/* Full Palm / 30-Finger & Foot / Toe Independent Control (side: 0=Left, 1=Right, 2=Both) */
+void  anydoll_set_hand_preset(AnyDollEngine *e, int side, int preset_id);
+void  anydoll_set_hand_grip(AnyDollEngine *e, int side, float curl, float spread);
+void  anydoll_set_finger(AnyDollEngine *e, int side, int finger_0_to_4, float curl, float spread);
+void  anydoll_set_wrist(AnyDollEngine *e, int side, float pitch_rad, float yaw_rad, float roll_rad);
+void  anydoll_get_hand_state(const AnyDollEngine *e, int side, float out14[14]);
+void  anydoll_reset_hand(AnyDollEngine *e, int side);
+void  anydoll_set_toe_preset(AnyDollEngine *e, int side, int preset_id);
+void  anydoll_set_toe(AnyDollEngine *e, int side, float curl, float spread, float big_toe_curl, float ball_pitch);
+void  anydoll_get_toe_state(const AnyDollEngine *e, int side, float out5[5]);
+void  anydoll_reset_toe(AnyDollEngine *e, int side);
+
+/* One-Click Left-Right Pose Mirroring (bitmask: 1=Body, 2=Hands, 4=Toes, 8=Face, 15=All) */
+#define ANYDOLL_MIRROR_BODY   1
+#define ANYDOLL_MIRROR_HANDS  2
+#define ANYDOLL_MIRROR_TOES   4
+#define ANYDOLL_MIRROR_FACE   8
+#define ANYDOLL_MIRROR_ALL   15
+void  anydoll_mirror_pose(AnyDollEngine *e, int scope_mask);
 
 /* Quality, Sensors & Options */
 void anydoll_set_quality(AnyDollEngine *e, int quality_level, float sharpen);
