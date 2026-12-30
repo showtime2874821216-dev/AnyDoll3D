@@ -407,6 +407,20 @@ int main(void) {
         anydoll_reset_manual_expr(e);
         anydoll_reset_hand(e, 2);
         anydoll_reset_toe(e, 2);
+        /* v3.9.91: Verify detail handles (10 fingers + 10 toes) & post-keyframe unlocked dragging */
+        float f_xyv[30] = {0}, t_xyv[30] = {0};
+        assert(anydoll_get_detail_handles(e, ANYDOLL_DETAIL_FINGERS, f_xyv, 10) == 10);
+        assert(anydoll_get_detail_handles(e, ANYDOLL_DETAIL_TOES, t_xyv, 10) == 10);
+        anydoll_anim_clear(e);
+        anydoll_set_manual_expr(e, UNI_E_AA, 0.1f);
+        assert(anydoll_anim_capture_key(e, 0.0f, 1) == 0);
+        anydoll_anim_set_playback(e, 1, 0, 1, 3.0f, 1.0f); /* paused after keyframe capture! */
+        anydoll_set_manual_expr(e, UNI_E_AA, 0.85f);
+        anydoll_drag_handle(e, 8, 0.65f, 0.40f, 25.0f, -35.0f);
+        /* Must NOT revert while paused */
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_AA) - 0.85f) < 1e-4f);
+        anydoll_anim_clear(e);
+        anydoll_reset_manual_expr(e);
         printf("  OK: v3.9.90 Face/Gaze, Single-Hand 30-Finger, Toe, Mirror & .adanim v2 Tracks PASSED\n");
     }
 

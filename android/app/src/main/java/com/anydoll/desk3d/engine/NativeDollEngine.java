@@ -275,6 +275,11 @@ public final class NativeDollEngine {
     public synchronized float[] getPoseHandles() {
         return handle != 0L ? nativeGetPoseHandles(handle) : null;
     }
+    public static final int DETAIL_FINGERS = 1;
+    public static final int DETAIL_TOES    = 2;
+    public synchronized float[] getDetailHandles(int group) {
+        return handle != 0L ? nativeGetDetailHandles(handle, group) : null;
+    }
 
     public synchronized float[] getGizmoAxes(int handleId) {
         return handle != 0L ? nativeGetGizmoAxes(handle, handleId) : null;
@@ -814,6 +819,7 @@ public final class NativeDollEngine {
     private static native void nativeSetOptions(long h, int bg, boolean floor, boolean outline,
                                                 boolean physics, boolean blink, boolean look);
     private static native float[] nativeGetPoseHandles(long h);
+    private static native float[] nativeGetDetailHandles(long h, int group);
     private static native float[] nativeGetGizmoAxes(long h, int hid);
     private static native void nativeTransformHandle(long h, int hid, int toolMode, int axis,
                                                      float nx, float ny, float dx, float dy);

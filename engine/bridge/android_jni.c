@@ -821,5 +821,18 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeMirrorPose(
     anydoll_mirror_pose(eng(h), (int)scopeMask);
 }
 
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetDetailHandles(
+        JNIEnv *env, jclass cls, jlong h, jint group) {
+    (void)cls;
+    float xyv[30] = {0};
+    int n = anydoll_get_detail_handles(eng(h), (int)group, xyv, 10);
+    if (n <= 0) return (*env)->NewFloatArray(env, 0);
+    jfloatArray arr = (*env)->NewFloatArray(env, n * 3);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, n * 3, xyv);
+    return arr;
+}
+
 #endif /* __ANDROID__ */
+
 

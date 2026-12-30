@@ -638,7 +638,9 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
             e->robin_app.repose = 1;
             e->robin_app.dirty = 1;
         }
-        apply_custom_anim_frame(e, dt);
+        if (e->custom_anim.active && e->custom_anim.playing && !e->paused) {
+            apply_custom_anim_frame(e, dt);
+        }
         double asp = (double)e->width / (double)(e->height > 0 ? e->height : 1);
         live_app_step(&e->robin_app, dt, asp);
         draw_gl_set_soft_body(e->robin_gl, &e->robin_app.phys.state);
@@ -689,7 +691,9 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         draw_gl_set_garment_peel(e->robin_gl, e->outer_peel, e->skirt_peel);
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) {
-        apply_custom_anim_frame(e, dt);
+        if (e->custom_anim.active && e->custom_anim.playing && !e->paused) {
+            apply_custom_anim_frame(e, dt);
+        }
         uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         uni_gl_render(e->uni_gl, &e->uni_model, &e->uni_anim, &e->uni_cam);
     }
@@ -923,6 +927,148 @@ int anydoll_get_pose_handles(const AnyDollEngine *e, float *out_xyv, int max_han
     return 0;
 }
 
+
+int anydoll_get_detail_handles(const AnyDollEngine *e, int group, float *out_xyv, int max_handles) {
+    if (!e || !out_xyv || max_handles <= 0) return 0;
+    int count = max_handles < 10 ? max_handles : 10;
+    memset(out_xyv, 0, (size_t)count * 3 * sizeof(float));
+    float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
+
+    if (group == ANYDOLL_DETAIL_FINGERS) {
+        static const char *ROBIN_FINGERS[10] = {
+            "Bip001 L Finger01", "Bip001 L Finger11", "Bip001 L Finger21", "Bip001 L Finger31", "Bip001 L Finger41",
+            "Bip001 R Finger01", "Bip001 R Finger11", "Bip001 R Finger21", "Bip001 R Finger31", "Bip001 R Finger41"
+        };
+        static const int UNI_FINGERS_2[10] = {
+            UNI_H_L_THUMB_2, UNI_H_L_INDEX_2, UNI_H_L_MIDDLE_2, UNI_H_L_RING_2, UNI_H_L_PINKY_2,
+            UNI_H_R_THUMB_2, UNI_H_R_INDEX_2, UNI_H_R_MIDDLE_2, UNI_H_R_RING_2, UNI_H_R_PINKY_2
+        };
+        static const int UNI_FINGERS_1[10] = {
+            UNI_H_L_THUMB_1, UNI_H_L_INDEX_1, UNI_H_L_MIDDLE_1, UNI_H_L_RING_1, UNI_H_L_PINKY_1,
+            UNI_H_R_THUMB_1, UNI_H_R_INDEX_1, UNI_H_R_MIDDLE_1, UNI_H_R_RING_1, UNI_H_R_PINKY_1
+        };
+        if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+            for (int i = 0; i < count; i++) {
+                int bi = body_find_bone(&e->robin_pk, ROBIN_FINGERS[i]);
+                if (bi < 0) continue;
+                float bw[16];
+                body_bone_world(&e->robin_pk, &e->robin_app.fr, bi, bw);
+                float wp[3] = { bw[12], bw[13], bw[14] };
+                float sx, sy;
+                if (project_robin_point(&e->robin_app.view, asp, wp, &sx, &sy)) {
+                    out_xyv[3*i + 0] = sx;
+                    out_xyv[3*i + 1] = sy;
+                    out_xyv[3*i + 2] = 1.0f;
+                }
+            }
+            return count;
+        }
+        if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+            float eye[3], view[16], vp[16];
+            uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+            for (int i = 0; i < count; i++) {
+                int bi = e->uni_model.human_bone[UNI_FINGERS_2[i]];
+                if (bi < 0) bi = e->uni_model.human_bone[UNI_FINGERS_1[i]];
+                float wp[3];
+                if (bi >= 0) {
+                    const float *bw = e->uni_anim.bone_world + (size_t)bi * 16;
+                    wp[0] = bw[12]; wp[1] = bw[13]; wp[2] = bw[14];
+                } else {
+                    int hslot = (i < 5) ? UNI_H_L_HAND : UNI_H_R_HAND;
+                    int hb = e->uni_model.human_bone[hslot];
+                    if (hb < 0) continue;
+                    const float *bw = e->uni_anim.bone_world + (size_t)hb * 16;
+                    int f = i % 5;
+                    float sgn = (i < 5) ? 1.0f : -1.0f;
+                    wp[0] = bw[12] + sgn * (0.045f + 0.008f * (f == 2 ? 1.0f : 0.0f));
+                    wp[1] = bw[13] + (2 - f) * 0.014f;
+                    wp[2] = bw[14] + (f == 0 ? 0.018f : 0.0f);
+                }
+                float sx, sy;
+                if (project_uni_point(vp, wp, &sx, &sy)) {
+                    out_xyv[3*i + 0] = sx;
+                    out_xyv[3*i + 1] = sy;
+                    out_xyv[3*i + 2] = 1.0f;
+                }
+            }
+            return count;
+        }
+        return 0;
+    }
+
+    if (group == ANYDOLL_DETAIL_TOES) {
+        static const float TOE_LAT[5] = { -0.022f, -0.010f, 0.002f, 0.013f, 0.024f };
+        static const float TOE_FWD[5] = {  0.032f,  0.034f, 0.030f, 0.024f, 0.017f };
+        if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
+            for (int side = 0; side < 2; side++) {
+                int bt = body_find_bone(&e->robin_pk, side == 0 ? "Bip001 L Toe0" : "Bip001 R Toe0");
+                int bf = body_find_bone(&e->robin_pk, side == 0 ? "Bip001 L Foot" : "Bip001 R Foot");
+                if (bt < 0) continue;
+                float bwt[16], bwf[16];
+                body_bone_world(&e->robin_pk, &e->robin_app.fr, bt, bwt);
+                float fwd[3] = { 0.0f, -1.0f, 0.0f };
+                if (bf >= 0) {
+                    body_bone_world(&e->robin_pk, &e->robin_app.fr, bf, bwf);
+                    fwd[0] = bwt[12] - bwf[12];
+                    fwd[1] = bwt[13] - bwf[13];
+                    fwd[2] = 0.0f;
+                    float fl = sqrtf(fwd[0]*fwd[0] + fwd[1]*fwd[1]);
+                    if (fl > 1e-4f) { fwd[0] /= fl; fwd[1] /= fl; }
+                    else { fwd[0] = 0.0f; fwd[1] = -1.0f; }
+                }
+                float lat[3] = { -fwd[1], fwd[0], 0.0f };
+                if (side == 1) { lat[0] = -lat[0]; lat[1] = -lat[1]; }
+                for (int t = 0; t < 5; t++) {
+                    int idx = side * 5 + t;
+                    if (idx >= count) break;
+                    float wp[3] = {
+                        bwt[12] + fwd[0] * TOE_FWD[t] + lat[0] * TOE_LAT[t],
+                        bwt[13] + fwd[1] * TOE_FWD[t] + lat[1] * TOE_LAT[t],
+                        bwt[14] - 0.008f
+                    };
+                    float sx, sy;
+                    if (project_robin_point(&e->robin_app.view, asp, wp, &sx, &sy)) {
+                        out_xyv[3*idx + 0] = sx;
+                        out_xyv[3*idx + 1] = sy;
+                        out_xyv[3*idx + 2] = 1.0f;
+                    }
+                }
+            }
+            return count;
+        }
+        if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
+            float eye[3], view[16], vp[16];
+            uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);
+            for (int side = 0; side < 2; side++) {
+                int bt = e->uni_model.human_bone[side == 0 ? UNI_H_L_TOES : UNI_H_R_TOES];
+                int bf = e->uni_model.human_bone[side == 0 ? UNI_H_L_FOOT : UNI_H_R_FOOT];
+                if (bt < 0) bt = bf;
+                if (bt < 0) continue;
+                const float *bwt = e->uni_anim.bone_world + (size_t)bt * 16;
+                float sgn = (side == 0) ? 1.0f : -1.0f;
+                for (int t = 0; t < 5; t++) {
+                    int idx = side * 5 + t;
+                    if (idx >= count) break;
+                    float wp[3] = {
+                        bwt[12] + sgn * TOE_LAT[t],
+                        bwt[13],
+                        bwt[14] + TOE_FWD[t]
+                    };
+                    float sx, sy;
+                    if (project_uni_point(vp, wp, &sx, &sy)) {
+                        out_xyv[3*idx + 0] = sx;
+                        out_xyv[3*idx + 1] = sy;
+                        out_xyv[3*idx + 2] = 1.0f;
+                    }
+                }
+            }
+            return count;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 static void ccd_step_vec(const float jpos[3], const float epos[3], const float tgt[3],
                          float out_axis[3], float *out_ang) {
     float vc[3] = { epos[0] - jpos[0], epos[1] - jpos[1], epos[2] - jpos[2] };
@@ -1040,6 +1186,7 @@ static float project_drag_onto_axis(const AnyDollEngine *e, int handle_id, int a
 void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, int axis,
                               float norm_x, float norm_y, float dx_px, float dy_px) {
     if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+    e->custom_anim.playing = 0;
     float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
 
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.pose) {
@@ -1246,6 +1393,7 @@ void anydoll_drag_handle(AnyDollEngine *e, int handle_id, float norm_x, float no
 
 void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad) {
     if (!e || handle_id < 0 || handle_id >= ANYDOLL_HANDLE_COUNT) return;
+    e->custom_anim.playing = 0;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         int bi = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
         if (bi < 0) return;
@@ -1507,7 +1655,7 @@ void anydoll_anim_set_playback(AnyDollEngine *e, int active, int playing, int lo
         e->custom_anim.cur_time >= e->custom_anim.duration_sec - 1e-3f) {
         e->custom_anim.cur_time = 0.0f;
     }
-    if (e->custom_anim.active) {
+    if (e->custom_anim.playing) {
         apply_custom_anim_frame(e, 0.0);
     }
 }

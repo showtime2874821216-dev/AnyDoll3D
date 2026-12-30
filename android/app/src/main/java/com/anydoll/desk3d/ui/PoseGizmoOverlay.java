@@ -19,6 +19,22 @@ import android.view.View;
  */
 public final class PoseGizmoOverlay extends View {
     public static final int HANDLE_COUNT = 21;
+    public static final int NODE_LAYER_BODY    = 0;
+    public static final int NODE_LAYER_FINGERS = 1;
+    public static final int NODE_LAYER_TOES    = 2;
+
+    public static final String[] FINGER_NAMES = {
+        "左拇指", "左食指", "左中指", "左无名指", "左小指",
+        "右拇指", "右食指", "右中指", "右无名指", "右小指"
+    };
+    public static final String[] TOE_NAMES = {
+        "左大趾", "左二趾", "左中趾", "左四趾", "左小趾",
+        "右大趾", "右二趾", "右中趾", "右四趾", "右小趾"
+    };
+
+    private int nodeLayer = NODE_LAYER_BODY;
+    private float[] detailHandles = null; /* 10 * 3: sx, sy, valid */
+    private int selectedDetailNode = 0;
     public static final int TOOL_MOVE   = 0;
     public static final int TOOL_ROTATE = 1;
 
@@ -144,6 +160,49 @@ public final class PoseGizmoOverlay extends View {
 
     public int getSelectedHandle() {
         return selectedHandle;
+    }
+
+    public void setNodeLayer(int layer) {
+        if (layer >= NODE_LAYER_BODY && layer <= NODE_LAYER_TOES) {
+            this.nodeLayer = layer;
+            invalidate();
+        }
+    }
+
+    public int getNodeLayer() { return nodeLayer; }
+
+    public void updateDetailHandles(float[] xyv10) {
+        this.detailHandles = xyv10;
+        if (showSkeleton && nodeLayer != NODE_LAYER_BODY) invalidate();
+    }
+
+    public void setSelectedDetailNode(int idx) {
+        if (idx >= 0 && idx < 10) {
+            this.selectedDetailNode = idx;
+            invalidate();
+        }
+    }
+
+    public int getSelectedDetailNode() { return selectedDetailNode; }
+
+    public int hitTestDetailNode(float px, float py, float hitRadiusDp) {
+        if (!showSkeleton || nodeLayer == NODE_LAYER_BODY || detailHandles == null || detailHandles.length < 30) return -1;
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return -1;
+        float maxDist = hitRadiusDp * density;
+        int best = -1;
+        float bestDist = maxDist;
+        for (int i = 0; i < 10; i++) {
+            if (detailHandles[3 * i + 2] < 0.5f) continue;
+            float hx = detailHandles[3 * i] * w;
+            float hy = detailHandles[3 * i + 1] * h;
+            float d = (float) Math.hypot(px - hx, py - hy);
+            if (d < bestDist) {
+                bestDist = d;
+                best = i;
+            }
+        }
+        return best;
     }
 
     public void setToolMode(int mode) {
@@ -297,7 +356,7 @@ public final class PoseGizmoOverlay extends View {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        if (showSkeleton && handles != null && handles.length >= HANDLE_COUNT * 3) {
+        if (showSkeleton && nodeLayer == NODE_LAYER_BODY && handles != null && handles.length >= HANDLE_COUNT * 3) {
             /* 1. Bone connector lines */
             for (int[] link : BONE_LINKS) {
                 int a = link[0], b = link[1];
@@ -386,6 +445,31 @@ public final class PoseGizmoOverlay extends View {
                 /* Selected Node Name & Mode Tag above gizmo */
                 String tag = HANDLE_NAMES[selectedHandle] + (toolMode == TOOL_MOVE ? " · 移动" : " · 旋转");
                 canvas.drawText(tag, ox, oy - 24f * density, textPaint);
+            }
+        }
+
+        /* Detail Finger (10) or Toe (10) visible selectable nodes */
+        if (showSkeleton && nodeLayer != NODE_LAYER_BODY && detailHandles != null && detailHandles.length >= 30) {
+            String[] names = (nodeLayer == NODE_LAYER_FINGERS) ? FINGER_NAMES : TOE_NAMES;
+            String[] shortIdx = { "L1","L2","L3","L4","L5","R1","R2","R3","R4","R5" };
+            for (int i = 0; i < 10; i++) {
+                if (detailHandles[3 * i + 2] < 0.5f) continue;
+                float hx = detailHandles[3 * i] * w;
+                float hy = detailHandles[3 * i + 1] * h;
+                boolean isSel = (i == selectedDetailNode);
+                boolean isLeft = (i < 5);
+                int fillCol = isSel ? 0xFFFF9F1C : (isLeft ? 0xE638BDF8 : 0xE6FBBF24);
+                float r = (isSel ? 12.5f : 8.5f) * density;
+                fillPaint.setColor(fillCol);
+                canvas.drawCircle(hx, hy, r, fillPaint);
+                ringPaint.setColor(isSel ? 0xFFFFFFFF : 0xCCFFFFFF);
+                canvas.drawCircle(hx, hy, r, ringPaint);
+                canvas.drawText(shortIdx[i], hx, hy + 3.4f * density, badgeTextPaint);
+                if (isSel) {
+                    String hint = names[i] + (nodeLayer == NODE_LAYER_FINGERS
+                            ? " · 上下拖弯曲 / 左右拖偏摆" : " · 上下拖弯曲 / 左右拖张趾");
+                    canvas.drawText(hint, hx, hy - 18f * density, textPaint);
+                }
             }
         }
 

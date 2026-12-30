@@ -100,6 +100,17 @@ public final class DetailStudioBuilder {
         if (tab >= TAB_FACE && tab <= TAB_TOE) activeTab = tab;
     }
 
+    public void selectHandFinger(int side, int fingerIdx) {
+        activeTab = TAB_HAND;
+        handSide = side;
+        if (fingerIdx >= 0 && fingerIdx < 5) selectedFinger = fingerIdx;
+    }
+
+    public void selectToeSide(int side) {
+        activeTab = TAB_TOE;
+        toeSide = side;
+    }
+
     public void build(Context ctx, LinearLayout container, DollGlRenderer renderer, HostCallback cb) {
         container.removeAllViews();
 

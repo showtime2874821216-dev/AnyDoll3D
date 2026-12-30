@@ -66,6 +66,11 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
 
 /* Direct On-Model 3D Drag-to-Pose & 2-Bone CCD IK (works on BOTH Robin & Universal!) */
 int  anydoll_get_pose_handles(const AnyDollEngine *e, float *out_xyv, int max_handles);
+
+/* Detail selectable node projection (10 fingers or 10 toes) for on-model picking */
+#define ANYDOLL_DETAIL_FINGERS 1
+#define ANYDOLL_DETAIL_TOES    2
+int  anydoll_get_detail_handles(const AnyDollEngine *e, int group, float *out_xyv, int max_handles);
 int  anydoll_get_gizmo_axes(const AnyDollEngine *e, int handle_id, float out_10[10]);
 void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, int axis,
                               float norm_x, float norm_y, float dx_px, float dy_px);

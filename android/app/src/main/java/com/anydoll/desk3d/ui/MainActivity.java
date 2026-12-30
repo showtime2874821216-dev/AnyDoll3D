@@ -129,6 +129,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private boolean movedMuch;
     private int draggingHandle = -1;
     private int draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+    private int draggingDetailNode = -1;
+    private TextView nodeLayerBodyBtn, nodeLayerFingerBtn, nodeLayerToeBtn;
     private int lastSelectedHandle = 4; /* Default: Pelvis / Root */
     private int poseToolMode = PoseGizmoOverlay.TOOL_MOVE;
     private int lastNodeTapHandle = -1;
@@ -445,6 +447,56 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return box;
     }
 
+    private void refreshPoseOverlayAll() {
+        if (gizmoOverlay == null) return;
+        gizmoOverlay.updateHandles(renderer.getPoseHandles());
+        gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+        int layer = gizmoOverlay.getNodeLayer();
+        if (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
+            gizmoOverlay.updateDetailHandles(renderer.getDetailHandles(NativeDollEngine.DETAIL_FINGERS));
+        } else if (layer == PoseGizmoOverlay.NODE_LAYER_TOES) {
+            gizmoOverlay.updateDetailHandles(renderer.getDetailHandles(NativeDollEngine.DETAIL_TOES));
+        }
+    }
+
+    private void setPoseNodeLayer(int layer, boolean openDetailTab) {
+        if (gizmoOverlay == null) return;
+        gizmoOverlay.setNodeLayer(layer);
+        if (nodeLayerBodyBtn != null) {
+            boolean b = (layer == PoseGizmoOverlay.NODE_LAYER_BODY);
+            nodeLayerBodyBtn.setBackground(pillBg(b ? 0xFF0EA5E9 : 0xFF1C2942, b ? 0xFFFFFFFF : 0x00000000, dp(12)));
+            nodeLayerBodyBtn.setTextColor(b ? 0xFFFFFFFF : 0xFFB8CCE8);
+        }
+        if (nodeLayerFingerBtn != null) {
+            boolean f = (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS);
+            nodeLayerFingerBtn.setBackground(pillBg(f ? 0xFF0EA5E9 : 0xFF1C2942, f ? 0xFFFFFFFF : 0x00000000, dp(12)));
+            nodeLayerFingerBtn.setTextColor(f ? 0xFFFFFFFF : 0xFFB8CCE8);
+        }
+        if (nodeLayerToeBtn != null) {
+            boolean t = (layer == PoseGizmoOverlay.NODE_LAYER_TOES);
+            nodeLayerToeBtn.setBackground(pillBg(t ? 0xFF0EA5E9 : 0xFF1C2942, t ? 0xFFFFFFFF : 0x00000000, dp(12)));
+            nodeLayerToeBtn.setTextColor(t ? 0xFFFFFFFF : 0xFFB8CCE8);
+        }
+        refreshPoseOverlayAll();
+        if (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
+            poseHintLabel.setText("🖐 全手指10点模式：点击模型上任意手指圆点选中，上下拖弯曲 / 左右拖偏摆");
+            if (openDetailTab) {
+                detailStudio.setActiveTab(DetailStudioBuilder.TAB_HAND);
+                if (activeSheet != SHEET_DETAIL) toggleSheet(SHEET_DETAIL);
+                else refreshSheetContent();
+            }
+        } else if (layer == PoseGizmoOverlay.NODE_LAYER_TOES) {
+            poseHintLabel.setText("🦶 全脚趾10点模式：点击模型上任意脚趾圆点选中，上下拖弯曲 / 左右拖张趾");
+            if (openDetailTab) {
+                detailStudio.setActiveTab(DetailStudioBuilder.TAB_TOE);
+                if (activeSheet != SHEET_DETAIL) toggleSheet(SHEET_DETAIL);
+                else refreshSheetContent();
+            }
+        } else {
+            updatePoseHint();
+        }
+    }
+
     private LinearLayout buildPoseMicroBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
@@ -461,6 +513,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(6), 0, 0);
+
+        nodeLayerBodyBtn = makeChip("🧍 全身", 0xFF0EA5E9, 0xFFFFFFFF);
+        nodeLayerBodyBtn.setOnClickListener(v -> setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_BODY, false));
+        addRightMargin(row, nodeLayerBodyBtn, dp(5));
+
+        nodeLayerFingerBtn = makeChip("🖐 全手指", 0xFF1C2942, 0xFFB8CCE8);
+        nodeLayerFingerBtn.setOnClickListener(v -> setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_FINGERS, true));
+        addRightMargin(row, nodeLayerFingerBtn, dp(5));
+
+        nodeLayerToeBtn = makeChip("🦶 全脚趾", 0xFF1C2942, 0xFFB8CCE8);
+        nodeLayerToeBtn.setOnClickListener(v -> setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_TOES, true));
+        addRightMargin(row, nodeLayerToeBtn, dp(6));
 
         poseMoveBtn = makeChip("✥ 移动工具", 0xFFD97706, 0xFFFFFFFF);
         poseMoveBtn.setOnClickListener(v -> setPoseToolMode(PoseGizmoOverlay.TOOL_MOVE, true));
@@ -1245,6 +1309,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 showFeedback("✓ 已复原全部服装与丝袜状态");
             });
             sheetBody.addView(rstWear);
+        } else if (activeSheet == SHEET_DETAIL) {
+            sheetTitle.setText("🎭 面部 · 🖐 手指 · 🦶 脚趾 精调工坊");
+            detailStudio.build(this, sheetBody, renderer, new DetailStudioBuilder.HostCallback() {
+                @Override public void onFeedback(String msg) { showFeedback(msg); }
+                @Override public void onPoseMutated() {
+                    refreshPoseOverlayAll();
+                }
+                @Override public void onRefreshSheet() {
+                    int tab = detailStudio.getActiveTab();
+                    if (interactMode == MODE_POSE && gizmoOverlay != null) {
+                        if (tab == DetailStudioBuilder.TAB_HAND) setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_FINGERS, false);
+                        else if (tab == DetailStudioBuilder.TAB_TOE) setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_TOES, false);
+                        else setPoseNodeLayer(PoseGizmoOverlay.NODE_LAYER_BODY, false);
+                    }
+                    refreshSheetContent();
+                }
+            });
         } else if (activeSheet == SHEET_SETTINGS) {
             sheetTitle.setText("镜头 · 2K 画质 · 壁纸同步");
 
@@ -1399,6 +1480,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             movedMuch = false;
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+            draggingDetailNode = -1;
             stockingGrabLeg = 0;
             modelHoldZone = 0;
             if (interactMode == MODE_INTERACT && interactSubMode == INTERACT_SUB_TEAR) {
@@ -1414,7 +1496,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 }
             }
 
-            if (interactMode == MODE_POSE) {
+            if (interactMode == MODE_POSE && gizmoOverlay.getNodeLayer() != PoseGizmoOverlay.NODE_LAYER_BODY) {
+                int dHit = gizmoOverlay.hitTestDetailNode(downX, downY, 26f);
+                if (dHit >= 0) {
+                    draggingDetailNode = dHit;
+                    gizmoOverlay.setSelectedDetailNode(dHit);
+                    int side = (dHit < 5) ? NativeDollEngine.SIDE_LEFT : NativeDollEngine.SIDE_RIGHT;
+                    if (gizmoOverlay.getNodeLayer() == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
+                        int fIdx = dHit % 5;
+                        detailStudio.selectHandFinger(side, fIdx);
+                        poseHintLabel.setText("🖐 已选【" + PoseGizmoOverlay.FINGER_NAMES[dHit] + "】| 上下拖弯曲 · 左右拖偏摆");
+                    } else {
+                        detailStudio.selectToeSide(side);
+                        poseHintLabel.setText("🦶 已选【" + PoseGizmoOverlay.TOE_NAMES[dHit] + "】| 上下拖弯曲 · 左右拖张趾");
+                    }
+                    if (activeSheet == SHEET_DETAIL) refreshSheetContent();
+                }
+            } else if (interactMode == MODE_POSE) {
                 /* Priority 1: Check 3D XYZ Gizmo axes on currently selected node */
                 int hitAxis = gizmoOverlay.hitTestGizmoAxis(downX, downY);
                 if (hitAxis != PoseGizmoOverlay.AXIS_FREE) {
@@ -1451,6 +1549,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             draggingHandle = -1;
             draggingAxis = PoseGizmoOverlay.AXIS_FREE;
+            draggingDetailNode = -1;
             gizmoOverlay.setDragState(false, PoseGizmoOverlay.AXIS_FREE);
             prevPinchDist = pinchDist(e);
             prevX = 0.5f * (e.getX(0) + e.getX(1));
@@ -1464,7 +1563,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 float nx = e.getX() / vw;
                 float ny = e.getY() / vh;
 
-                if (interactMode == MODE_POSE && draggingHandle >= 0) {
+                if (interactMode == MODE_POSE && draggingDetailNode >= 0) {
+                    int side = (draggingDetailNode < 5) ? NativeDollEngine.SIDE_LEFT : NativeDollEngine.SIDE_RIGHT;
+                    if (gizmoOverlay.getNodeLayer() == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
+                        int fIdx = draggingDetailNode % 5;
+                        float[] hs = renderer.getHandState(side);
+                        float curl = Math.max(-0.35f, Math.min(1.0f, hs[fIdx] + dy * 0.0055f));
+                        float spread = Math.max(-1.0f, Math.min(1.0f, hs[5 + fIdx] + dx * 0.0055f));
+                        renderer.setFinger(side, fIdx, curl, spread);
+                    } else {
+                        float[] ts = renderer.getToeState(side);
+                        float curl = ts[0], spread = ts[1], big = ts[2], ball = ts[3];
+                        if (draggingDetailNode % 5 == 0) {
+                            big = Math.max(-1.0f, Math.min(1.0f, big + dy * 0.006f));
+                        } else {
+                            curl = Math.max(-1.0f, Math.min(1.0f, curl + dy * 0.006f));
+                        }
+                        spread = Math.max(0.0f, Math.min(1.0f, spread + dx * 0.005f));
+                        renderer.setToe(side, curl, spread, big, ball);
+                    }
+                    refreshPoseOverlayAll();
+                } else if (interactMode == MODE_POSE && draggingHandle >= 0) {
                     /* Direct 3D On-Model Dual-Mode Move/Rotate + XYZ Axis Constrained Transform */
                     renderer.transformHandle(draggingHandle, poseToolMode, draggingAxis, nx, ny, dx, dy);
                     gizmoOverlay.updateHandles(renderer.getPoseHandles());
