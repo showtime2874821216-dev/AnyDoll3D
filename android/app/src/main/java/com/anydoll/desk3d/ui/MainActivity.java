@@ -46,6 +46,7 @@ import com.anydoll.desk3d.model.ModelLibraryManager.VmdEntry;
 import com.anydoll.desk3d.wallpaper.DollWallpaperService;
 import com.anydoll.desk3d.wallpaper.RootWallpaperApplier;
 
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -94,7 +95,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView poseMoveBtn, poseRotateBtn;
     private LinearLayout topBar, modeRow, animStudioBar, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
     private AnimTimelineView animTimelineView;
-    private TextView animStudioToggleBtn, animPlayBtn, animTimeLabel, animLoopBtn, animEaseBtn, animDurBtn;
+    private TextView animStudioToggleBtn, animPlayBtn, animTimeLabel, animLoopBtn, animEaseBtn, animDurBtn, animSpeedBtn, animAddKeyBtn;
+    private float animSpeed = 1.0f;
+    private final ArrayDeque<String> animUndoStack = new ArrayDeque<>();
     private boolean animStudioOpen = false;
     private boolean animPlaying = false;
     private int animLoopMode = 1;
@@ -2304,7 +2307,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 return;
             }
             animPlaying = !animPlaying;
-            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
             refreshAnimStudioUi(false);
             uiHandler.removeCallbacks(animRefreshTask);
             if (animPlaying) uiHandler.post(animRefreshTask);
@@ -2321,7 +2324,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         animLoopBtn = makeChip("🔄 无缝", 0xFF1E3A8A, 0xFFDBEAFE);
         animLoopBtn.setOnClickListener(v -> {
             animLoopMode = (animLoopMode + 1) % 3;
-            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
             refreshAnimStudioUi(false);
         });
         addRightMargin(top, animLoopBtn, dp(5));
@@ -2342,10 +2345,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             animDurationSec = presets[next];
             if (animCurTimeSec > animDurationSec) animCurTimeSec = animDurationSec;
-            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
             refreshAnimStudioUi(false);
         });
-        top.addView(animDurBtn);
+        addRightMargin(top, animDurBtn, dp(5));
+
+        animSpeedBtn = makeChip("⚡ 1.0x", 0xFF0F172A, 0xFFFDE68A);
+        animSpeedBtn.setOnClickListener(v -> {
+            final float[] speeds = { 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+            int next = 2;
+            for (int i = 0; i < speeds.length; i++) {
+                if (Math.abs(speeds[i] - animSpeed) < 0.05f) { next = (i + 1) % speeds.length; break; }
+            }
+            animSpeed = speeds[next];
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
+            refreshAnimStudioUi(false);
+        });
+        top.addView(animSpeedBtn);
         bar.addView(top);
 
         /* Touch Timeline Scrubber */
@@ -2355,7 +2371,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (fromUser) {
                 animPlaying = false;
                 uiHandler.removeCallbacks(animRefreshTask);
-                renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, 1.0f);
+                renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
                 renderer.animSeek(timeSec);
                 refreshAnimStudioUi(false);
                 if (interactMode == MODE_POSE && gizmoOverlay != null) {
@@ -2375,18 +2391,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
 
-        TextView addKeyBtn = makeChip("➕ 打帧", 0xFFD97706, 0xFFFFFFFF);
-        addKeyBtn.setOnClickListener(v -> {
+        animAddKeyBtn = makeChip("➕ 打帧", 0xFFD97706, 0xFFFFFFFF);
+        animAddKeyBtn.setOnClickListener(v -> {
+            pushAnimUndoSnapshot();
             int idx = renderer.animCaptureKey(animCurTimeSec, animEasingMode);
             if (idx >= 0) {
-                renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+                renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, animSpeed);
                 refreshAnimStudioUi(false);
                 showFeedback(String.format(Locale.US, "◆ 已在 %.2fs 记录关键帧 (#%d)", animCurTimeSec, idx + 1));
             } else {
                 showFeedback("请先拖动角色关节点摆出姿势，再点打帧");
             }
         });
-        addRightMargin(row, addKeyBtn, dp(6));
+        addRightMargin(row, animAddKeyBtn, dp(6));
+
+        TextView prevKeyBtn = makeChip("⏮ 上帧", 0xFF1E293B, 0xFFBAE6FD);
+        prevKeyBtn.setOnClickListener(v -> jumpAnimKeyframe(-1));
+        addRightMargin(row, prevKeyBtn, dp(5));
+
+        TextView nextKeyBtn = makeChip("⏭ 下帧", 0xFF1E293B, 0xFFBAE6FD);
+        nextKeyBtn.setOnClickListener(v -> jumpAnimKeyframe(1));
+        addRightMargin(row, nextKeyBtn, dp(6));
 
         TextView dupEndBtn = makeChip("📋 闭环复制", 0xFF0F766E, 0xFFD1FAE5);
         dupEndBtn.setOnClickListener(v -> {
@@ -2395,6 +2420,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 showFeedback("请先在 0.0s 附近打第 1 帧，再使用闭环复制");
                 return;
             }
+            pushAnimUndoSnapshot();
             int near = animTimelineView.findNearestKeyIndex(0.15f);
             int src = near >= 0 ? near : 0;
             int dst = renderer.animDupKey(src, animDurationSec);
@@ -2405,17 +2431,28 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
         addRightMargin(row, dupEndBtn, dp(6));
 
+        TextView tplBtn = makeChip("✨ 模板", 0xFF6D28D9, 0xFFEDE9FE);
+        tplBtn.setOnClickListener(v -> showAnimPresetTemplatesDialog());
+        addRightMargin(row, tplBtn, dp(6));
+
         TextView delKeyBtn = makeChip("🗑 删帧", 0xFF7F1D1D, 0xFFFECACA);
         delKeyBtn.setOnClickListener(v -> {
             int near = animTimelineView.findNearestKeyIndex(0.15f);
-            if (near >= 0 && renderer.animDeleteKey(near)) {
-                refreshAnimStudioUi(false);
-                showFeedback("🗑 已删除关键帧 #" + (near + 1));
+            if (near >= 0) {
+                pushAnimUndoSnapshot();
+                if (renderer.animDeleteKey(near)) {
+                    refreshAnimStudioUi(false);
+                    showFeedback("🗑 已删除关键帧 #" + (near + 1));
+                }
             } else {
                 showFeedback("请先将时间轴蓝线拖到要删除的黄色菱形关键帧上");
             }
         });
         addRightMargin(row, delKeyBtn, dp(6));
+
+        TextView undoBtn = makeChip("↩ 撤销", 0xFF334155, 0xFFFDE68A);
+        undoBtn.setOnClickListener(v -> undoLastAnimEdit());
+        addRightMargin(row, undoBtn, dp(6));
 
         TextView saveAnimBtn = makeChip("💾 保存", 0xFF0369A1, 0xFFE0F2FE);
         saveAnimBtn.setOnClickListener(v -> showSaveCustomAnimDialog());
@@ -2427,6 +2464,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
         TextView clearAnimBtn = makeChip("🧹 清空", 0xFF334155, 0xFFE2E8F0);
         clearAnimBtn.setOnClickListener(v -> {
+            pushAnimUndoSnapshot();
             animPlaying = false;
             uiHandler.removeCallbacks(animRefreshTask);
             renderer.animClear();
@@ -2488,8 +2526,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
             String[] easeNames = { "〰 线性", "〰 缓入", "〰 平滑", "〰 缓出", "〰 弹性" };
             animEaseBtn.setText(easeNames[Math.max(0, Math.min(4, animEasingMode))]);
         }
+        if (st != null && st.length >= 6 && syncParamsFromEngine) {
+            animSpeed = Math.max(0.25f, Math.min(3.0f, st[5]));
+        }
         if (animDurBtn != null) {
             animDurBtn.setText(String.format(Locale.US, "⏱ %.1fs", animDurationSec));
+        }
+        if (animSpeedBtn != null) {
+            animSpeedBtn.setText(String.format(Locale.US, "⚡ %.2gx", animSpeed));
+        }
+        if (animAddKeyBtn != null) {
+            boolean onKey = animTimelineView.findNearestKeyIndex(0.08f) >= 0;
+            animAddKeyBtn.setText(onKey ? "◆ 覆盖帧" : "➕ 打帧");
         }
     }
 
@@ -2597,6 +2645,86 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     } else if (idx == 2) {
                         CustomAnimStorage.deleteAnim(this, fileName);
                         showFeedback("🗑 已删除: " + fileName);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void pushAnimUndoSnapshot() {
+        if (renderer == null) return;
+        String snap = renderer.animSaveJson("undo_snap");
+        if (snap != null && !snap.isEmpty()) {
+            animUndoStack.push(snap);
+            while (animUndoStack.size() > 10) animUndoStack.removeLast();
+        }
+    }
+
+    private void undoLastAnimEdit() {
+        if (animUndoStack.isEmpty()) {
+            showFeedback("没有可撤销的关键帧操作");
+            return;
+        }
+        String snap = animUndoStack.pop();
+        if (renderer.animLoadJson(snap)) {
+            animPlaying = false;
+            uiHandler.removeCallbacks(animRefreshTask);
+            renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
+            refreshAnimStudioUi(true);
+            showFeedback("↩ 已撤销上一步关键帧修改");
+        }
+    }
+
+    private void jumpAnimKeyframe(int dir) {
+        float[] keys = renderer.animGetKeyTimes();
+        if (keys == null || keys.length < 2) {
+            showFeedback("当前还没有关键帧可跳转");
+            return;
+        }
+        int n = keys.length / 2;
+        float target = keys[0];
+        if (dir < 0) {
+            target = keys[2 * (n - 1)];
+            for (int i = n - 1; i >= 0; i--) {
+                if (keys[2 * i] < animCurTimeSec - 0.03f) { target = keys[2 * i]; break; }
+            }
+        } else {
+            target = keys[0];
+            for (int i = 0; i < n; i++) {
+                if (keys[2 * i] > animCurTimeSec + 0.03f) { target = keys[2 * i]; break; }
+            }
+        }
+        animCurTimeSec = target;
+        animPlaying = false;
+        uiHandler.removeCallbacks(animRefreshTask);
+        renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
+        renderer.animSeek(target);
+        refreshAnimStudioUi(false);
+        if (interactMode == MODE_POSE && gizmoOverlay != null) {
+            gizmoOverlay.updateHandles(renderer.getPoseHandles());
+        }
+        showFeedback(String.format(Locale.US, "◆ 已定位关键帧 %.2fs（可直接摆拍微调后点「覆盖帧」）", target));
+    }
+
+    private void showAnimPresetTemplatesDialog() {
+        final String[] names = {
+            "👋 挥手打招呼循环 (3.0s 无缝 · 4帧)",
+            "🌬 柔美呼吸摇摆循环 (4.0s 无缝 · 4帧)",
+            "🎀 可爱歪头互动循环 (2.4s 往返 · 3帧)",
+            "💃 优雅抬腿展姿循环 (3.6s 无缝 · 4帧)"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("✨ 选择可编辑循环动画模板")
+                .setItems(names, (d, which) -> {
+                    pushAnimUndoSnapshot();
+                    if (renderer.animLoadPreset(which)) {
+                        animPlaying = true;
+                        refreshAnimStudioUi(true);
+                        uiHandler.removeCallbacks(animRefreshTask);
+                        uiHandler.post(animRefreshTask);
+                        showFeedback("✨ 已加载模板并循环播放（任意帧均可微调保存）");
+                    } else {
+                        showFeedback("当前模型暂不支持该模板");
                     }
                 })
                 .setNegativeButton("取消", null)

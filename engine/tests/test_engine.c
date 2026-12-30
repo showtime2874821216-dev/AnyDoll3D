@@ -302,7 +302,18 @@ int main(void) {
         assert(anydoll_anim_load_json(e, json_buf) == 1);
         assert(anydoll_anim_key_count(e) == 3);
         anydoll_anim_clear(e);
-        printf("  OK: Custom Loop Keyframe Engine (.adanim JSON save/load & SLERP) PASSED\n");
+        for (int pid = 0; pid < 4; pid++) {
+        assert(anydoll_anim_load_preset(e, pid) == 1);
+        assert(anydoll_anim_key_count(e) >= 3);
+        char pjson[16384];
+        int plen = anydoll_anim_save_json(e, "PresetTest", pjson, sizeof(pjson));
+        assert(plen > 80);
+        anydoll_anim_clear(e);
+        assert(anydoll_anim_load_json(e, pjson) == 1);
+        assert(anydoll_anim_key_count(e) >= 3);
+    }
+    anydoll_anim_clear(e);
+    printf("  OK: Custom Loop Keyframe Engine (.adanim JSON save/load, SLERP & 4 Starter Presets) PASSED\n");
     }
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */

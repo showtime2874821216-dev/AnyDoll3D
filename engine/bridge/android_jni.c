@@ -694,4 +694,11 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimLoadJson(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimLoadPreset(
+        JNIEnv *env, jclass cls, jlong h, jint presetId) {
+    (void)env; (void)cls;
+    return anydoll_anim_load_preset(eng(h), (int)presetId) ? JNI_TRUE : JNI_FALSE;
+}
+
 #endif /* __ANDROID__ */

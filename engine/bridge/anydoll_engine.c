@@ -1482,6 +1482,156 @@ int anydoll_anim_load_json(AnyDollEngine *e, const char *json_str) {
     return ok;
 }
 
+
+static void preset_norm_q(float out[4], float w, float x, float y, float z) {
+    float l = sqrtf(w*w + x*x + y*y + z*z);
+    if (l < 1e-6f) { out[0] = 1.0f; out[1] = out[2] = out[3] = 0.0f; return; }
+    out[0] = w / l; out[1] = x / l; out[2] = y / l; out[3] = z / l;
+}
+
+static int robin_find_bone_exact(const BodyPack *pk, const char *name);
+
+static int preset_resolve_bone(const AnyDollEngine *e, int uni_slot, const char *robin_name) {
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        return robin_find_bone_exact(&e->robin_pk, robin_name);
+    }
+    if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        return uni_slot;
+    }
+    return -1;
+}
+
+static void preset_add_bone(const AnyDollEngine *e, int *ids, float *qs, int *nb,
+                            int uni_slot, const char *robin_name,
+                            float w, float x, float y, float z) {
+    if (*nb >= CUSTOM_ANIM_MAX_BONES) return;
+    int id = preset_resolve_bone(e, uni_slot, robin_name);
+    if (id < 0) return;
+    ids[*nb] = id;
+    preset_norm_q(&qs[4 * (*nb)], w, x, y, z);
+    (*nb)++;
+}
+
+int anydoll_anim_load_preset(AnyDollEngine *e, int preset_id) {
+    if (!e) return 0;
+    if (e->mode != ANYDOLL_MODE_ROBIN_PACK && e->mode != ANYDOLL_MODE_UNIVERSAL) return 0;
+
+    custom_anim_clear(&e->custom_anim);
+    e->custom_anim.rig_format = (e->mode == ANYDOLL_MODE_ROBIN_PACK) ? 1 : 2;
+    e->custom_anim.speed = 1.0f;
+
+    float h0[3] = { 0.0f, 0.0f, 0.0f };
+    int ids[CUSTOM_ANIM_MAX_BONES];
+    float qs[CUSTOM_ANIM_MAX_BONES * 4];
+    int nb = 0;
+
+    if (preset_id == 0) {
+        /* 0: 挥手打招呼循环 (3.0s 无缝 Wrap) */
+        snprintf(e->custom_anim.name, sizeof e->custom_anim.name, "Wave Loop");
+        e->custom_anim.duration_sec = 3.0f;
+        e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
+
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.990f,  0.03f,  0.08f,  0.10f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.997f,  0.00f,  0.03f, -0.05f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.820f, -0.16f,  0.20f, -0.50f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.880f,  0.04f,  0.22f, -0.40f);
+        custom_anim_set_key(&e->custom_anim, 0.9f, 2, NULL, h0, ids, qs, nb);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.990f,  0.04f, -0.06f, -0.08f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.997f,  0.00f, -0.03f,  0.04f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.830f, -0.14f,  0.16f, -0.51f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.940f,  0.02f,  0.14f, -0.22f);
+        custom_anim_set_key(&e->custom_anim, 1.8f, 2, NULL, h0, ids, qs, nb);
+
+        custom_anim_dup_key(&e->custom_anim, 0, 3.0f);
+    } else if (preset_id == 1) {
+        /* 1: 柔美呼吸摇摆循环 (4.0s 无缝 Wrap) */
+        snprintf(e->custom_anim.name, sizeof e->custom_anim.name, "Gentle Sway Loop");
+        e->custom_anim.duration_sec = 4.0f;
+        e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
+
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.996f,  0.03f,  0.04f,  0.06f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_CHEST,      "Bip001 Spine2",     0.996f,  0.04f,  0.03f,  0.04f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.994f, -0.02f, -0.06f, -0.08f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_ARM,"Bip001 L UpperArm", 0.992f,  0.00f,  0.04f,  0.10f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.992f,  0.00f, -0.04f, -0.10f);
+        custom_anim_set_key(&e->custom_anim, 1.3f, 2, NULL, h0, ids, qs, nb);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.996f, -0.02f, -0.04f, -0.06f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_CHEST,      "Bip001 Spine2",     0.996f, -0.02f, -0.03f, -0.04f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.994f,  0.03f,  0.06f,  0.08f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_ARM,"Bip001 L UpperArm", 0.995f,  0.00f, -0.03f,  0.06f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.995f,  0.00f,  0.03f, -0.06f);
+        custom_anim_set_key(&e->custom_anim, 2.7f, 2, NULL, h0, ids, qs, nb);
+
+        custom_anim_dup_key(&e->custom_anim, 0, 4.0f);
+    } else if (preset_id == 2) {
+        /* 2: 可爱歪头互动循环 (2.4s 往返 Ping-Pong) */
+        snprintf(e->custom_anim.name, sizeof e->custom_anim.name, "Cute Tilt PingPong");
+        e->custom_anim.duration_sec = 2.4f;
+        e->custom_anim.loop_mode = CUSTOM_LOOP_PINGPONG;
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.985f,  0.05f,  0.08f,  0.14f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_ARM,"Bip001 L UpperArm", 0.960f,  0.10f, -0.12f, -0.22f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_LOWER_ARM,"Bip001 L Forearm",  0.940f, -0.06f, -0.16f, -0.26f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.960f, -0.10f,  0.10f, -0.22f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.940f,  0.06f,  0.15f, -0.28f);
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, nb);
+
+        custom_anim_set_key(&e->custom_anim, 1.2f, 2, NULL, h0, ids, qs, 0);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.985f,  0.05f, -0.08f, -0.14f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_ARM,"Bip001 L UpperArm", 0.955f,  0.12f, -0.14f, -0.25f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_LOWER_ARM,"Bip001 L Forearm",  0.935f, -0.06f, -0.18f, -0.28f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.955f, -0.12f,  0.12f, -0.25f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.935f,  0.06f,  0.18f, -0.30f);
+        custom_anim_set_key(&e->custom_anim, 2.4f, 2, NULL, h0, ids, qs, nb);
+    } else {
+        /* 3: 优雅抬腿展姿循环 (3.6s 无缝 Wrap) */
+        snprintf(e->custom_anim.name, sizeof e->custom_anim.name, "Graceful Pose Loop");
+        e->custom_anim.duration_sec = 3.6f;
+        e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
+
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.986f,  0.04f,  0.10f,  0.11f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.996f, -0.02f,  0.06f, -0.05f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.850f, -0.16f,  0.18f, -0.46f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.900f,  0.04f,  0.20f, -0.36f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_LEG,"Bip001 L Thigh",    0.920f, -0.05f,  0.04f,  0.38f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_LOWER_LEG,"Bip001 L Calf",     0.925f,  0.00f,  0.00f, -0.37f);
+        custom_anim_set_key(&e->custom_anim, 1.3f, 2, NULL, h0, ids, qs, nb);
+
+        nb = 0;
+        preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.988f,  0.03f,  0.06f,  0.08f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.997f, -0.02f,  0.04f, -0.04f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_UPPER_ARM,"Bip001 R UpperArm", 0.870f, -0.14f,  0.16f, -0.43f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.935f,  0.02f,  0.14f, -0.25f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_UPPER_LEG,"Bip001 L Thigh",    0.935f, -0.04f,  0.04f,  0.34f);
+        preset_add_bone(e, ids, qs, &nb, UNI_H_L_LOWER_LEG,"Bip001 L Calf",     0.940f,  0.00f,  0.00f, -0.33f);
+        custom_anim_set_key(&e->custom_anim, 2.2f, 2, NULL, h0, ids, qs, nb);
+
+        custom_anim_dup_key(&e->custom_anim, 0, 3.6f);
+    }
+
+    e->custom_anim.cur_time = 0.0f;
+    e->custom_anim.active = 1;
+    e->custom_anim.playing = 1;
+    apply_custom_anim_frame(e, 0.0);
+    return e->custom_anim.count > 0 ? 1 : 0;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics             */
 /* -------------------------------------------------------------------------- */

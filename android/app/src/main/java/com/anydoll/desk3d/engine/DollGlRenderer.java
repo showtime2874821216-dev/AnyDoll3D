@@ -140,6 +140,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public float[] animGetState() { return engine.animGetState(); }
     public String animSaveJson(String name) { return engine.animSaveJson(name); }
     public boolean animLoadJson(String json) { return engine.animLoadJson(json); }
+    public boolean animLoadPreset(int presetId) { return engine.animLoadPreset(presetId); }
     public int tearStocking(float nx, float ny, float dx, float dy) { return engine.tearStocking(nx, ny, dx, dy); }
     public void clearStockingTears() { engine.clearStockingTears(); }
     public void presetStockingTears(int preset) { engine.presetStockingTears(preset); }

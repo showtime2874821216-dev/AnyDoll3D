@@ -792,6 +792,7 @@ public final class NativeDollEngine {
     private static native float[] nativeAnimGetState(long h);
     private static native String nativeAnimSaveJson(long h, String name);
     private static native boolean nativeAnimLoadJson(long h, String json);
+    private static native boolean nativeAnimLoadPreset(long h, int presetId);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }

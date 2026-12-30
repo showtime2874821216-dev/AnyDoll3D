@@ -87,6 +87,7 @@ void anydoll_anim_set_playback(AnyDollEngine *e, int active, int playing, int lo
 void anydoll_anim_get_state(const AnyDollEngine *e, float out6[6]);
 int  anydoll_anim_save_json(AnyDollEngine *e, const char *name, char *out_buf, size_t cap);
 int  anydoll_anim_load_json(AnyDollEngine *e, const char *json_str);
+int  anydoll_anim_load_preset(AnyDollEngine *e, int preset_id);
 
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics */
 int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
