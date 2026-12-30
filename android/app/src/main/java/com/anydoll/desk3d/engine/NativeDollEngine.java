@@ -275,6 +275,9 @@ public final class NativeDollEngine {
     public synchronized boolean animLoadJson(String json) {
         return handle != 0L && json != null && !json.isEmpty() && nativeAnimLoadJson(handle, json);
     }
+    public synchronized boolean animLoadPreset(int presetId) {
+        return handle != 0 && nativeAnimLoadPreset(handle, presetId);
+    }
 
     public synchronized int tearStocking(float nx, float ny, float dx, float dy) {
         return handle != 0 ? nativeTearStocking(handle, nx, ny, dx, dy) : 0;
