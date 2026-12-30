@@ -1118,7 +1118,7 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
         const float *Mp = fr->pose + 16 * (size_t)w->b_pelvis;
         pelvis_p[0] = Mp[12]; pelvis_p[1] = Mp[13]; pelvis_p[2] = Mp[14];
     }
-    float leg_hip[2][3], leg_knee[2][3], leg_dir[2][3], leg_lift_ang[2] = { 0.0f, 0.0f };
+    float leg_dir[2][3], leg_lift_ang[2] = { 0.0f, 0.0f };
     int leg_valid[2] = { 0, 0 };
     int leg_b[2][2] = { { w->b_l_thigh, w->b_l_calf }, { w->b_r_thigh, w->b_r_calf } };
     for (int s = 0; s < 2; s++) {
@@ -1126,9 +1126,7 @@ static void rphys_step_xpbd_chains(RobinPhysWorld *w, const BodyPack *pk, BodyFr
             const float *Mt = fr->pose + 16 * (size_t)leg_b[s][0];
             const float *Mc = fr->pose + 16 * (size_t)leg_b[s][1];
             for (int k = 0; k < 3; k++) {
-                leg_hip[s][k]  = Mt[12 + k];
-                leg_knee[s][k] = Mc[12 + k];
-                leg_dir[s][k]  = Mc[12 + k] - Mt[12 + k];
+                leg_dir[s][k] = Mc[12 + k] - Mt[12 + k];
             }
             float l = rphys_v3len(leg_dir[s]);
             if (l > 1e-4f) {

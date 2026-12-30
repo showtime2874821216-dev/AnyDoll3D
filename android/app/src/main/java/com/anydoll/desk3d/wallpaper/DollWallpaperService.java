@@ -506,7 +506,9 @@ public final class DollWallpaperService extends WallpaperService {
 
             boolean actionChanged = modelJustLoaded || (opts.actionPreset != appliedActionPreset) || (opts.actionLoop != appliedActionLoop);
             if (!isRobin) {
-                DollGlRenderer.applyPoseJson(engine, opts.manualPoseJson);
+                if (loadedCustomAnimFile.isEmpty()) {
+                    DollGlRenderer.applyPoseJson(engine, opts.manualPoseJson);
+                }
                 String targetVmd = opts.activeVmdPath != null ? opts.activeVmdPath : "";
                 if (!targetVmd.equals(loadedVmdPath)) {
                     if (!targetVmd.isEmpty() && new File(targetVmd).isFile()) {

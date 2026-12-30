@@ -338,7 +338,7 @@ public final class DetailStudioBuilder {
         /* Whole-Palm Grip & Spread */
         addSectionTitle(ctx, box, "✊ 整掌快捷控制");
         float avgCurl = (hs[0] + hs[1] + hs[2] + hs[3] + hs[4]) * 0.2f;
-        float avgSpread = (hs[5] + hs[6] + hs[7] + hs[8] + hs[9]) * 0.2f;
+        float avgSpread = Math.max(-1.0f, Math.min(1.0f, (hs[5] - hs[9]) * 0.5f));
         final float[] palmSt = { avgCurl, avgSpread };
         addSignedSlider(ctx, box, "整掌握合 (张开↔握拳)", palmSt[0], -0.35f, 1.0f, val -> {
             palmSt[0] = val;
@@ -459,7 +459,7 @@ public final class DetailStudioBuilder {
             st[0] = val;
             renderer.setToe(toeSide, st[0], st[1], st[2], st[3]);
         });
-        addUnitSlider(ctx, box, "脚趾张开 (Spread)", st[1], val -> {
+        addSignedSlider(ctx, box, "脚趾张开 (并拢↔张开)", st[1], -1.0f, 1.0f, val -> {
             st[1] = val;
             renderer.setToe(toeSide, st[0], st[1], st[2], st[3]);
         });

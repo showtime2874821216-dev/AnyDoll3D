@@ -728,6 +728,30 @@ static void apply_world_delta(const UniModel *m, UniAnimState *st, int b, const 
     memcpy(st->bone_q + 4*b, res, 16);
 }
 
+/* Apply a world-space rotation q_world_delta on top of bone `b`'s CURRENT animated world pose!
+ * Math: Q_bw_new = Q_delta * (Q_pw * Q_local) = Q_pw * ((Q_pw^-1 * Q_delta * Q_pw) * Q_local). */
+static void apply_current_world_delta(const UniModel *m, UniAnimState *st, int b, const float q_world_delta[4]) {
+    if (b < 0 || (uint32_t)b >= m->n_bones) return;
+    float q_pw[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+    int chain[32], n = 0;
+    for (int p = m->bones[b].parent; p >= 0 && (uint32_t)p < m->n_bones && n < 32; p = m->bones[p].parent) {
+        chain[n++] = p;
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        float t[4];
+        um_q_mul(t, q_pw, st->bone_q + 4 * chain[i]);
+        memcpy(q_pw, t, 16);
+    }
+    um_q_norm(q_pw);
+    float q_pw_inv[4], tmp[4], q_left[4], res[4];
+    um_q_conj(q_pw_inv, q_pw);
+    um_q_mul(tmp, q_pw_inv, q_world_delta);
+    um_q_mul(q_left, tmp, q_pw);
+    um_q_mul(res, q_left, st->bone_q + 4 * b);
+    um_q_norm(res);
+    memcpy(st->bone_q + 4 * b, res, 16);
+}
+
 static void apply_world_euler(const UniModel *m, UniAnimState *st, int b, float yaw_y, float pitch_x, float roll_z) {
     if (b < 0) return;
     float qd[4];
@@ -1181,7 +1205,7 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             apply_world_euler(m, st, bi, mr[0], mr[1], mr[2]);
         }
         if (st->manual_q_used[slot]) {
-            apply_world_delta(m, st, bi, st->manual_q[slot]);
+            apply_current_world_delta(m, st, bi, st->manual_q[slot]);
         }
     }
 

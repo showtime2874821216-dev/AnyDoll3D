@@ -546,7 +546,9 @@ int custom_anim_eval_face(const CustomAnimClip *c, float time_sec,
             out_n++;
         }
     }
-    if (ka->has_gaze || kb->has_gaze) {
+    int gaze_active = (t <= 1e-4f) ? (ka->has_gaze != 0)
+                    : (t >= 1.0f - 1e-4f ? (kb->has_gaze != 0) : (ka->has_gaze || kb->has_gaze));
+    if (gaze_active) {
         if (out_has_gaze) *out_has_gaze = 1;
         if (out_gaze4) {
             float ga[4] = { ka->has_gaze ? ka->gaze[0] : 0.0f, ka->has_gaze ? ka->gaze[1] : 0.0f,
@@ -586,10 +588,11 @@ int custom_anim_serialize_json(const CustomAnimClip *c, char *out_buf, size_t ca
     }
     safe_name[sn] = '\0';
 
+    int ver = custom_anim_has_face_track(c) ? 2 : 1;
     snprintf(tmp, sizeof tmp,
-             "{\"format\":\"adanim\",\"version\":1,\"name\":\"%s\",\"rig\":%d,"
+             "{\"format\":\"adanim\",\"version\":%d,\"name\":\"%s\",\"rig\":%d,"
              "\"fps\":%.2f,\"duration\":%.4f,\"loop\":%d,\"speed\":%.3f,\"keys\":[",
-             safe_name, c->rig_format, c->fps, c->duration_sec, c->loop_mode, c->speed);
+             ver, safe_name, c->rig_format, c->fps, c->duration_sec, c->loop_mode, c->speed);
     if (!ca_append(out_buf, cap, &pos, tmp)) return -1;
 
     for (int i = 0; i < c->count; i++) {

@@ -103,7 +103,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private boolean animStudioOpen = false;
     private boolean animPlaying = false;
     private int animLoopMode = 1;
-    private int animEasingMode = 2;
+    private int animEasingMode = 1;
     private float animDurationSec = 3.0f;
     private float animCurTimeSec = 0.0f;
     private String pendingExportAnimJson = null;
@@ -144,8 +144,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         @Override
         public void run() {
             if (interactMode == MODE_POSE && hudVisible && renderer != null && gizmoOverlay != null) {
-                gizmoOverlay.updateHandles(renderer.getPoseHandles());
-                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+                refreshPoseOverlayAll();
                 uiHandler.postDelayed(this, 33L);
             }
         }
@@ -549,8 +548,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView poseMirrorBtn = makeChip("⇄ 镜像", 0xFF6D28D9, 0xFFF5F3FF);
         poseMirrorBtn.setOnClickListener(v -> {
             renderer.mirrorPose(NativeDollEngine.MIRROR_ALL);
-            gizmoOverlay.updateHandles(renderer.getPoseHandles());
-            gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+            refreshPoseOverlayAll();
             if (activeSheet == SHEET_DETAIL) refreshSheetContent();
             showFeedback("⇄ 已一键左右镜像全身 / 手指 / 脚趾 / 面部");
         });
@@ -571,8 +569,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView resetPose = makeChip("↺ 还原姿势", 0xFF6B213A, 0xFFFFD6E0);
         resetPose.setOnClickListener(v -> {
             renderer.clearDirectPose();
-            gizmoOverlay.updateHandles(renderer.getPoseHandles());
-            gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+            refreshPoseOverlayAll();
+            if (activeSheet == SHEET_DETAIL) refreshSheetContent();
             showFeedback("↺ 已还原角色自然姿态");
         });
         addRightMargin(row, resetPose, dp(6));
@@ -1579,15 +1577,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                         } else {
                             curl = Math.max(-1.0f, Math.min(1.0f, curl + dy * 0.006f));
                         }
-                        spread = Math.max(0.0f, Math.min(1.0f, spread + dx * 0.005f));
+                        spread = Math.max(-1.0f, Math.min(1.0f, spread + dx * 0.005f));
                         renderer.setToe(side, curl, spread, big, ball);
                     }
                     refreshPoseOverlayAll();
                 } else if (interactMode == MODE_POSE && draggingHandle >= 0) {
                     /* Direct 3D On-Model Dual-Mode Move/Rotate + XYZ Axis Constrained Transform */
                     renderer.transformHandle(draggingHandle, poseToolMode, draggingAxis, nx, ny, dx, dy);
-                    gizmoOverlay.updateHandles(renderer.getPoseHandles());
-                    gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
+                    refreshPoseOverlayAll();
                 } else if (interactMode == MODE_INTERACT) {
                     if (interactSubMode == INTERACT_SUB_HOLD) {
                         if (modelHoldZone != 0) {
@@ -1658,6 +1655,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (modelHoldZone != 0) {
                 renderer.holdEnd();
                 modelHoldZone = 0;
+                return true;
+            }
+            if (draggingDetailNode >= 0) {
+                draggingDetailNode = -1;
+                refreshPoseOverlayAll();
+                if (activeSheet == SHEET_DETAIL) refreshSheetContent();
                 return true;
             }
             /* Keep eye gaze on last touched point briefly (auto-relaxes smoothly in engine after 2.5s) */
@@ -2335,10 +2338,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                         float[] data = new float[arr.length()];
                         for (int i = 0; i < arr.length(); i++) data[i] = (float) arr.getDouble(i);
                         if (renderer.importPose(data)) {
-                            if (gizmoOverlay != null) {
-                                gizmoOverlay.updateHandles(renderer.getPoseHandles());
-                                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
-                            }
+                            refreshPoseOverlayAll();
                             showFeedback("✨ 已启用模板: " + name);
                         } else {
                             showFeedback("⚠ 模板与当前模型不匹配");
@@ -2510,9 +2510,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
                 renderer.animSeek(timeSec);
                 refreshAnimStudioUi(false);
-                if (interactMode == MODE_POSE && gizmoOverlay != null) {
-                    gizmoOverlay.updateHandles(renderer.getPoseHandles());
-                }
+                if (interactMode == MODE_POSE) refreshPoseOverlayAll();
             }
         });
         LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(
@@ -2544,10 +2542,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView animMirrorBtn = makeChip("⇄ 镜像", 0xFF6D28D9, 0xFFF5F3FF);
         animMirrorBtn.setOnClickListener(v -> {
             renderer.mirrorPose(NativeDollEngine.MIRROR_ALL);
-            if (gizmoOverlay != null) {
-                gizmoOverlay.updateHandles(renderer.getPoseHandles());
-                gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
-            }
+            refreshPoseOverlayAll();
             if (activeSheet == SHEET_DETAIL) refreshSheetContent();
             showFeedback("⇄ 已镜像当前姿势（点「打帧」即可生成对称动画）");
         });
@@ -2675,7 +2670,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             animLoopBtn.setText(loopNames[Math.max(0, Math.min(2, animLoopMode))]);
         }
         if (animEaseBtn != null) {
-            String[] easeNames = { "〰 线性", "〰 缓入", "〰 平滑", "〰 缓出", "〰 弹性" };
+            /* Aligned with custom_anim.h: 0=LINEAR, 1=SMOOTH, 2=EASE_OUT, 3=EASE_IN, 4=ELASTIC */
+            String[] easeNames = { "〰 线性", "〰 平滑", "〰 缓出", "〰 缓入", "〰 弹性" };
             animEaseBtn.setText(easeNames[Math.max(0, Math.min(4, animEasingMode))]);
         }
         if (st != null && st.length >= 6 && syncParamsFromEngine) {
@@ -2818,11 +2814,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
             return;
         }
         String snap = animUndoStack.pop();
-        if (renderer.animLoadJson(snap)) {
-            animPlaying = false;
-            uiHandler.removeCallbacks(animRefreshTask);
+        animPlaying = false;
+        uiHandler.removeCallbacks(animRefreshTask);
+        if (snap.contains("\"keys\":[]") || snap.contains("\"keys\": []")) {
+            renderer.animClear();
+            refreshAnimStudioUi(true);
+            if (interactMode == MODE_POSE) refreshPoseOverlayAll();
+            showFeedback("↩ 已撤销上一步关键帧修改");
+        } else if (renderer.animLoadJson(snap)) {
             renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
             refreshAnimStudioUi(true);
+            if (interactMode == MODE_POSE) refreshPoseOverlayAll();
             showFeedback("↩ 已撤销上一步关键帧修改");
         }
     }
@@ -2852,9 +2854,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, animSpeed);
         renderer.animSeek(target);
         refreshAnimStudioUi(false);
-        if (interactMode == MODE_POSE && gizmoOverlay != null) {
-            gizmoOverlay.updateHandles(renderer.getPoseHandles());
-        }
+        if (interactMode == MODE_POSE) refreshPoseOverlayAll();
         showFeedback(String.format(Locale.US, "◆ 已定位关键帧 %.2fs（可直接摆拍微调后点「覆盖帧」）", target));
     }
 

@@ -46,6 +46,7 @@ typedef struct HandPoseState {
     float wrist_euler[3];    /* [pitch, yaw, roll] radians */
     int   preset_id;         /* ANYDOLL_HAND_PRESET_* */
     int   active;            /* 1 if any manual hand/finger control is applied */
+    int   wrist_active;      /* 1 if wrist_euler was explicitly driven by Hand Studio */
 } HandPoseState;
 
 typedef struct ToePoseState {
@@ -55,6 +56,7 @@ typedef struct ToePoseState {
     float ball_pitch;        /* [-1.0..1.0] forefoot/ankle tiptoe pitch */
     int   preset_id;         /* ANYDOLL_TOE_PRESET_* */
     int   active;            /* 1 if any manual toe/foot control is applied */
+    int   ball_active;       /* 1 if ball_pitch was explicitly driven by Toe Studio */
 } ToePoseState;
 
 static inline float htp_clampf(float v, float lo, float hi) {
@@ -188,12 +190,14 @@ static inline void htp_toe_apply_preset(ToePoseState *t, int preset_id) {
         break;
     }
     t->active = 1;
+    t->ball_active = 1;
 }
 
 /* Compute local bone quaternion for Robin Biped finger phalanx (finger 0..4, phalanx 0..2).
- * Verified against Robin rest axes:
- *   Left fingers:  curl toward palm = -local Z, spread = +local X
- *   Right fingers: curl toward palm = +local Z, spread = -local X
+ * Verified against Robin rest matrices (R_R = [Mx*X_L, Mx*Y_L, -Mx*Z_L]):
+ *   - Local Z is already inverted between Left (-Z_arm) and Right (+Z_arm), so +local Z curls
+ *     toward the palm on BOTH Left and Right hands!
+ *   - Local X and Y reflect with +Mx, so spread (X) and thumb opposition (Y) flip sign on Right.
  */
 static inline void htp_robin_finger_quat(int is_right, int finger, int phalanx,
                                          float curl, float spread, float out_q[4]) {
@@ -207,10 +211,9 @@ static inline void htp_robin_finger_quat(int is_right, int finger, int phalanx,
     float c = htp_clampf(curl, -0.35f, 1.0f);
     float s = htp_clampf(spread, -1.0f, 1.0f);
     float curl_rad = c * 1.18f * PHALANX_SCALE[finger][phalanx];
-    float z_sign = is_right ? -1.0f : 1.0f;
 
     float q_curl[4], q_spread[4], q_opp[4];
-    htp_q_axis(q_curl, 0.0f, 0.0f, 1.0f, z_sign * curl_rad);
+    htp_q_axis(q_curl, 0.0f, 0.0f, 1.0f, curl_rad);
 
     if (phalanx == 0) {
         /* Proximal knuckle gets spread + slight thumb opposition */
@@ -231,12 +234,12 @@ static inline void htp_robin_finger_quat(int is_right, int finger, int phalanx,
     }
 }
 
-/* Compute local bone quaternion for Robin Bip001 L/R Toe0 (Z axis = right-to-left: +Z curls down, -Z lifts up) */
+/* Compute local bone quaternion for Robin Bip001 L/R Toe0 (Z axis = right-to-left: -Z curls down, +Z lifts up) */
 static inline void htp_robin_toe_quat(int is_right, const ToePoseState *t, float out_q[4]) {
     if (!t || !t->active) { htp_q_ident(out_q); return; }
     float c = htp_clampf(t->curl * 0.72f + t->big_toe_curl * 0.28f, -1.0f, 1.0f);
     float sp = htp_clampf(t->spread, -1.0f, 1.0f);
-    float pitch_rad = -c * 0.62f; /* +0.78 rad (~45 deg) curl down, -0.78 rad lift up */
+    float pitch_rad = -c * 0.62f; /* -0.62 rad curls down, +0.62 rad dorsiflexes up */
     float roll_rad  = sp * 0.22f * (is_right ? -1.0f : 1.0f);
     float qp[4], qr[4];
     htp_q_axis(qp, 0.0f, 0.0f, 1.0f, pitch_rad);
@@ -244,15 +247,15 @@ static inline void htp_robin_toe_quat(int is_right, const ToePoseState *t, float
     htp_q_mul(out_q, qp, qr);
 }
 
-/* Compute Robin Bip001 L/R Hand wrist override quaternion */
+/* Compute Robin Bip001 L/R Hand wrist override quaternion (local Z already mirrored across L/R, X/Y flip sign) */
 static inline void htp_robin_wrist_quat(int is_right, const HandPoseState *h, float out_q[4]) {
     if (!h) { htp_q_ident(out_q); return; }
     float p = htp_clampf(h->wrist_euler[0], -1.25f, 1.25f);
     float y = htp_clampf(h->wrist_euler[1], -0.95f, 0.95f);
     float r = htp_clampf(h->wrist_euler[2], -1.45f, 1.45f);
-    float sgn = is_right ? 1.0f : -1.0f;
+    float sgn = is_right ? -1.0f : 1.0f;
     float qp[4], qy[4], qr[4], qt[4];
-    htp_q_axis(qp, 0.0f, 0.0f, 1.0f, sgn * p);
+    htp_q_axis(qp, 0.0f, 0.0f, 1.0f, p);
     htp_q_axis(qy, 1.0f, 0.0f, 0.0f, sgn * y);
     htp_q_axis(qr, 0.0f, 1.0f, 0.0f, sgn * r);
     htp_q_mul(qt, qp, qy);

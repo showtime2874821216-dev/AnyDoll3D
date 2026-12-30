@@ -116,7 +116,8 @@ void uni_spring_autodetect(UniModel *m) {
         sn->initialized = 0;
     }
 
-    /* 3. Add sensible body colliders if none were provided by VRM */
+    /* 3. Add sensible body & limb capsule-approximated colliders if none were provided by VRM
+     *    (inspired by three-vrm VRMSpringBoneCollider & KawaiiPhysics CapsuleLimits) */
     if (m->n_colliders == 0 && m->n_springs > 0) {
         uint32_t cap = 0;
         add_default_collider(m, &cap, m->human_bone[UNI_H_HEAD],  0.0f, 0.07f, 0.0f, 0.105f);
@@ -124,8 +125,30 @@ void uni_spring_autodetect(UniModel *m) {
         add_default_collider(m, &cap, m->human_bone[UNI_H_CHEST], 0.0f, 0.04f, 0.0f, 0.125f);
         add_default_collider(m, &cap, m->human_bone[UNI_H_SPINE], 0.0f, 0.02f, 0.0f, 0.110f);
         add_default_collider(m, &cap, m->human_bone[UNI_H_HIPS],  0.0f, 0.00f, 0.0f, 0.125f);
-        add_default_collider(m, &cap, m->human_bone[UNI_H_L_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
-        add_default_collider(m, &cap, m->human_bone[UNI_H_R_UPPER_LEG], 0.0f, -0.10f, 0.0f, 0.075f);
+        /* Multi-sphere capsule approximation along both thighs for skirt anti-clipping */
+        int legs[2][2] = {
+            { m->human_bone[UNI_H_L_UPPER_LEG], m->human_bone[UNI_H_L_LOWER_LEG] },
+            { m->human_bone[UNI_H_R_UPPER_LEG], m->human_bone[UNI_H_R_LOWER_LEG] }
+        };
+        for (int s = 0; s < 2; s++) {
+            int bu = legs[s][0], bl = legs[s][1];
+            if (bu < 0) continue;
+            if (bl >= 0) {
+                float uinv[16];
+                um_m4_inv(uinv, m->bones[bu].rest_world);
+                float kw[3] = { m->bones[bl].rest_world[12], m->bones[bl].rest_world[13], m->bones[bl].rest_world[14] };
+                float kl[3];
+                um_m4_pt(kl, uinv, kw);
+                static const float FRAC[3] = { 0.25f, 0.55f, 0.85f };
+                static const float RAD[3]  = { 0.078f, 0.070f, 0.060f };
+                for (int k = 0; k < 3; k++) {
+                    add_default_collider(m, &cap, bu, kl[0]*FRAC[k], kl[1]*FRAC[k], kl[2]*FRAC[k], RAD[k]);
+                }
+            } else {
+                add_default_collider(m, &cap, bu, 0.0f, -0.10f, 0.0f, 0.075f);
+                add_default_collider(m, &cap, bu, 0.0f, -0.24f, 0.0f, 0.066f);
+            }
+        }
     }
     /* 4. Sort spring nodes by ascending topological bone index so parents always update before children */
     if (m->n_springs > 1) {

@@ -275,6 +275,12 @@ static void unload_current(AnyDollEngine *e) {
         uni_anim_free(&e->uni_anim);
         uni_model_free(&e->uni_model);
     }
+    custom_anim_clear(&e->custom_anim);
+    htp_hand_reset(&e->hand_pose[0]);
+    htp_hand_reset(&e->hand_pose[1]);
+    htp_toe_reset(&e->toe_pose[0]);
+    htp_toe_reset(&e->toe_pose[1]);
+    memset(e->robin_expr, 0, sizeof e->robin_expr);
     e->mode = ANYDOLL_MODE_NONE;
 }
 
@@ -529,6 +535,8 @@ void anydoll_gl_release(AnyDollEngine *e) {
     e->gl_ready = 0;
 }
 
+static void sync_robin_manual_expr(AnyDollEngine *e);
+
 static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
     if (!e || !e->custom_anim.active || e->custom_anim.count <= 0) return;
     if (e->custom_anim.playing && !e->paused && dt > 0.0) {
@@ -585,23 +593,27 @@ static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
                                        eslots, ewgts, CUSTOM_ANIM_MAX_EXPRS, &has_gaze, gz);
         if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
             memset(e->robin_expr, 0, sizeof e->robin_expr);
+            int any_expr = 0;
             for (int i = 0; i < ne; i++) {
-                if (eslots[i] >= 0 && eslots[i] < UNI_E_COUNT) e->robin_expr[eslots[i]] = ewgts[i];
-            }
-            if (ne == 0) {
-                anydoll_reset_manual_expr(e);
-            } else {
-                for (int s = 0; s < UNI_E_COUNT; s++) {
-                    if (e->robin_expr[s] > 1e-4f) anydoll_set_manual_expr(e, s, e->robin_expr[s]);
+                if (eslots[i] >= 0 && eslots[i] < UNI_E_COUNT && ewgts[i] > 1e-4f) {
+                    e->robin_expr[eslots[i]] = ewgts[i];
+                    any_expr = 1;
                 }
             }
+            if (!any_expr) {
+                live_app_clear_shape_overrides(&e->robin_app);
+            } else {
+                sync_robin_manual_expr(e);
+            }
             if (has_gaze) live_app_set_eye_gaze(&e->robin_app, 1, gz[0], gz[1], gz[2], gz[3]);
+            else live_app_set_eye_gaze(&e->robin_app, 0, 0.0f, 0.0f, 0.35f, 0.0f);
         } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
             memset(e->uni_anim.manual_expr, 0, sizeof e->uni_anim.manual_expr);
             for (int i = 0; i < ne; i++) {
                 if (eslots[i] >= 0 && eslots[i] < UNI_E_COUNT) e->uni_anim.manual_expr[eslots[i]] = ewgts[i];
             }
             if (has_gaze) uni_anim_set_eye_gaze(&e->uni_anim, 1, gz[0], gz[1], gz[2], gz[3]);
+            else uni_anim_set_eye_gaze(&e->uni_anim, 0, 0.0f, 0.0f, 0.35f, 0.0f);
         }
     }
 }
@@ -1045,14 +1057,30 @@ int anydoll_get_detail_handles(const AnyDollEngine *e, int group, float *out_xyv
                 if (bt < 0) bt = bf;
                 if (bt < 0) continue;
                 const float *bwt = e->uni_anim.bone_world + (size_t)bt * 16;
+                float fwd[3] = { 0.0f, 0.0f, 1.0f };
+                if (bf >= 0 && bf != bt) {
+                    const float *bwf = e->uni_anim.bone_world + (size_t)bf * 16;
+                    fwd[0] = bwt[12] - bwf[12];
+                    fwd[1] = 0.0f;
+                    fwd[2] = bwt[14] - bwf[14];
+                } else {
+                    fwd[0] = bwt[8];
+                    fwd[1] = 0.0f;
+                    fwd[2] = bwt[10];
+                }
+                float fl = sqrtf(fwd[0]*fwd[0] + fwd[2]*fwd[2]);
+                if (fl > 1e-4f) { fwd[0] /= fl; fwd[2] /= fl; }
+                else { fwd[0] = 0.0f; fwd[2] = 1.0f; }
+                /* Universal world is Y-up, +Z front, +X Left => cross((0,1,0), fwd) = (fwd[2], 0, -fwd[0]) = Left */
                 float sgn = (side == 0) ? 1.0f : -1.0f;
+                float lat[3] = { sgn * fwd[2], 0.0f, -sgn * fwd[0] };
                 for (int t = 0; t < 5; t++) {
                     int idx = side * 5 + t;
                     if (idx >= count) break;
                     float wp[3] = {
-                        bwt[12] + sgn * TOE_LAT[t],
+                        bwt[12] + fwd[0] * TOE_FWD[t] + lat[0] * TOE_LAT[t],
                         bwt[13],
-                        bwt[14] + TOE_FWD[t]
+                        bwt[14] + fwd[2] * TOE_FWD[t] + lat[2] * TOE_LAT[t]
                     };
                     float sx, sy;
                     if (project_uni_point(vp, wp, &sx, &sy)) {
@@ -1241,11 +1269,13 @@ void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, in
         int ie = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[handle_id]);
         if (ie < 0) return;
 
-        /* Build ancestor chain (up to 3 parent handles, stopping before Pelvis) */
+        /* Build ancestor chain (up to 3 parent handles, stopping before Pelvis and stopping arm limbs before Chest/Spine) */
+        int is_arm_limb = ((handle_id >= 6 && handle_id <= 8) || (handle_id >= 10 && handle_id <= 12));
         int chain[3];
         int n_chain = 0;
         int cur = HANDLE_PARENT[handle_id];
         while (cur >= 0 && cur != 4 && n_chain < 3) {
+            if (is_arm_limb && (cur == 2 || cur == 3)) break;
             int cb = body_find_bone(&e->robin_pk, ROBIN_HANDLE_BONES[cur]);
             if (cb >= 0) chain[n_chain++] = cb;
             cur = HANDLE_PARENT[cur];
@@ -1337,10 +1367,12 @@ void anydoll_transform_handle(AnyDollEngine *e, int handle_id, int tool_mode, in
         int ie = e->uni_model.human_bone[s_eff];
         if (ie < 0) return;
 
+        int is_arm_limb = ((handle_id >= 6 && handle_id <= 8) || (handle_id >= 10 && handle_id <= 12));
         int slots[3], bones[3];
         int n_chain = 0;
         int cur = HANDLE_PARENT[handle_id];
         while (cur >= 0 && cur != 4 && n_chain < 3) {
+            if (is_arm_limb && (cur == 2 || cur == 3)) break;
             int cs = UNI_HANDLE_SLOTS[cur];
             int cb = e->uni_model.human_bone[cs];
             if (cb >= 0) { slots[n_chain] = cs; bones[n_chain] = cb; n_chain++; }
@@ -1411,10 +1443,16 @@ void anydoll_twist_handle(AnyDollEngine *e, int handle_id, float roll_rad) {
 
 void anydoll_clear_direct_pose(AnyDollEngine *e) {
     if (!e) return;
+    htp_hand_reset(&e->hand_pose[0]);
+    htp_hand_reset(&e->hand_pose[1]);
+    htp_toe_reset(&e->toe_pose[0]);
+    htp_toe_reset(&e->toe_pose[1]);
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_clear_bone_overrides(&e->robin_app);
+        live_app_repose_now(&e->robin_app);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         uni_anim_reset_manual(&e->uni_anim);
+        uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
     }
 }
 
@@ -1640,6 +1678,8 @@ void anydoll_anim_seek(AnyDollEngine *e, float time_sec) {
         apply_custom_anim_frame(e, 0.0);
         if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
             live_app_repose_now(&e->robin_app);
+        } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+            uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
         }
     }
 }
@@ -1740,7 +1780,7 @@ int anydoll_anim_load_preset(AnyDollEngine *e, int preset_id) {
         e->custom_anim.duration_sec = 3.0f;
         e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
 
-        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, NULL, NULL, 0);
 
         nb = 0;
         preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.990f,  0.03f,  0.08f,  0.10f);
@@ -1763,7 +1803,7 @@ int anydoll_anim_load_preset(AnyDollEngine *e, int preset_id) {
         e->custom_anim.duration_sec = 4.0f;
         e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
 
-        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, NULL, NULL, 0);
 
         nb = 0;
         preset_add_bone(e, ids, qs, &nb, UNI_H_SPINE,      "Bip001 Spine1",     0.996f,  0.03f,  0.04f,  0.06f);
@@ -1796,7 +1836,7 @@ int anydoll_anim_load_preset(AnyDollEngine *e, int preset_id) {
         preset_add_bone(e, ids, qs, &nb, UNI_H_R_LOWER_ARM,"Bip001 R Forearm",  0.940f,  0.06f,  0.15f, -0.28f);
         custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, nb);
 
-        custom_anim_set_key(&e->custom_anim, 1.2f, 2, NULL, h0, ids, qs, 0);
+        custom_anim_set_key(&e->custom_anim, 1.2f, 2, NULL, h0, NULL, NULL, 0);
 
         nb = 0;
         preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.985f,  0.05f, -0.08f, -0.14f);
@@ -1811,7 +1851,7 @@ int anydoll_anim_load_preset(AnyDollEngine *e, int preset_id) {
         e->custom_anim.duration_sec = 3.6f;
         e->custom_anim.loop_mode = CUSTOM_LOOP_WRAP;
 
-        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, ids, qs, 0);
+        custom_anim_set_key(&e->custom_anim, 0.0f, 2, NULL, h0, NULL, NULL, 0);
 
         nb = 0;
         preset_add_bone(e, ids, qs, &nb, UNI_H_HEAD,       "Bip001 Head",       0.986f,  0.04f,  0.10f,  0.11f);
@@ -3386,10 +3426,14 @@ static void sync_hand_pose_side(AnyDollEngine *e, int is_right) {
         int wb = body_find_bone(pk, is_right ? "Bip001 R Hand" : "Bip001 L Hand");
         if (wb >= 0) {
             float we = fabsf(hp->wrist_euler[0]) + fabsf(hp->wrist_euler[1]) + fabsf(hp->wrist_euler[2]);
-            if (hp->active && we > 1e-4f) {
-                float qw[4];
-                htp_robin_wrist_quat(is_right, hp, qw);
-                robin_set_bone_ov_q(&e->robin_app, wb, qw, 1);
+            if (hp->active && hp->wrist_active) {
+                if (we > 1e-4f) {
+                    float qw[4];
+                    htp_robin_wrist_quat(is_right, hp, qw);
+                    robin_set_bone_ov_q(&e->robin_app, wb, qw, 1);
+                } else {
+                    robin_set_bone_ov_q(&e->robin_app, wb, NULL, 0);
+                }
             } else if (!hp->active) {
                 robin_set_bone_ov_q(&e->robin_app, wb, NULL, 0);
             }
@@ -3417,11 +3461,15 @@ static void sync_hand_pose_side(AnyDollEngine *e, int is_right) {
         }
         int wslot = is_right ? UNI_H_R_HAND : UNI_H_L_HAND;
         float we = fabsf(hp->wrist_euler[0]) + fabsf(hp->wrist_euler[1]) + fabsf(hp->wrist_euler[2]);
-        if (hp->active && we > 1e-4f) {
-            uni_anim_set_manual_bone(&e->uni_anim, wslot,
-                                     (is_right ? -1.0f : 1.0f) * hp->wrist_euler[1],
-                                     hp->wrist_euler[0],
-                                     (is_right ? 1.0f : -1.0f) * hp->wrist_euler[2]);
+        if (hp->active && hp->wrist_active) {
+            if (we > 1e-4f) {
+                uni_anim_set_manual_bone(&e->uni_anim, wslot,
+                                         (is_right ? -1.0f : 1.0f) * hp->wrist_euler[1],
+                                         hp->wrist_euler[0],
+                                         (is_right ? 1.0f : -1.0f) * hp->wrist_euler[2]);
+            } else {
+                uni_anim_set_manual_bone(&e->uni_anim, wslot, 0.0f, 0.0f, 0.0f);
+            }
         } else if (!hp->active) {
             uni_anim_set_manual_bone(&e->uni_anim, wslot, 0.0f, 0.0f, 0.0f);
         }
@@ -3445,10 +3493,14 @@ static void sync_toe_pose_side(AnyDollEngine *e, int is_right) {
         }
         int fb = body_find_bone(pk, is_right ? "Bip001 R Foot" : "Bip001 L Foot");
         if (fb >= 0) {
-            if (tp->active && fabsf(tp->ball_pitch) > 1e-4f) {
-                float qf[4];
-                htp_q_axis(qf, 0.0f, 0.0f, 1.0f, -htp_clampf(tp->ball_pitch, -1.0f, 1.0f) * 0.50f);
-                robin_set_bone_ov_q(&e->robin_app, fb, qf, 1);
+            if (tp->active && tp->ball_active) {
+                if (fabsf(tp->ball_pitch) > 1e-4f) {
+                    float qf[4];
+                    htp_q_axis(qf, 0.0f, 0.0f, 1.0f, -htp_clampf(tp->ball_pitch, -1.0f, 1.0f) * 0.50f);
+                    robin_set_bone_ov_q(&e->robin_app, fb, qf, 1);
+                } else {
+                    robin_set_bone_ov_q(&e->robin_app, fb, NULL, 0);
+                }
             } else if (!tp->active) {
                 robin_set_bone_ov_q(&e->robin_app, fb, NULL, 0);
             }
@@ -3463,8 +3515,12 @@ static void sync_toe_pose_side(AnyDollEngine *e, int is_right) {
             float c = htp_clampf(tp->curl * 0.72f + tp->big_toe_curl * 0.28f, -1.0f, 1.0f);
             uni_anim_set_manual_bone(&e->uni_anim, tslot,
                                      0.0f, c * 0.75f, tp->spread * 0.22f * (is_right ? -1.0f : 1.0f));
-            if (fabsf(tp->ball_pitch) > 1e-4f) {
-                uni_anim_set_manual_bone(&e->uni_anim, fslot, 0.0f, tp->ball_pitch * 0.62f, 0.0f);
+            if (tp->ball_active) {
+                if (fabsf(tp->ball_pitch) > 1e-4f) {
+                    uni_anim_set_manual_bone(&e->uni_anim, fslot, 0.0f, tp->ball_pitch * 0.62f, 0.0f);
+                } else {
+                    uni_anim_set_manual_bone(&e->uni_anim, fslot, 0.0f, 0.0f, 0.0f);
+                }
             }
         }
     }
@@ -3472,6 +3528,7 @@ static void sync_toe_pose_side(AnyDollEngine *e, int is_right) {
 
 void anydoll_set_hand_preset(AnyDollEngine *e, int side, int preset_id) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3482,6 +3539,7 @@ void anydoll_set_hand_preset(AnyDollEngine *e, int side, int preset_id) {
 
 void anydoll_set_hand_grip(AnyDollEngine *e, int side, float curl, float spread) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     static const float SP_BIAS[5] = { 1.0f, 0.7f, 0.0f, -0.55f, -1.0f };
@@ -3499,6 +3557,7 @@ void anydoll_set_hand_grip(AnyDollEngine *e, int side, float curl, float spread)
 
 void anydoll_set_finger(AnyDollEngine *e, int side, int finger_0_to_4, float curl, float spread) {
     if (!e || finger_0_to_4 < 0 || finger_0_to_4 > 4) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3513,6 +3572,7 @@ void anydoll_set_finger(AnyDollEngine *e, int side, int finger_0_to_4, float cur
 
 void anydoll_set_wrist(AnyDollEngine *e, int side, float pitch_rad, float yaw_rad, float roll_rad) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3521,6 +3581,7 @@ void anydoll_set_wrist(AnyDollEngine *e, int side, float pitch_rad, float yaw_ra
         hp->wrist_euler[1] = htp_clampf(yaw_rad, -0.95f, 0.95f);
         hp->wrist_euler[2] = htp_clampf(roll_rad, -1.45f, 1.45f);
         hp->active = 1;
+        hp->wrist_active = 1;
         sync_hand_pose_side(e, s);
     }
 }
@@ -3541,6 +3602,7 @@ void anydoll_get_hand_state(const AnyDollEngine *e, int side, float out14[14]) {
 
 void anydoll_reset_hand(AnyDollEngine *e, int side) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3551,6 +3613,7 @@ void anydoll_reset_hand(AnyDollEngine *e, int side) {
 
 void anydoll_set_toe_preset(AnyDollEngine *e, int side, int preset_id) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3561,6 +3624,7 @@ void anydoll_set_toe_preset(AnyDollEngine *e, int side, int preset_id) {
 
 void anydoll_set_toe(AnyDollEngine *e, int side, float curl, float spread, float big_toe_curl, float ball_pitch) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3571,6 +3635,7 @@ void anydoll_set_toe(AnyDollEngine *e, int side, float curl, float spread, float
         tp->ball_pitch = htp_clampf(ball_pitch, -1.0f, 1.0f);
         tp->preset_id = 0;
         tp->active = 1;
+        tp->ball_active = 1;
         sync_toe_pose_side(e, s);
     }
 }
@@ -3590,6 +3655,7 @@ void anydoll_get_toe_state(const AnyDollEngine *e, int side, float out5[5]) {
 
 void anydoll_reset_toe(AnyDollEngine *e, int side) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     int s0 = (side == ANYDOLL_SIDE_RIGHT) ? 1 : 0;
     int s1 = (side == ANYDOLL_SIDE_LEFT)  ? 0 : 1;
     for (int s = s0; s <= s1; s++) {
@@ -3714,6 +3780,7 @@ static void mirror_expr_array(float ex[UNI_E_COUNT]) {
 
 void anydoll_mirror_pose(AnyDollEngine *e, int scope_mask) {
     if (!e) return;
+    e->custom_anim.playing = 0;
     if (scope_mask <= 0) scope_mask = ANYDOLL_MIRROR_ALL;
 
     /* 1. Mirror Body Bones */
@@ -3800,8 +3867,8 @@ void anydoll_mirror_pose(AnyDollEngine *e, int scope_mask) {
         }
     }
 
-    /* 2. Mirror Hands & 30 Fingers */
-    if (scope_mask & ANYDOLL_MIRROR_HANDS) {
+    /* 2. Mirror Hands & 30 Fingers (only sync if hand studio was actually active, preserving direct-posed wrists) */
+    if ((scope_mask & ANYDOLL_MIRROR_HANDS) && (e->hand_pose[0].active || e->hand_pose[1].active)) {
         HandPoseState tmp = e->hand_pose[0];
         e->hand_pose[0] = e->hand_pose[1];
         e->hand_pose[1] = tmp;
@@ -3809,8 +3876,8 @@ void anydoll_mirror_pose(AnyDollEngine *e, int scope_mask) {
         sync_hand_pose_side(e, 1);
     }
 
-    /* 3. Mirror Feet / Toes */
-    if (scope_mask & ANYDOLL_MIRROR_TOES) {
+    /* 3. Mirror Feet / Toes (only sync if toe studio was actually active, preserving direct-posed feet) */
+    if ((scope_mask & ANYDOLL_MIRROR_TOES) && (e->toe_pose[0].active || e->toe_pose[1].active)) {
         ToePoseState tmp = e->toe_pose[0];
         e->toe_pose[0] = e->toe_pose[1];
         e->toe_pose[1] = tmp;
@@ -3833,6 +3900,11 @@ void anydoll_mirror_pose(AnyDollEngine *e, int scope_mask) {
                 e->uni_anim.manual_eye_yaw = -e->uni_anim.manual_eye_yaw;
             }
         }
+    }
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+        live_app_repose_now(&e->robin_app);
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        uni_anim_step(&e->uni_anim, &e->uni_model, 0.0);
     }
 }
 

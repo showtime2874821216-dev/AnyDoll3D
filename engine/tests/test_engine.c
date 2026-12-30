@@ -419,18 +419,33 @@ int main(void) {
         anydoll_drag_handle(e, 8, 0.65f, 0.40f, 25.0f, -35.0f);
         /* Must NOT revert while paused */
         assert(fabsf(anydoll_get_manual_expr(e, UNI_E_AA) - 0.85f) < 1e-4f);
-        anydoll_anim_clear(e);
-        anydoll_reset_manual_expr(e);
-        printf("  OK: v3.9.90 Face/Gaze, Single-Hand 30-Finger, Toe, Mirror & .adanim v2 Tracks PASSED\n");
+        /* Verify arm CCD IK does NOT fold Chest/Head on rigs without Clavicle (Demo mascot) */
+        anydoll_clear_direct_pose(e);
+        float h_before[ANYDOLL_HANDLE_COUNT * 3], h_after[ANYDOLL_HANDLE_COUNT * 3];
+        assert(anydoll_get_pose_handles(e, h_before, ANYDOLL_HANDLE_COUNT) == ANYDOLL_HANDLE_COUNT);
+        for (int s = 0; s < 5; s++) {
+            anydoll_transform_handle(e, 12, ANYDOLL_TOOL_MOVE, ANYDOLL_AXIS_Y, 0.35f, 0.30f, 0.0f, -45.0f);
+        }
+        assert(anydoll_get_pose_handles(e, h_after, ANYDOLL_HANDLE_COUNT) == ANYDOLL_HANDLE_COUNT);
+        /* Head (0) must stay steady while Right Hand (12) moves up */
+        assert(fabsf(h_after[0] - h_before[0]) < 0.02f && fabsf(h_after[1] - h_before[1]) < 0.02f);
+        assert(h_after[12 * 3 + 1] < h_before[12 * 3 + 1] - 0.02f);
+        anydoll_clear_direct_pose(e);
+        printf("  OK: v3.9.92 Face/Gaze, Single-Hand 30-Finger, Toe, Mirror, Arm-IK Isolation & .adanim v2 PASSED\n");
     }
 
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
-    const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
-    const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+    const char *robin_pack = "android/app/src/main/assets/robin_builtin/robin.pack";
+    const char *robin_look = "android/app/src/main/assets/robin_builtin/look.side";
     FILE *chk = fopen(robin_pack, "rb");
+    if (!chk) {
+        robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
+        robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
+        chk = fopen(robin_pack, "rb");
+    }
     if (chk) {
         fclose(chk);
-        printf("[5/5] Testing REAL 67.7MB Robin-in-C Native Pack...\n");
+        printf("[5/5] Testing REAL Robin-in-C Native Pack (%s)...\n", robin_pack);
         if (anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) != 0) {
             fprintf(stderr, "FAIL Robin pack: %s\n", err);
             return 1;
@@ -443,18 +458,56 @@ int main(void) {
         for (int i = 0; i < anydoll_clip_count(e); i++) {
             assert(strstr(anydoll_clip_name(e, i), "Authored_Wave") == NULL);
         }
-        /* Verify Direct 13-Handle 2-Bone IK + Cloth Grab + Unlimited Zoom on REAL Robin! */
+        /* Verify Direct 21-Handle IK + 10-Finger/10-Toe Detail Handles + Cloth Grab + Unlimited Zoom on REAL Robin! */
         float rxyv[ANYDOLL_HANDLE_COUNT * 3];
         assert(anydoll_get_pose_handles(e, rxyv, ANYDOLL_HANDLE_COUNT) == ANYDOLL_HANDLE_COUNT);
-        anydoll_drag_handle(e, 8, 0.62f, 0.42f, 24.0f, -30.0f); /* Robin R Hand 2-Bone IK! */
-        anydoll_drag_handle(e, 0, 0.50f, 0.25f, 15.0f, -8.0f);  /* Robin Head direct drag! */
-        anydoll_grab_drag(e, 0.50f, 0.65f, 35.0f, -20.0f);      /* Robin Skirt/Hair direct grab! */
+        float rf_xyv[30] = {0}, rt_xyv[30] = {0};
+        assert(anydoll_get_detail_handles(e, ANYDOLL_DETAIL_FINGERS, rf_xyv, 10) == 10);
+        assert(anydoll_get_detail_handles(e, ANYDOLL_DETAIL_TOES, rt_xyv, 10) == 10);
+        anydoll_drag_handle(e, 12, 0.35f, 0.42f, -24.0f, -30.0f); /* Robin R Hand CCD IK */
+        anydoll_drag_handle(e, 0, 0.50f, 0.25f, 15.0f, -8.0f);    /* Robin Head direct drag */
+        anydoll_grab_drag(e, 0.50f, 0.65f, 35.0f, -20.0f);        /* Robin Skirt/Hair direct grab */
+
+        /* Verify BOTH Left & Right Robin Hands curl symmetrically (fixes Right Hand Fist hyperextension) */
+        float ql[4], qr[4];
+        htp_robin_finger_quat(0, 2, 0, 0.98f, 0.0f, ql);
+        htp_robin_finger_quat(1, 2, 0, 0.98f, 0.0f, qr);
+        assert(ql[3] > 0.4f && qr[3] > 0.4f && fabsf(ql[3] - qr[3]) < 1e-4f);
+
+        /* Verify Hand/Wrist + Toe/Ball + Mirror + .adanim v2 Face/Gaze on REAL Robin */
+        anydoll_set_hand_preset(e, ANYDOLL_SIDE_BOTH, ANYDOLL_HAND_PRESET_FIST);
+        anydoll_set_wrist(e, ANYDOLL_SIDE_LEFT, 0.25f, 0.10f, -0.15f);
+        anydoll_set_wrist(e, ANYDOLL_SIDE_LEFT, 0.0f, 0.0f, 0.0f); /* Must cleanly clear */
+        anydoll_set_toe_preset(e, ANYDOLL_SIDE_BOTH, ANYDOLL_TOE_PRESET_TIPTOE);
+        anydoll_set_toe(e, ANYDOLL_SIDE_LEFT, 0.0f, 0.0f, 0.0f, 0.0f);
+        anydoll_set_manual_expr(e, UNI_E_BLINK_L, 0.95f);
+        anydoll_set_eye_gaze(e, 1, 0.50f, -0.25f, 0.35f, 0.10f);
+        anydoll_mirror_pose(e, ANYDOLL_MIRROR_ALL);
+        assert(fabsf(anydoll_get_manual_expr(e, UNI_E_BLINK_R) - 0.95f) < 1e-4f);
+        float rgz[5] = {0};
+        anydoll_get_eye_gaze(e, rgz);
+        assert(rgz[0] > 0.5f && fabsf(rgz[1] + 0.50f) < 1e-4f);
+        /* .adanim v2 face track roundtrip + gaze unlock on key without gaze */
+        anydoll_anim_clear(e);
+        assert(anydoll_anim_capture_key(e, 0.0f, 1) == 0);
+        anydoll_reset_manual_expr(e);
+        assert(anydoll_anim_capture_key(e, 2.0f, 1) == 1);
+        char rjson[32768];
+        int rjlen = anydoll_anim_save_json(e, "RobinV2", rjson, sizeof rjson);
+        assert(rjlen > 100 && strstr(rjson, "\"version\":2") != NULL);
+        anydoll_anim_seek(e, 2.0f);
+        assert(anydoll_get_manual_expr(e, UNI_E_BLINK_R) < 0.01f);
+        anydoll_get_eye_gaze(e, rgz);
+        assert(rgz[0] < 0.5f); /* Gaze lock properly released on keyframe without gaze */
+        anydoll_anim_clear(e);
         anydoll_clear_direct_pose(e);
+
         anydoll_set_action_preset(e, 4, 1); /* Raw full-body clip playback! */
         anydoll_play_face(e, 0);
         anydoll_set_camera(e, 0.25f, -1.40f, 2.10f, 0.35f, -0.45f); /* Unlimited close-up zoom! */
         anydoll_get_camera(e, cam);
         assert(fabsf(cam[2] - 2.10f) < 1e-4f);
+        printf("  OK: REAL Robin Pack Full v3.9.92 Verification PASSED\n");
     } else {
         printf("[5/5] Skipping real Robin pack (not present).\n");
     }

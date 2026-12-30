@@ -47,14 +47,18 @@ ASSETS_ARGS=()
 if [ -d "$ROOT_DIR/android/app/src/main/assets" ]; then
   ASSETS_ARGS=(-A "$ROOT_DIR/android/app/src/main/assets" -0 .zip)
 fi
+VER_CODE="$(awk '/versionCode/{print $2; exit}' "$ROOT_DIR/android/app/build.gradle" || echo 74)"
+VER_NAME="$(awk -F\" '/versionName/{print $2; exit}' "$ROOT_DIR/android/app/build.gradle" || echo 3.9.92)"
+[ -n "$VER_CODE" ] || VER_CODE="74"
+[ -n "$VER_NAME" ] || VER_NAME="3.9.92"
 "$BUILD_TOOLS/aapt2" link \
   -I "$PLATFORM_JAR" \
   --manifest "$ROOT_DIR/android/app/src/main/AndroidManifest.xml" \
   --java "$WORK_DIR/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 62 \
-  --version-name "3.9.80" \
+  --version-code "$VER_CODE" \
+  --version-name "$VER_NAME" \
   "${ASSETS_ARGS[@]}" \
   -o "$WORK_DIR/base.apk" \
   "$WORK_DIR/res_compiled/res.zip"
