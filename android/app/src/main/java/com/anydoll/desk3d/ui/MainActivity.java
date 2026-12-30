@@ -26,6 +26,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -37,6 +38,7 @@ import android.widget.Toast;
 import com.anydoll.desk3d.engine.DollGlRenderer;
 import com.anydoll.desk3d.engine.FrontCameraEyeTracker;
 import com.anydoll.desk3d.engine.NativeDollEngine;
+import com.anydoll.desk3d.model.CustomAnimStorage;
 import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
 import com.anydoll.desk3d.model.ModelLibraryManager.RenderOptions;
@@ -45,6 +47,7 @@ import com.anydoll.desk3d.wallpaper.DollWallpaperService;
 import com.anydoll.desk3d.wallpaper.RootWallpaperApplier;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -61,6 +64,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int REQ_IMPORT_FILE = 4001;
     private static final int REQ_MODEL_HUB = 4002;
     private static final int REQ_IMPORT_FOLDER = 4003;
+    private static final int REQ_IMPORT_ADANIM = 4004;
+    private static final int REQ_EXPORT_ADANIM = 4005;
 
     private static final int MODE_CAMERA = 0;
     private static final int MODE_POSE = 1;
@@ -87,7 +92,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView statusPill, feedbackPill, poseHintLabel;
     private TextView modeCamBtn, modePoseBtn, modeInteractBtn, hideHudBtn, posePauseBtn;
     private TextView poseMoveBtn, poseRotateBtn;
-    private LinearLayout topBar, modeRow, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
+    private LinearLayout topBar, modeRow, animStudioBar, poseMicroBar, interactMicroBar, studioSheet, sheetBody, bottomBar;
+    private AnimTimelineView animTimelineView;
+    private TextView animStudioToggleBtn, animPlayBtn, animTimeLabel, animLoopBtn, animEaseBtn, animDurBtn;
+    private boolean animStudioOpen = false;
+    private boolean animPlaying = false;
+    private int animLoopMode = 1;
+    private int animEasingMode = 2;
+    private float animDurationSec = 3.0f;
+    private float animCurTimeSec = 0.0f;
+    private String pendingExportAnimJson = null;
     private TextView interactTouchBtn, interactHoldBtn, interactPeelBtn, interactTearBtn, interactHintLabel;
     private static final int INTERACT_SUB_TOUCH = 0;
     private static final int INTERACT_SUB_PEEL  = 1;
@@ -126,6 +140,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 gizmoOverlay.updateHandles(renderer.getPoseHandles());
                 gizmoOverlay.updateGizmoAxes(renderer.getGizmoAxes(lastSelectedHandle));
                 uiHandler.postDelayed(this, 33L);
+            }
+        }
+    };
+
+    private final Runnable animRefreshTask = new Runnable() {
+        @Override
+        public void run() {
+            if (animStudioOpen && hudVisible && renderer != null && animTimelineView != null) {
+                refreshAnimStudioUi(false);
+                if (animPlaying) {
+                    uiHandler.postDelayed(this, 33L);
+                }
             }
         }
     };
@@ -205,6 +231,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout bottomStack = new LinearLayout(this);
         bottomStack.setOrientation(LinearLayout.VERTICAL);
         bottomStack.setPadding(dp(10), 0, dp(10), dp(14));
+
+        /* Custom Looping Keyframe Animation Studio Bar (collapsible) */
+        animStudioBar = buildAnimStudioBar();
+        animStudioBar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        asLp.bottomMargin = dp(8);
+        bottomStack.addView(animStudioBar, asLp);
 
         /* Direct Pose Micro-Bar (visible only in MODE_POSE) */
         poseMicroBar = buildPoseMicroBar();
@@ -438,6 +472,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
         addRightMargin(row, posePauseBtn, dp(6));
 
+        animStudioToggleBtn = makeChip("🎬 帧动画", 0xFF1D4ED8, 0xFFE0F2FE);
+        animStudioToggleBtn.setOnClickListener(v -> toggleAnimStudio(!animStudioOpen));
+        addRightMargin(row, animStudioToggleBtn, dp(6));
+
         TextView saveTpl = makeChip("💾 保存模板", 0xFF0F766E, 0xFFD1FAE5);
         saveTpl.setOnClickListener(v -> showSavePoseTemplateDialog());
         addRightMargin(row, saveTpl, dp(6));
@@ -502,6 +540,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             interactMicroBar.setVisibility(mode == MODE_INTERACT && hudVisible ? View.VISIBLE : View.GONE);
         }
         uiHandler.removeCallbacks(gizmoRefreshTask);
+        uiHandler.removeCallbacks(animRefreshTask);
         if (mode == MODE_POSE) {
             toggleSheet(SHEET_NONE);
             uiHandler.post(gizmoRefreshTask);
@@ -523,10 +562,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (!hudVisible) {
             studioSheet.setVisibility(View.GONE);
             poseMicroBar.setVisibility(View.GONE);
+            if (animStudioBar != null) animStudioBar.setVisibility(View.GONE);
             if (interactMicroBar != null) interactMicroBar.setVisibility(View.GONE);
             gizmoOverlay.setShowSkeleton(false);
         } else {
             poseMicroBar.setVisibility(interactMode == MODE_POSE ? View.VISIBLE : View.GONE);
+            if (animStudioBar != null) animStudioBar.setVisibility(animStudioOpen ? View.VISIBLE : View.GONE);
+            if (animStudioOpen && animPlaying) uiHandler.post(animRefreshTask);
             if (interactMicroBar != null) {
                 interactMicroBar.setVisibility(interactMode == MODE_INTERACT ? View.VISIBLE : View.GONE);
             }
@@ -612,6 +654,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 refreshSheetContent();
             });
             addRightMargin(ctrl, loopChip, dp(6));
+
+            TextView customAnimChip = makeChip("🎬 自制循环帧动画", 0xFF1D4ED8, 0xFFE0F2FE);
+            customAnimChip.setOnClickListener(v -> {
+                toggleSheet(SHEET_NONE);
+                if (interactMode != MODE_POSE) setInteractMode(MODE_POSE);
+                toggleAnimStudio(true);
+            });
+            addRightMargin(ctrl, customAnimChip, dp(6));
 
             TextView pChip = makeChip(animPaused ? "▶ 继续播放" : "⏸ 暂停动作", 0xFF28204B, 0xFFEAD9FF);
             pChip.setOnClickListener(v -> {
@@ -1697,6 +1747,51 @@ public final class MainActivity extends Activity implements SensorEventListener 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT_ADANIM && resultCode == RESULT_OK && data != null) {
+            final Uri uri = data.getData();
+            if (uri != null) {
+                ioExec.execute(() -> {
+                    try {
+                        String json = CustomAnimStorage.readUriUtf8(this, uri);
+                        if (json != null && !json.isEmpty()) {
+                            String savedName = CustomAnimStorage.saveAnim(this, "import_" + (System.currentTimeMillis() / 1000L), json);
+                            runOnUiThread(() -> {
+                                boolean ok = renderer.animLoadJson(json);
+                                if (ok) {
+                                    animPlaying = true;
+                                    if (!animStudioOpen) toggleAnimStudio(true);
+                                    refreshAnimStudioUi(true);
+                                    uiHandler.removeCallbacks(animRefreshTask);
+                                    uiHandler.post(animRefreshTask);
+                                    showFeedback("🎬 已导入并循环播放: " + savedName);
+                                } else {
+                                    Toast.makeText(this, "无效的 .adanim 动画文件", Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        }
+                    } catch (Exception e) {
+                        runOnUiThread(() -> Toast.makeText(this, "读取动画失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    }
+                });
+            }
+            return;
+        }
+        if (requestCode == REQ_EXPORT_ADANIM && resultCode == RESULT_OK && data != null) {
+            final Uri uri = data.getData();
+            final String exportJson = pendingExportAnimJson;
+            pendingExportAnimJson = null;
+            if (uri != null && exportJson != null) {
+                ioExec.execute(() -> {
+                    try {
+                        CustomAnimStorage.writeUriUtf8(this, uri, exportJson);
+                        runOnUiThread(() -> showFeedback("📤 已导出 .adanim 动画文件"));
+                    } catch (Exception e) {
+                        runOnUiThread(() -> Toast.makeText(this, "导出失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                    }
+                });
+            }
+            return;
+        }
         if (requestCode == REQ_MODEL_HUB && resultCode == RESULT_OK) {
             options = ModelLibraryManager.loadOptions(this);
             String type = data != null ? data.getStringExtra(ModelHubActivity.EXTRA_IMPORTED_TYPE) : "model";
@@ -1758,6 +1853,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         super.onResume();
         if (glView != null) glView.onResume();
         if (interactMode == MODE_POSE && hudVisible) uiHandler.post(gizmoRefreshTask);
+        if (animStudioOpen && animPlaying && hudVisible) uiHandler.post(animRefreshTask);
         if (options.gyroOn && sensorManager != null && gravitySensor != null) {
             sensorManager.registerListener(this, gravitySensor, SensorManager.SENSOR_DELAY_GAME);
         }
@@ -2185,5 +2281,325 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 showFeedback("⚠ 需要相机权限才能开启前摄眼动追踪");
             }
         }
+    }
+
+    /* ==================== v3.9.88 Custom Looping Keyframe Animation Studio ==================== */
+
+    private LinearLayout buildAnimStudioBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bar.setBackground(pillBg(0xE20B1326, 0x7738BDF8, dp(16)));
+
+        /* Top transport & parameter row */
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        animPlayBtn = makeChip("▶ 播放", 0xFF0284C7, 0xFFFFFFFF);
+        animPlayBtn.setOnClickListener(v -> {
+            float[] keys = renderer.animGetKeyTimes();
+            if (keys == null || keys.length == 0) {
+                showFeedback("请先摆好姿势并点「➕ 打帧」添加至少 2 个关键帧");
+                return;
+            }
+            animPlaying = !animPlaying;
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            refreshAnimStudioUi(false);
+            uiHandler.removeCallbacks(animRefreshTask);
+            if (animPlaying) uiHandler.post(animRefreshTask);
+        });
+        addRightMargin(top, animPlayBtn, dp(6));
+
+        animTimeLabel = new TextView(this);
+        animTimeLabel.setText("0.00s / 3.00s · 0帧");
+        animTimeLabel.setTextColor(0xFFBAE6FD);
+        animTimeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        animTimeLabel.setSingleLine(true);
+        top.addView(animTimeLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        animLoopBtn = makeChip("🔄 无缝", 0xFF1E3A8A, 0xFFDBEAFE);
+        animLoopBtn.setOnClickListener(v -> {
+            animLoopMode = (animLoopMode + 1) % 3;
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            refreshAnimStudioUi(false);
+        });
+        addRightMargin(top, animLoopBtn, dp(5));
+
+        animEaseBtn = makeChip("〰 平滑", 0xFF312E81, 0xFFE0E7FF);
+        animEaseBtn.setOnClickListener(v -> {
+            animEasingMode = (animEasingMode + 1) % 5;
+            refreshAnimStudioUi(false);
+        });
+        addRightMargin(top, animEaseBtn, dp(5));
+
+        animDurBtn = makeChip("⏱ 3.0s", 0xFF1E293B, 0xFFCBD5E1);
+        animDurBtn.setOnClickListener(v -> {
+            final float[] presets = { 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f };
+            int next = 0;
+            for (int i = 0; i < presets.length; i++) {
+                if (Math.abs(presets[i] - animDurationSec) < 0.1f) { next = (i + 1) % presets.length; break; }
+            }
+            animDurationSec = presets[next];
+            if (animCurTimeSec > animDurationSec) animCurTimeSec = animDurationSec;
+            renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+            refreshAnimStudioUi(false);
+        });
+        top.addView(animDurBtn);
+        bar.addView(top);
+
+        /* Touch Timeline Scrubber */
+        animTimelineView = new AnimTimelineView(this);
+        animTimelineView.setOnSeekListener((timeSec, fromUser) -> {
+            animCurTimeSec = timeSec;
+            if (fromUser) {
+                animPlaying = false;
+                uiHandler.removeCallbacks(animRefreshTask);
+                renderer.animSetPlayback(true, false, animLoopMode, animDurationSec, 1.0f);
+                renderer.animSeek(timeSec);
+                refreshAnimStudioUi(false);
+                if (interactMode == MODE_POSE && gizmoOverlay != null) {
+                    gizmoOverlay.updateHandles(renderer.getPoseHandles());
+                }
+            }
+        });
+        LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        tlLp.topMargin = dp(6);
+        tlLp.bottomMargin = dp(6);
+        bar.addView(animTimelineView, tlLp);
+
+        /* Bottom Keyframe & Save/Load Action Row */
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView addKeyBtn = makeChip("➕ 打帧", 0xFFD97706, 0xFFFFFFFF);
+        addKeyBtn.setOnClickListener(v -> {
+            int idx = renderer.animCaptureKey(animCurTimeSec, animEasingMode);
+            if (idx >= 0) {
+                renderer.animSetPlayback(true, animPlaying, animLoopMode, animDurationSec, 1.0f);
+                refreshAnimStudioUi(false);
+                showFeedback(String.format(Locale.US, "◆ 已在 %.2fs 记录关键帧 (#%d)", animCurTimeSec, idx + 1));
+            } else {
+                showFeedback("请先拖动角色关节点摆出姿势，再点打帧");
+            }
+        });
+        addRightMargin(row, addKeyBtn, dp(6));
+
+        TextView dupEndBtn = makeChip("📋 闭环复制", 0xFF0F766E, 0xFFD1FAE5);
+        dupEndBtn.setOnClickListener(v -> {
+            float[] keys = renderer.animGetKeyTimes();
+            if (keys == null || keys.length < 2) {
+                showFeedback("请先在 0.0s 附近打第 1 帧，再使用闭环复制");
+                return;
+            }
+            int near = animTimelineView.findNearestKeyIndex(0.15f);
+            int src = near >= 0 ? near : 0;
+            int dst = renderer.animDupKey(src, animDurationSec);
+            if (dst >= 0) {
+                refreshAnimStudioUi(false);
+                showFeedback(String.format(Locale.US, "📋 已将第 #%d 帧复制到 %.2fs 形成无缝闭环", src + 1, animDurationSec));
+            }
+        });
+        addRightMargin(row, dupEndBtn, dp(6));
+
+        TextView delKeyBtn = makeChip("🗑 删帧", 0xFF7F1D1D, 0xFFFECACA);
+        delKeyBtn.setOnClickListener(v -> {
+            int near = animTimelineView.findNearestKeyIndex(0.15f);
+            if (near >= 0 && renderer.animDeleteKey(near)) {
+                refreshAnimStudioUi(false);
+                showFeedback("🗑 已删除关键帧 #" + (near + 1));
+            } else {
+                showFeedback("请先将时间轴蓝线拖到要删除的黄色菱形关键帧上");
+            }
+        });
+        addRightMargin(row, delKeyBtn, dp(6));
+
+        TextView saveAnimBtn = makeChip("💾 保存", 0xFF0369A1, 0xFFE0F2FE);
+        saveAnimBtn.setOnClickListener(v -> showSaveCustomAnimDialog());
+        addRightMargin(row, saveAnimBtn, dp(6));
+
+        TextView loadAnimBtn = makeChip("📂 读取", 0xFF4338CA, 0xFFE0E7FF);
+        loadAnimBtn.setOnClickListener(v -> showLoadCustomAnimDialog());
+        addRightMargin(row, loadAnimBtn, dp(6));
+
+        TextView clearAnimBtn = makeChip("🧹 清空", 0xFF334155, 0xFFE2E8F0);
+        clearAnimBtn.setOnClickListener(v -> {
+            animPlaying = false;
+            uiHandler.removeCallbacks(animRefreshTask);
+            renderer.animClear();
+            CustomAnimStorage.setWallpaperAnimFile(this, null);
+            refreshAnimStudioUi(false);
+            showFeedback("🧹 已清空自定义帧动画");
+        });
+        addRightMargin(row, clearAnimBtn, dp(6));
+
+        TextView closeBtn = makeChip("收起", 0xFF1E293B, 0xFF94A3B8);
+        closeBtn.setOnClickListener(v -> toggleAnimStudio(false));
+        row.addView(closeBtn);
+
+        hs.addView(row);
+        bar.addView(hs);
+        return bar;
+    }
+
+    private void toggleAnimStudio(boolean open) {
+        animStudioOpen = open;
+        if (animStudioBar != null) {
+            animStudioBar.setVisibility(open && hudVisible ? View.VISIBLE : View.GONE);
+        }
+        if (animStudioToggleBtn != null) {
+            animStudioToggleBtn.setText(open ? "🎬 收起帧动画" : "🎬 帧动画");
+        }
+        if (open) {
+            refreshAnimStudioUi(true);
+            uiHandler.removeCallbacks(animRefreshTask);
+            if (animPlaying) uiHandler.post(animRefreshTask);
+        } else {
+            uiHandler.removeCallbacks(animRefreshTask);
+        }
+    }
+
+    private void refreshAnimStudioUi(boolean syncParamsFromEngine) {
+        if (renderer == null || animTimelineView == null) return;
+        float[] st = renderer.animGetState();
+        float[] keys = renderer.animGetKeyTimes();
+        int nKeys = (keys != null) ? (keys.length / 2) : 0;
+        if (st != null && st.length >= 6) {
+            if (syncParamsFromEngine || animPlaying) {
+                animCurTimeSec = st[2];
+                animDurationSec = Math.max(0.5f, st[3]);
+                animLoopMode = Math.max(0, Math.min(2, Math.round(st[4])));
+                animPlaying = (st[1] > 0.5f);
+            }
+        }
+        animTimelineView.setTimelineState(animCurTimeSec, animDurationSec, keys);
+        if (animPlayBtn != null) animPlayBtn.setText(animPlaying ? "⏸ 暂停" : "▶ 播放");
+        if (animTimeLabel != null) {
+            animTimeLabel.setText(String.format(Locale.US, "%.2fs / %.2fs · %d帧", animCurTimeSec, animDurationSec, nKeys));
+        }
+        if (animLoopBtn != null) {
+            String[] loopNames = { "🔁 单次", "🔄 无缝", "⇄ 往返" };
+            animLoopBtn.setText(loopNames[Math.max(0, Math.min(2, animLoopMode))]);
+        }
+        if (animEaseBtn != null) {
+            String[] easeNames = { "〰 线性", "〰 缓入", "〰 平滑", "〰 缓出", "〰 弹性" };
+            animEaseBtn.setText(easeNames[Math.max(0, Math.min(4, animEasingMode))]);
+        }
+        if (animDurBtn != null) {
+            animDurBtn.setText(String.format(Locale.US, "⏱ %.1fs", animDurationSec));
+        }
+    }
+
+    private void showSaveCustomAnimDialog() {
+        float[] keys = renderer.animGetKeyTimes();
+        if (keys == null || keys.length == 0) {
+            showFeedback("当前没有关键帧可保存，请先点「➕ 打帧」");
+            return;
+        }
+        final EditText input = new EditText(this);
+        input.setHint("输入动画名称 (例如: 挥手循环)");
+        input.setText("自定义循环_" + (System.currentTimeMillis() % 10000L));
+        input.setSingleLine(true);
+
+        new AlertDialog.Builder(this)
+                .setTitle("💾 保存自定义循环动画 (.adanim)")
+                .setView(input)
+                .setPositiveButton("保存并同步壁纸", (d, w) -> saveCustomAnimNow(input.getText().toString(), true))
+                .setNeutralButton("导出文件(.adanim)", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) name = "custom_loop";
+                    pendingExportAnimJson = renderer.animSaveJson(name);
+                    if (pendingExportAnimJson == null || pendingExportAnimJson.isEmpty()) {
+                        showFeedback("序列化动画失败");
+                        return;
+                    }
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/json");
+                    intent.putExtra(Intent.EXTRA_TITLE, CustomAnimStorage.sanitizeFileName(name));
+                    startActivityForResult(intent, REQ_EXPORT_ADANIM);
+                })
+                .setNegativeButton("仅本地保存", (d, w) -> saveCustomAnimNow(input.getText().toString(), false))
+                .show();
+    }
+
+    private void saveCustomAnimNow(String rawName, boolean syncWallpaper) {
+        String name = (rawName != null && !rawName.trim().isEmpty()) ? rawName.trim() : "custom_loop";
+        String json = renderer.animSaveJson(name);
+        if (json == null || json.isEmpty()) {
+            showFeedback("保存失败：关键帧数据为空");
+            return;
+        }
+        try {
+            String fname = CustomAnimStorage.saveAnim(this, name, json);
+            if (syncWallpaper) {
+                CustomAnimStorage.setWallpaperAnimFile(this, fname);
+                showFeedback("💾 已保存并同步到动态壁纸: " + fname);
+            } else {
+                showFeedback("💾 已保存到本地动画库: " + fname);
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showLoadCustomAnimDialog() {
+        final List<String> files = CustomAnimStorage.listAnimFiles(this);
+        final String wpFile = CustomAnimStorage.getWallpaperAnimFile(this);
+        final String[] labels = new String[files.size() + 1];
+        for (int i = 0; i < files.size(); i++) {
+            String fn = files.get(i);
+            labels[i] = (fn.equals(wpFile) ? "★ [壁纸] " : "🎬 ") + fn;
+        }
+        labels[files.size()] = "📥 从手机文件导入 .adanim ...";
+
+        new AlertDialog.Builder(this)
+                .setTitle("📂 读取自定义循环动画")
+                .setItems(labels, (d, which) -> {
+                    if (which == files.size()) {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("*/*");
+                        startActivityForResult(intent, REQ_IMPORT_ADANIM);
+                        return;
+                    }
+                    final String chosen = files.get(which);
+                    showCustomAnimItemActions(chosen);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showCustomAnimItemActions(final String fileName) {
+        String[] actions = { "▶ 读取并循环播放", "🖼 设为动态壁纸循环动画", "🗑 删除此动画" };
+        new AlertDialog.Builder(this)
+                .setTitle(fileName)
+                .setItems(actions, (d, idx) -> {
+                    if (idx == 0 || idx == 1) {
+                        try {
+                            String json = CustomAnimStorage.loadAnim(this, fileName);
+                            if (json != null && renderer.animLoadJson(json)) {
+                                if (idx == 1) CustomAnimStorage.setWallpaperAnimFile(this, fileName);
+                                animPlaying = true;
+                                refreshAnimStudioUi(true);
+                                uiHandler.removeCallbacks(animRefreshTask);
+                                uiHandler.post(animRefreshTask);
+                                showFeedback(idx == 1 ? ("🖼 已同步至动态壁纸并播放: " + fileName) : ("▶ 正在循环播放: " + fileName));
+                            } else {
+                                Toast.makeText(this, "读取动画文件失败", Toast.LENGTH_SHORT).show();
+                            }
+                        } catch (Exception e) {
+                            Toast.makeText(this, "读取异常: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (idx == 2) {
+                        CustomAnimStorage.deleteAnim(this, fileName);
+                        showFeedback("🗑 已删除: " + fileName);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 }

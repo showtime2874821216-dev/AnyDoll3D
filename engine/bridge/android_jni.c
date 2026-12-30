@@ -593,4 +593,105 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeHoldEnd(
     anydoll_hold_end(eng(h));
 }
 
+
+/* Custom Looping Keyframe Animation Studio (.adanim JSON) */
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimClear(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    anydoll_anim_clear(eng(h));
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimCaptureKey(
+        JNIEnv *env, jclass cls, jlong h, jfloat timeSec, jint easing) {
+    (void)env; (void)cls;
+    return (jint)anydoll_anim_capture_key(eng(h), timeSec, easing);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimDeleteKey(
+        JNIEnv *env, jclass cls, jlong h, jint idx) {
+    (void)env; (void)cls;
+    return anydoll_anim_delete_key(eng(h), idx) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimDupKey(
+        JNIEnv *env, jclass cls, jlong h, jint srcIdx, jfloat dstTimeSec) {
+    (void)env; (void)cls;
+    return (jint)anydoll_anim_dup_key(eng(h), srcIdx, dstTimeSec);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimGetKeyTimes(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    int n = anydoll_anim_key_count(eng(h));
+    if (n <= 0) return (*env)->NewFloatArray(env, 0);
+    if (n > 256) n = 256;
+    float times[256];
+    int eas[256];
+    int got = anydoll_anim_get_keys(eng(h), times, eas, n);
+    float pairs[512];
+    for (int i = 0; i < got; i++) {
+        pairs[2 * i + 0] = times[i];
+        pairs[2 * i + 1] = (float)eas[i];
+    }
+    jfloatArray arr = (*env)->NewFloatArray(env, got * 2);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, got * 2, pairs);
+    return arr;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimSeek(
+        JNIEnv *env, jclass cls, jlong h, jfloat timeSec) {
+    (void)env; (void)cls;
+    anydoll_anim_seek(eng(h), timeSec);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimSetPlayback(
+        JNIEnv *env, jclass cls, jlong h, jboolean active, jboolean playing,
+        jint loopMode, jfloat durationSec, jfloat speed) {
+    (void)env; (void)cls;
+    anydoll_anim_set_playback(eng(h), active ? 1 : 0, playing ? 1 : 0, loopMode, durationSec, speed);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimGetState(JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float st[6];
+    anydoll_anim_get_state(eng(h), st);
+    jfloatArray arr = (*env)->NewFloatArray(env, 6);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 6, st);
+    return arr;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimSaveJson(
+        JNIEnv *env, jclass cls, jlong h, jstring jName) {
+    (void)cls;
+    const char *name = jName ? (*env)->GetStringUTFChars(env, jName, NULL) : NULL;
+    size_t cap = 256 * 1024;
+    char *buf = (char *)malloc(cap);
+    jstring res = NULL;
+    if (buf) {
+        int len = anydoll_anim_save_json(eng(h), name ? name : "Custom Loop", buf, cap);
+        if (len > 0) res = (*env)->NewStringUTF(env, buf);
+        free(buf);
+    }
+    if (jName && name) (*env)->ReleaseStringUTFChars(env, jName, name);
+    return res;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeAnimLoadJson(
+        JNIEnv *env, jclass cls, jlong h, jstring jJson) {
+    (void)cls;
+    if (!jJson) return JNI_FALSE;
+    const char *js = (*env)->GetStringUTFChars(env, jJson, NULL);
+    int ok = js ? anydoll_anim_load_json(eng(h), js) : 0;
+    if (js) (*env)->ReleaseStringUTFChars(env, jJson, js);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
 #endif /* __ANDROID__ */

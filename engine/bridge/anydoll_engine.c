@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <math.h>
 #include "uni_motion_lib.h"
+#include "custom_anim.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +157,9 @@ struct AnyDollEngine {
     int      peel_active_zone;
     RobinActionItem robin_actions[MAX_ROBIN_ACTIONS];
     int      n_robin_actions;
+
+    /* Custom Looping Keyframe Animation Studio */
+    CustomAnimClip custom_anim;
 
     /* Mode B: Universal model + optional VMD dance + baked Robin motion library */
     UniModel     uni_model;
@@ -299,11 +303,13 @@ AnyDollEngine *anydoll_create(void) {
     e->peel_active_zone = 0;
     e->quality_level = 1; /* Default 2K Crisp (1.20x SSAA + 2K shadow + 4x MSAA + CAS, sharp & cool!) */
     e->sharpen = 0.72f;
+    custom_anim_init(&e->custom_anim);
     return e;
 }
 
 void anydoll_destroy(AnyDollEngine *e) {
     if (!e) return;
+    custom_anim_free(&e->custom_anim);
     unload_current(e);
     if (e->has_motion_lib) {
         uni_motion_lib_free(&e->motion_lib);
@@ -518,6 +524,53 @@ void anydoll_gl_release(AnyDollEngine *e) {
     e->gl_ready = 0;
 }
 
+static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
+    if (!e || !e->custom_anim.active || e->custom_anim.count <= 0) return;
+    if (e->custom_anim.playing && !e->paused && dt > 0.0) {
+        float fdt = (float)(dt < 0.05 ? dt : 0.05);
+        custom_anim_step(&e->custom_anim, fdt);
+    }
+    float hips[3] = { 0.0f, 0.0f, 0.0f };
+    int ids[CUSTOM_ANIM_MAX_BONES];
+    float qs[CUSTOM_ANIM_MAX_BONES * 4];
+    int nb = custom_anim_eval(&e->custom_anim, e->custom_anim.cur_time, hips, ids, qs, CUSTOM_ANIM_MAX_BONES);
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.bone_q_ov && e->robin_app.bone_ov_used) {
+        live_app_clear_bone_overrides(&e->robin_app);
+        e->robin_app.hips_pos_ov[0] = hips[0];
+        e->robin_app.hips_pos_ov[1] = hips[1];
+        e->robin_app.hips_pos_ov[2] = hips[2];
+        for (int i = 0; i < nb; i++) {
+            int b = ids[i];
+            if (b >= 0 && (uint32_t)b < e->robin_pk.n_bones) {
+                e->robin_app.bone_q_ov[4 * b + 0] = qs[4 * i + 0];
+                e->robin_app.bone_q_ov[4 * b + 1] = qs[4 * i + 1];
+                e->robin_app.bone_q_ov[4 * b + 2] = qs[4 * i + 2];
+                e->robin_app.bone_q_ov[4 * b + 3] = qs[4 * i + 3];
+                e->robin_app.bone_ov_used[b] = 1;
+            }
+        }
+        e->robin_app.has_bone_ov = 1;
+        e->robin_app.repose = 1;
+        e->robin_app.dirty = 1;
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        uni_anim_reset_manual(&e->uni_anim);
+        e->uni_anim.manual_hips_pos[0] = hips[0];
+        e->uni_anim.manual_hips_pos[1] = hips[1];
+        e->uni_anim.manual_hips_pos[2] = hips[2];
+        for (int i = 0; i < nb; i++) {
+            int s = ids[i];
+            if (s >= 0 && s < UNI_H_COUNT) {
+                e->uni_anim.manual_q[s][0] = qs[4 * i + 0];
+                e->uni_anim.manual_q[s][1] = qs[4 * i + 1];
+                e->uni_anim.manual_q[s][2] = qs[4 * i + 2];
+                e->uni_anim.manual_q[s][3] = qs[4 * i + 3];
+                e->uni_anim.manual_q_used[s] = 1;
+            }
+        }
+        e->uni_anim.manual_pose_lock = 1;
+    }
+}
+
 void anydoll_step_and_render(AnyDollEngine *e, double dt) {
     if (!e || !e->gl_ready) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_gl && e->robin_app_ready) {
@@ -550,6 +603,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
             e->robin_app.repose = 1;
             e->robin_app.dirty = 1;
         }
+        apply_custom_anim_frame(e, dt);
         double asp = (double)e->width / (double)(e->height > 0 ? e->height : 1);
         live_app_step(&e->robin_app, dt, asp);
         draw_gl_set_soft_body(e->robin_gl, &e->robin_app.phys.state);
@@ -600,6 +654,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         draw_gl_set_garment_peel(e->robin_gl, e->outer_peel, e->skirt_peel);
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_gl) {
+        apply_custom_anim_frame(e, dt);
         uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         uni_gl_render(e->uni_gl, &e->uni_model, &e->uni_anim, &e->uni_cam);
     }
@@ -1284,6 +1339,146 @@ int anydoll_import_pose(AnyDollEngine *e, const float *buf, int count) {
         return 1;
     }
     return 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Custom Looping Keyframe Animation Studio (.adanim JSON save/load)          */
+/* -------------------------------------------------------------------------- */
+
+void anydoll_anim_clear(AnyDollEngine *e) {
+    if (!e) return;
+    custom_anim_clear(&e->custom_anim);
+}
+
+int anydoll_anim_capture_key(AnyDollEngine *e, float time_sec, int easing) {
+    if (!e) return -1;
+    float hips[3] = { 0.0f, 0.0f, 0.0f };
+    int ids[CUSTOM_ANIM_MAX_BONES];
+    float qs[CUSTOM_ANIM_MAX_BONES * 4];
+    int nb = 0;
+
+    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.bone_q_ov && e->robin_app.bone_ov_used) {
+        e->custom_anim.rig_format = 1;
+        hips[0] = e->robin_app.hips_pos_ov[0];
+        hips[1] = e->robin_app.hips_pos_ov[1];
+        hips[2] = e->robin_app.hips_pos_ov[2];
+        for (uint32_t b = 0; b < e->robin_pk.n_bones && nb < CUSTOM_ANIM_MAX_BONES; b++) {
+            if (!e->robin_app.bone_ov_used[b]) continue;
+            ids[nb] = (int)b;
+            qs[4 * nb + 0] = e->robin_app.bone_q_ov[4 * b + 0];
+            qs[4 * nb + 1] = e->robin_app.bone_q_ov[4 * b + 1];
+            qs[4 * nb + 2] = e->robin_app.bone_q_ov[4 * b + 2];
+            qs[4 * nb + 3] = e->robin_app.bone_q_ov[4 * b + 3];
+            nb++;
+        }
+    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        e->custom_anim.rig_format = 2;
+        hips[0] = e->uni_anim.manual_hips_pos[0];
+        hips[1] = e->uni_anim.manual_hips_pos[1];
+        hips[2] = e->uni_anim.manual_hips_pos[2];
+        for (int s = 0; s < UNI_H_COUNT && nb < CUSTOM_ANIM_MAX_BONES; s++) {
+            if (!e->uni_anim.manual_q_used[s]) continue;
+            ids[nb] = s;
+            qs[4 * nb + 0] = e->uni_anim.manual_q[s][0];
+            qs[4 * nb + 1] = e->uni_anim.manual_q[s][1];
+            qs[4 * nb + 2] = e->uni_anim.manual_q[s][2];
+            qs[4 * nb + 3] = e->uni_anim.manual_q[s][3];
+            nb++;
+        }
+    } else {
+        return -1;
+    }
+    int idx = custom_anim_set_key(&e->custom_anim, time_sec, easing, NULL, hips, ids, qs, nb);
+    if (idx >= 0) {
+        e->custom_anim.cur_time = time_sec;
+    }
+    return idx;
+}
+
+int anydoll_anim_delete_key(AnyDollEngine *e, int key_idx) {
+    if (!e) return 0;
+    return custom_anim_delete_key(&e->custom_anim, key_idx);
+}
+
+int anydoll_anim_dup_key(AnyDollEngine *e, int src_idx, float dst_time_sec) {
+    if (!e) return -1;
+    return custom_anim_dup_key(&e->custom_anim, src_idx, dst_time_sec);
+}
+
+int anydoll_anim_key_count(const AnyDollEngine *e) {
+    return e ? e->custom_anim.count : 0;
+}
+
+int anydoll_anim_get_keys(const AnyDollEngine *e, float *out_times, int *out_easings, int max_keys) {
+    if (!e || max_keys <= 0) return 0;
+    int n = e->custom_anim.count < max_keys ? e->custom_anim.count : max_keys;
+    for (int i = 0; i < n; i++) {
+        if (out_times) out_times[i] = e->custom_anim.keys[i].time_sec;
+        if (out_easings) out_easings[i] = e->custom_anim.keys[i].easing;
+    }
+    return n;
+}
+
+void anydoll_anim_seek(AnyDollEngine *e, float time_sec) {
+    if (!e) return;
+    if (time_sec < 0.0f) time_sec = 0.0f;
+    if (time_sec > e->custom_anim.duration_sec) time_sec = e->custom_anim.duration_sec;
+    e->custom_anim.cur_time = time_sec;
+    e->custom_anim.playing = 0;
+    if (e->custom_anim.count > 0) {
+        e->custom_anim.active = 1;
+        apply_custom_anim_frame(e, 0.0);
+        if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
+            live_app_repose_now(&e->robin_app);
+        }
+    }
+}
+
+void anydoll_anim_set_playback(AnyDollEngine *e, int active, int playing, int loop_mode, float duration_sec, float speed) {
+    if (!e) return;
+    if (duration_sec >= 0.2f && duration_sec <= 120.0f) e->custom_anim.duration_sec = duration_sec;
+    if (loop_mode >= CUSTOM_LOOP_CLAMP && loop_mode <= CUSTOM_LOOP_PINGPONG) e->custom_anim.loop_mode = loop_mode;
+    if (speed >= 0.1f && speed <= 4.0f) e->custom_anim.speed = speed;
+    e->custom_anim.active = (active && e->custom_anim.count > 0) ? 1 : 0;
+    e->custom_anim.playing = (playing && e->custom_anim.active) ? 1 : 0;
+    if (e->custom_anim.playing && e->custom_anim.loop_mode == CUSTOM_LOOP_CLAMP &&
+        e->custom_anim.cur_time >= e->custom_anim.duration_sec - 1e-3f) {
+        e->custom_anim.cur_time = 0.0f;
+    }
+    if (e->custom_anim.active) {
+        apply_custom_anim_frame(e, 0.0);
+    }
+}
+
+void anydoll_anim_get_state(const AnyDollEngine *e, float out6[6]) {
+    if (!out6) return;
+    if (!e) { memset(out6, 0, 6 * sizeof(float)); return; }
+    out6[0] = (float)e->custom_anim.active;
+    out6[1] = (float)e->custom_anim.playing;
+    out6[2] = e->custom_anim.cur_time;
+    out6[3] = e->custom_anim.duration_sec;
+    out6[4] = (float)e->custom_anim.loop_mode;
+    out6[5] = e->custom_anim.speed;
+}
+
+int anydoll_anim_save_json(AnyDollEngine *e, const char *name, char *out_buf, size_t cap) {
+    if (!e || !out_buf || cap < 128) return -1;
+    if (name && name[0]) {
+        snprintf(e->custom_anim.name, sizeof e->custom_anim.name, "%s", name);
+    }
+    return custom_anim_serialize_json(&e->custom_anim, out_buf, cap);
+}
+
+int anydoll_anim_load_json(AnyDollEngine *e, const char *json_str) {
+    if (!e || !json_str) return 0;
+    int ok = custom_anim_deserialize_json(&e->custom_anim, json_str);
+    if (ok) {
+        e->custom_anim.cur_time = 0.0f;
+        e->custom_anim.active = 1;
+        e->custom_anim.playing = 1;
+        apply_custom_anim_frame(e, 0.0);
+    }
+    return ok;
 }
 
 /* -------------------------------------------------------------------------- */

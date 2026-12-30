@@ -33,6 +33,7 @@ STRIP="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
   "$ROOT_DIR/engine/universal/pmx_loader.c" \
   "$ROOT_DIR/engine/universal/vmd_loader.c" \
   "$ROOT_DIR/engine/universal/uni_motion_lib.c" \
+  "$ROOT_DIR/engine/universal/custom_anim.c" \
   "$ROOT_DIR/engine/universal/anydoll_demo.c" \
   "$ROOT_DIR/engine/universal/uni_gl.c" \
   "$ROOT_DIR/engine/bridge/anydoll_engine.c" \

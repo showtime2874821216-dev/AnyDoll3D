@@ -128,6 +128,18 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void clearDirectPose() { engine.clearDirectPose(); }
     public float[] exportPose() { return engine.exportPose(); }
     public boolean importPose(float[] data) { return engine.importPose(data); }
+    public void animClear() { engine.animClear(); }
+    public int animCaptureKey(float timeSec, int easing) { return engine.animCaptureKey(timeSec, easing); }
+    public boolean animDeleteKey(int idx) { return engine.animDeleteKey(idx); }
+    public int animDupKey(int srcIdx, float dstTimeSec) { return engine.animDupKey(srcIdx, dstTimeSec); }
+    public float[] animGetKeyTimes() { return engine.animGetKeyTimes(); }
+    public void animSeek(float timeSec) { engine.animSeek(timeSec); }
+    public void animSetPlayback(boolean active, boolean playing, int loopMode, float durationSec, float speed) {
+        engine.animSetPlayback(active, playing, loopMode, durationSec, speed);
+    }
+    public float[] animGetState() { return engine.animGetState(); }
+    public String animSaveJson(String name) { return engine.animSaveJson(name); }
+    public boolean animLoadJson(String json) { return engine.animLoadJson(json); }
     public int tearStocking(float nx, float ny, float dx, float dy) { return engine.tearStocking(nx, ny, dx, dy); }
     public void clearStockingTears() { engine.clearStockingTears(); }
     public void presetStockingTears(int preset) { engine.presetStockingTears(preset); }

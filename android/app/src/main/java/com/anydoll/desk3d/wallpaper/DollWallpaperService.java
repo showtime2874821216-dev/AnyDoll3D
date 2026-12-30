@@ -24,6 +24,7 @@ import android.view.SurfaceHolder;
 
 import com.anydoll.desk3d.engine.DollGlRenderer;
 import com.anydoll.desk3d.engine.NativeDollEngine;
+import com.anydoll.desk3d.model.CustomAnimStorage;
 import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
 import com.anydoll.desk3d.model.ModelLibraryManager.RenderOptions;
@@ -302,6 +303,7 @@ public final class DollWallpaperService extends WallpaperService {
         private NativeDollEngine engine;
         private String loadedModelId = "";
         private String loadedVmdPath = "";
+        private String loadedCustomAnimFile = "";
         private int appliedActionPreset = -999;
         private boolean appliedActionLoop = false;
         private int fpsCap = 60;
@@ -472,6 +474,7 @@ public final class DollWallpaperService extends WallpaperService {
                 engine.uploadAllTextures(dir, isRobin);
                 loadedModelId = entry.id;
                 loadedVmdPath = "";
+                loadedCustomAnimFile = "";
                 appliedActionPreset = -999;
                 modelJustLoaded = true;
             }
@@ -483,6 +486,22 @@ public final class DollWallpaperService extends WallpaperService {
                 engine.setCamera(opts.camYaw, opts.camPitch, opts.camZoom, opts.camPanX, opts.camPanY);
             } else {
                 engine.preset(opts.camPreset);
+            }
+
+            String targetCustomAnim = CustomAnimStorage.getWallpaperAnimFile(DollWallpaperService.this);
+            if (targetCustomAnim == null) targetCustomAnim = "";
+            if (modelJustLoaded || !targetCustomAnim.equals(loadedCustomAnimFile)) {
+                if (!targetCustomAnim.isEmpty()) {
+                    String caJson = CustomAnimStorage.loadWallpaperAnimJson(DollWallpaperService.this);
+                    if (caJson != null && !caJson.isEmpty()) {
+                        engine.animLoadJson(caJson);
+                    } else {
+                        engine.animClear();
+                    }
+                } else {
+                    engine.animClear();
+                }
+                loadedCustomAnimFile = targetCustomAnim;
             }
 
             boolean actionChanged = modelJustLoaded || (opts.actionPreset != appliedActionPreset) || (opts.actionLoop != appliedActionLoop);

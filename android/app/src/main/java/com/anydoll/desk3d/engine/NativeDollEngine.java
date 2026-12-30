@@ -242,6 +242,40 @@ public final class NativeDollEngine {
         return handle != 0L && data != null && nativeImportPose(handle, data);
     }
 
+    /* Custom Looping Keyframe Animation Studio (.adanim JSON) */
+    public synchronized void animClear() {
+        if (handle != 0L) nativeAnimClear(handle);
+    }
+    public synchronized int animCaptureKey(float timeSec, int easing) {
+        return handle != 0L ? nativeAnimCaptureKey(handle, timeSec, easing) : -1;
+    }
+    public synchronized boolean animDeleteKey(int idx) {
+        return handle != 0L && nativeAnimDeleteKey(handle, idx);
+    }
+    public synchronized int animDupKey(int srcIdx, float dstTimeSec) {
+        return handle != 0L ? nativeAnimDupKey(handle, srcIdx, dstTimeSec) : -1;
+    }
+    public synchronized float[] animGetKeyTimes() {
+        return handle != 0L ? nativeAnimGetKeyTimes(handle) : new float[0];
+    }
+    public synchronized void animSeek(float timeSec) {
+        if (handle != 0L) nativeAnimSeek(handle, timeSec);
+    }
+    public synchronized void animSetPlayback(boolean active, boolean playing, int loopMode, float durationSec, float speed) {
+        if (handle != 0L) nativeAnimSetPlayback(handle, active, playing, loopMode, durationSec, speed);
+    }
+    public synchronized float[] animGetState() {
+        if (handle == 0L) return new float[6];
+        float[] st = nativeAnimGetState(handle);
+        return (st != null && st.length == 6) ? st : new float[6];
+    }
+    public synchronized String animSaveJson(String name) {
+        return handle != 0L ? nativeAnimSaveJson(handle, name != null ? name : "Custom Loop") : null;
+    }
+    public synchronized boolean animLoadJson(String json) {
+        return handle != 0L && json != null && !json.isEmpty() && nativeAnimLoadJson(handle, json);
+    }
+
     public synchronized int tearStocking(float nx, float ny, float dx, float dy) {
         return handle != 0 ? nativeTearStocking(handle, nx, ny, dx, dy) : 0;
     }
@@ -747,6 +781,17 @@ public final class NativeDollEngine {
     private static native boolean nativePartVisible(long h, int idx);
     private static native void nativeSetPartVisible(long h, int idx, boolean vis);
     private static native void nativeResetParts(long h);
+    private static native void nativeAnimClear(long h);
+    private static native int nativeAnimCaptureKey(long h, float timeSec, int easing);
+    private static native boolean nativeAnimDeleteKey(long h, int idx);
+    private static native int nativeAnimDupKey(long h, int srcIdx, float dstTimeSec);
+    private static native float[] nativeAnimGetKeyTimes(long h);
+    private static native void nativeAnimSeek(long h, float timeSec);
+    private static native void nativeAnimSetPlayback(long h, boolean active, boolean playing,
+                                                     int loopMode, float durationSec, float speed);
+    private static native float[] nativeAnimGetState(long h);
+    private static native String nativeAnimSaveJson(long h, String name);
+    private static native boolean nativeAnimLoadJson(long h, String json);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }

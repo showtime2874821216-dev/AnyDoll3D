@@ -75,6 +75,19 @@ void anydoll_clear_direct_pose(AnyDollEngine *e);
 int  anydoll_export_pose(const AnyDollEngine *e, float *out_buf, int max_floats);
 int  anydoll_import_pose(AnyDollEngine *e, const float *buf, int count);
 
+/* Custom Looping Keyframe Animation Studio (.adanim JSON save/load) */
+void anydoll_anim_clear(AnyDollEngine *e);
+int  anydoll_anim_capture_key(AnyDollEngine *e, float time_sec, int easing);
+int  anydoll_anim_delete_key(AnyDollEngine *e, int key_idx);
+int  anydoll_anim_dup_key(AnyDollEngine *e, int src_idx, float dst_time_sec);
+int  anydoll_anim_key_count(const AnyDollEngine *e);
+int  anydoll_anim_get_keys(const AnyDollEngine *e, float *out_times, int *out_easings, int max_keys);
+void anydoll_anim_seek(AnyDollEngine *e, float time_sec);
+void anydoll_anim_set_playback(AnyDollEngine *e, int active, int playing, int loop_mode, float duration_sec, float speed);
+void anydoll_anim_get_state(const AnyDollEngine *e, float out6[6]);
+int  anydoll_anim_save_json(AnyDollEngine *e, const char *name, char *out_buf, size_t cap);
+int  anydoll_anim_load_json(AnyDollEngine *e, const char *json_str);
+
 /* Real-Time Tactile Touch & Cloth/Hair/Skirt Finger-Grab Physics */
 int  anydoll_touch_at(AnyDollEngine *e, float norm_x, float norm_y);
 int  anydoll_grab_drag(AnyDollEngine *e, float norm_x, float norm_y, float dx_px, float dy_px);

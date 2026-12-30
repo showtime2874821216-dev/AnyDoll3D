@@ -280,6 +280,31 @@ int main(void) {
     }
     anydoll_reset_manual(e);
 
+    /* 4b. Test Custom Looping Keyframe Animation Engine (.adanim JSON save/load) */
+    {
+        anydoll_anim_clear(e);
+        anydoll_drag_handle(e, 8, 0.60f, 0.45f, 18.0f, -24.0f);
+        assert(anydoll_anim_capture_key(e, 0.0f, 1) == 0);
+        anydoll_drag_handle(e, 8, 0.65f, 0.30f, 30.0f, -45.0f);
+        assert(anydoll_anim_capture_key(e, 1.5f, 4) == 1);
+        assert(anydoll_anim_dup_key(e, 0, 3.0f) == 2);
+        assert(anydoll_anim_key_count(e) == 3);
+        anydoll_anim_set_playback(e, 1, 1, 1, 3.0f, 1.0f);
+        anydoll_anim_seek(e, 0.75f);
+        float ast[6];
+        anydoll_anim_get_state(e, ast);
+        assert(ast[0] > 0.5f && fabsf(ast[2] - 0.75f) < 1e-3f && fabsf(ast[3] - 3.0f) < 1e-3f);
+        char json_buf[32768];
+        int jlen = anydoll_anim_save_json(e, "UnitLoop", json_buf, sizeof json_buf);
+        assert(jlen > 40 && strstr(json_buf, "\"adanim\"") != NULL && strstr(json_buf, "UnitLoop") != NULL);
+        anydoll_anim_clear(e);
+        assert(anydoll_anim_key_count(e) == 0);
+        assert(anydoll_anim_load_json(e, json_buf) == 1);
+        assert(anydoll_anim_key_count(e) == 3);
+        anydoll_anim_clear(e);
+        printf("  OK: Custom Loop Keyframe Engine (.adanim JSON save/load & SLERP) PASSED\n");
+    }
+
     /* 5. Test REAL 67.7MB Robin-in-C Pack if present */
     const char *robin_pack = "/home/antigravity/robin-in-c/web/assets/robin.pack";
     const char *robin_look = "/home/antigravity/robin-in-c/web/assets/look.side";
