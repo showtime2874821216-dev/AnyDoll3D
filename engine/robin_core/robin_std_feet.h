@@ -191,9 +191,12 @@ static int std_body_stock_build_indices(const BareBodyMesh *body, int lower_only
     free(drop);
 
     /* Append welded rounded-toe dome triangles referencing body vertices (<ROBIN_V2_NVERTS)
-     * and dome vertices (>=ROBIN_V2_NVERTS). */
+     * and dome vertices (remapped to >= body->n_verts when legs are subdivided). */
+    uint32_t dome_base = body->n_verts;
     for (uint32_t i = 0; i < ROBIN_SF_DOME_NINDICES; i++) {
-        ib[nc++] = (uint32_t)ROBIN_SF_DOME_V2_IDX[i];
+        uint32_t idx = (uint32_t)ROBIN_SF_DOME_V2_IDX[i];
+        if (idx >= ROBIN_V2_NVERTS) idx = dome_base + (idx - ROBIN_V2_NVERTS);
+        ib[nc++] = idx;
     }
     *out_ib = ib;
     *out_nidx = nc;
