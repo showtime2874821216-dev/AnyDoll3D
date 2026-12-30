@@ -18,6 +18,7 @@
 #include <ctype.h>
 #include <math.h>
 #include "uni_motion_lib.h"
+#define CUSTOM_ANIM_IMPLEMENTATION
 #include "custom_anim.h"
 #include <stdio.h>
 #include <stdlib.h>
