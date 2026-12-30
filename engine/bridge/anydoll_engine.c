@@ -692,7 +692,7 @@ static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
 void anydoll_step_and_render(AnyDollEngine *e, double dt) {
     if (!e) return;
     if (!e->gl_ready) {
-#if ANYDOLL_HEADLESS
+#if defined(ANYDOLL_HEADLESS) || !defined(__ANDROID__)
         if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
             uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         }
