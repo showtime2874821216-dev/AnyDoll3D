@@ -38,6 +38,7 @@ void   uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, in
 void   uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity);
 void   uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, float leg_x_hi, float leg_x_lo);
 void   uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f);
+void   uni_gl_set_leg_z(UniGL *g, float leg_z_hi, float leg_z_lo);
 void   uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f);
 void   uni_gl_set_stocking(UniGL *g, int enabled, float r, float g_col, float b,
                            float denier, int style, float left_lvl, float right_lvl);

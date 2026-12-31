@@ -364,6 +364,8 @@ static void sync_universal_liquid_bounds(AnyDollEngine *e) {
     if (h < 0.40f) { yf = 0.0f; yt = 1.65f; h = 1.65f; }
     float yh = yf + h * 0.55f;
     float lx_hi = h * 0.055f, lx_lo = h * 0.062f;
+    float lz_hi = 0.0f, lz_lo = 0.0f;
+    int got_hi = 0, got_lo = 0;
     if (e->uni_anim.bone_world) {
         int b_hip = m->human_bone[UNI_H_HIPS];
         int b_lu  = m->human_bone[UNI_H_L_UPPER_LEG];
@@ -377,16 +379,47 @@ static void sync_universal_liquid_bounds(AnyDollEngine *e) {
         if (b_lu >= 0 && b_ru >= 0) {
             float dx = fabsf(e->uni_anim.bone_world[(size_t)b_lu * 16 + 12] -
                              e->uni_anim.bone_world[(size_t)b_ru * 16 + 12]) * 0.5f;
-            if (dx > 0.025f && dx < 0.22f) lx_hi = dx;
+            float dz = 0.5f * (e->uni_anim.bone_world[(size_t)b_lu * 16 + 14] +
+                               e->uni_anim.bone_world[(size_t)b_ru * 16 + 14]);
+            if (dx > 0.025f && dx < 0.28f) { lx_hi = dx; lz_hi = dz; got_hi = 1; }
         }
         if (b_lf >= 0 && b_rf >= 0) {
             float dx = fabsf(e->uni_anim.bone_world[(size_t)b_lf * 16 + 12] -
                              e->uni_anim.bone_world[(size_t)b_rf * 16 + 12]) * 0.5f;
-            if (dx > 0.025f && dx < 0.22f) lx_lo = dx;
+            float dz = 0.5f * (e->uni_anim.bone_world[(size_t)b_lf * 16 + 14] +
+                               e->uni_anim.bone_world[(size_t)b_rf * 16 + 14]);
+            if (dx > 0.025f && dx < 0.28f) { lx_lo = dx; lz_lo = dz; got_lo = 1; }
         }
     }
+    /* Automatic rest-mesh leg-centroid fallback for custom-rigged PMX/VRM models without standard leg bone names */
+    if ((!got_hi || !got_lo) && m->rest_pos && m->n_verts >= 16) {
+        float lh = fmaxf(yh - yf, 0.25f);
+        double sx_lo = 0.0, sz_lo = 0.0, sx_hi = 0.0, sz_hi = 0.0;
+        int n_lo = 0, n_hi = 0;
+        for (uint32_t i = 0; i < m->n_verts; i++) {
+            float vx = m->rest_pos[i * 3 + 0];
+            float vy = m->rest_pos[i * 3 + 1];
+            float vz = m->rest_pos[i * 3 + 2];
+            float ax = fabsf(vx);
+            if (ax < 0.015f || ax > h * 0.22f) continue;
+            float t = (vy - yf) / lh;
+            if (t >= 0.08f && t <= 0.32f) { sx_lo += ax; sz_lo += vz; n_lo++; }
+            else if (t >= 0.58f && t <= 0.86f) { sx_hi += ax; sz_hi += vz; n_hi++; }
+        }
+        if (!got_lo && n_lo >= 12) {
+            lx_lo = (float)(sx_lo / (double)n_lo);
+            lz_lo = (float)(sz_lo / (double)n_lo);
+        }
+        if (!got_hi && n_hi >= 12) {
+            lx_hi = (float)(sx_hi / (double)n_hi);
+            lz_hi = (float)(sz_hi / (double)n_hi);
+        }
+    }
+    if (lz_hi < -0.15f) lz_hi = -0.15f; else if (lz_hi > 0.15f) lz_hi = 0.15f;
+    if (lz_lo < -0.15f) lz_lo = -0.15f; else if (lz_lo > 0.15f) lz_lo = 0.15f;
     float tr = fmaxf(0.08f, fminf(0.22f, (m->bounds_max[0] - m->bounds_min[0]) * 0.24f));
     stocking_lab_set_bounds(&e->stocking_lab, yf, yh, yt, lx_hi, lx_lo, tr, 0);
+    stocking_lab_set_leg_z(&e->stocking_lab, lz_hi, lz_lo);
     if (e->uni_gl) {
         uni_gl_set_liquid_bounds(e->uni_gl,
                                  e->stocking_lab.bounds.y_foot,
@@ -394,6 +427,9 @@ static void sync_universal_liquid_bounds(AnyDollEngine *e) {
                                  e->stocking_lab.bounds.y_top,
                                  e->stocking_lab.bounds.leg_x_hi,
                                  e->stocking_lab.bounds.leg_x_lo);
+        uni_gl_set_leg_z(e->uni_gl,
+                         e->stocking_lab.bounds.leg_z_hi,
+                         e->stocking_lab.bounds.leg_z_lo);
     }
 }
 

@@ -11,8 +11,8 @@ android {
         applicationId 'com.anydoll.desk3d'
         minSdk 26
         targetSdk 35
-        versionCode 82
-        versionName "3.9.100"
+        versionCode 83
+        versionName "3.9.101"
         ndk {
             abiFilters 'arm64-v8a'
         }

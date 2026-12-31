@@ -57,6 +57,7 @@ struct UniGL {
     float liquid_rgba[4];
     float body_bounds[4]; /* y_foot, y_hip, y_top, 0 */
     float leg_x[2];       /* leg_x_hi, leg_x_lo */
+    float leg_z[2];       /* leg_z_hi, leg_z_lo */
     float air_pts[96 * 8];
     int   stock_enabled, stock_style;
     float stock_rgb[3], stock_denier, stock_l, stock_r;
@@ -643,7 +644,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
     if (g->tn_wet >= 0) glUniform1i(g->tn_wet, 2);
     if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
-    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
+    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], g->leg_z[1]);
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
     if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
@@ -690,7 +691,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform1f(g->tn_shon, g->shadow_tex ? 1.0f : 0.0f);
     if (g->tn_wet >= 0) glUniform1i(g->tn_wet, 2);
     if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
-    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
+    if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], g->leg_z[1]);
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
     if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
@@ -834,9 +835,16 @@ void uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, 
     g->body_bounds[0] = y_foot;
     g->body_bounds[1] = y_hip;
     g->body_bounds[2] = y_top;
-    g->body_bounds[3] = 0.0f;
+    g->body_bounds[3] = g->leg_z[0];
     g->leg_x[0] = leg_x_hi;
     g->leg_x[1] = leg_x_lo;
+}
+
+void uni_gl_set_leg_z(UniGL *g, float leg_z_hi, float leg_z_lo) {
+    if (!g) return;
+    g->leg_z[0] = leg_z_hi;
+    g->leg_z[1] = leg_z_lo;
+    g->body_bounds[3] = leg_z_hi;
 }
 
 void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) {
@@ -892,6 +900,7 @@ int  uni_gl_mat_visible(const UniGL *g, int mat_idx) { (void)g; (void)mat_idx; r
 void uni_gl_set_liquid_wet_tex(UniGL *g, int w, int h, const uint8_t *rgba, int active) { (void)g; (void)w; (void)h; (void)rgba; (void)active; }
 void uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opacity) { (void)g; (void)r; (void)g_col; (void)b; (void)opacity; }
 void uni_gl_set_liquid_bounds(UniGL *g, float yf, float yh, float yt, float lx0, float lx1) { (void)g; (void)yf; (void)yh; (void)yt; (void)lx0; (void)lx1; }
+void uni_gl_set_leg_z(UniGL *g, float lz0, float lz1) { (void)g; (void)lz0; (void)lz1; }
 void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) { (void)g; (void)count; (void)pts_8f; }
 void uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f) { (void)g; (void)ubo_776f; }
 void uni_gl_set_stocking(UniGL *g, int en, float r, float gc, float b, float d, int st, float ll, float rl) {

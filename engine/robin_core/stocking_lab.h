@@ -62,6 +62,8 @@ typedef struct SlabBodyBounds {
     float y_top;           /* Top of head/shoulders (m), Robin=1.64 */
     float leg_x_hi;        /* |x| leg center at hip (m), Universal ~0.08 */
     float leg_x_lo;        /* |x| leg center at ankle (m), Universal ~0.09 */
+    float leg_z_hi;        /* z leg center at hip (m), Universal ~0.00 */
+    float leg_z_lo;        /* z leg center at ankle (m), Universal ~0.00 */
     float torso_r;         /* Approx torso radius (m), ~0.125 */
     int   use_robin_curve; /* 1 = exact 8-knot Robin leg centerline, 0 = generic humanoid */
 } SlabBodyBounds;
@@ -172,18 +174,19 @@ static inline float slab_randf(StockingLab *lab)
     return (float)(x & 0x00FFFFFFu) * (1.0f / 16777216.0f);
 }
 
-/* Exact 8-knot Robin leg centerline matching FS_STOCKING legCenterXZ(ry) */
+/* Exact 8-knot measured BareBodyMesh rest-pose leg centerline (<1.5mm error) matching draw_gl.c */
 static inline void slab_robin_leg_center_xz(float y, float *out_abs_x, float *out_z)
 {
-    float t0 = slab_clampf((y - 0.06f) / 0.08f, 0.0f, 1.0f);
-    float cx = 0.119f + (0.120f - 0.119f) * t0;
-    float cz = 0.014f + (0.005f - 0.014f) * t0;
-    float s1 = slab_smoothstep(0.14f, 0.24f, y); cx += (0.126f - cx) * s1; cz += (-0.006f - cz) * s1;
-    float s2 = slab_smoothstep(0.24f, 0.35f, y); cx += (0.123f - cx) * s2; cz += (-0.013f - cz) * s2;
-    float s3 = slab_smoothstep(0.35f, 0.46f, y); cx += (0.100f - cx) * s3; cz += ( 0.008f - cz) * s3;
-    float s4 = slab_smoothstep(0.46f, 0.58f, y); cx += (0.086f - cx) * s4; cz += ( 0.025f - cz) * s4;
-    float s5 = slab_smoothstep(0.58f, 0.72f, y); cx += (0.086f - cx) * s5; cz += ( 0.015f - cz) * s5;
-    float s6 = slab_smoothstep(0.72f, 0.84f, y); cx += (0.055f - cx) * s6; cz += ( 0.006f - cz) * s6;
+    float t0 = slab_clampf((y - 0.06f) / 0.10f, 0.0f, 1.0f);
+    float cx = 0.115f + (0.121f - 0.115f) * t0;
+    float cz = 0.016f + (0.003f - 0.016f) * t0;
+    float s1 = slab_smoothstep(0.16f, 0.26f, y); cx += (0.126f - cx) * s1; cz += (-0.009f - cz) * s1;
+    float s2 = slab_smoothstep(0.26f, 0.36f, y); cx += (0.125f - cx) * s2; cz += (-0.015f - cz) * s2;
+    float s3 = slab_smoothstep(0.36f, 0.42f, y); cx += (0.116f - cx) * s3; cz += (-0.010f - cz) * s3;
+    float s4 = slab_smoothstep(0.42f, 0.52f, y); cx += (0.096f - cx) * s4; cz += ( 0.014f - cz) * s4;
+    float s5 = slab_smoothstep(0.52f, 0.62f, y); cx += (0.092f - cx) * s5; cz += ( 0.013f - cz) * s5;
+    float s6 = slab_smoothstep(0.62f, 0.74f, y); cx += (0.086f - cx) * s6; cz += ( 0.008f - cz) * s6;
+    float s7 = slab_smoothstep(0.74f, 0.82f, y); cx += (0.080f - cx) * s7; cz += (-0.010f - cz) * s7;
     *out_abs_x = cx;
     *out_z = cz;
 }
@@ -197,7 +200,7 @@ static inline void slab_leg_center_xz_b(const SlabBodyBounds *b, float y, float 
     float leg_h = fmaxf(b->y_hip - b->y_foot, 0.25f);
     float t = slab_clampf((y - b->y_foot) / leg_h, 0.0f, 1.0f);
     *out_abs_x = b->leg_x_lo + (b->leg_x_hi - b->leg_x_lo) * t;
-    *out_z = 0.0f;
+    *out_z     = b->leg_z_lo + (b->leg_z_hi - b->leg_z_lo) * t;
 }
 
 static inline float slab_region_height_m(const SlabBodyBounds *b, int region)
@@ -522,6 +525,13 @@ static void stocking_lab_set_bounds(StockingLab *lab, float y_foot, float y_hip,
     lab->bounds.leg_x_lo = slab_clampf(leg_x_lo, 0.025f, 0.25f);
     lab->bounds.torso_r  = slab_clampf(torso_r, 0.05f, 0.35f);
     lab->bounds.use_robin_curve = use_robin_curve ? 1 : 0;
+}
+
+static void stocking_lab_set_leg_z(StockingLab *lab, float leg_z_hi, float leg_z_lo)
+{
+    if (!lab) return;
+    lab->bounds.leg_z_hi = slab_clampf(leg_z_hi, -0.15f, 0.15f);
+    lab->bounds.leg_z_lo = slab_clampf(leg_z_lo, -0.15f, 0.15f);
 }
 
 static void stocking_lab_set_scene_state(StockingLab *lab, int skirt_on,
