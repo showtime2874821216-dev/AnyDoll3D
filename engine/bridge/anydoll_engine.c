@@ -2540,7 +2540,7 @@ void anydoll_set_stocking(AnyDollEngine *e, int enabled, float r, float g, float
     e->stocking_rgb[1] = um_clampf(g, 0.0f, 1.0f);
     e->stocking_rgb[2] = um_clampf(b, 0.0f, 1.0f);
     e->stocking_denier = um_clampf(denier, 0.0f, 1.0f);
-    e->stocking_style = (style < 0) ? 0 : (style > 3 ? 3 : style);
+    e->stocking_style = (style < 0) ? 0 : (style > 7 ? 7 : style);
     e->stocking_l = um_clampf(left_lvl, 0.0f, 1.0f);
     e->stocking_r = um_clampf(right_lvl, 0.0f, 1.0f);
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {

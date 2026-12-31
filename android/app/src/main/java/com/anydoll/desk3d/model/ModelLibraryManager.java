@@ -160,7 +160,7 @@ public final class ModelLibraryManager {
         public boolean stockingOn = false;
         public int stockingColorIdx = 0;   /* 0=黑丝, 1=肉丝, 2=白丝, 3=灰丝, 4=咖啡, 5=紫丝 */
         public float stockingDenier = 0.42f;
-        public int stockingStyle = 0;      /* 0=连裤丝袜, 1=过膝蕾丝, 2=中筒竖纹, 3=菱形渔网 */
+        public int stockingStyle = 0;      /* 0=连裤丝袜2.0, 1=花边过膝, 2=中筒竖纹, 3=菱形渔网, 4=精梳纯棉, 5=天鹅绒, 6=针织堆堆袜, 7=丝绸吊带 */
         public float stockingLeft = 0.98f;
         public float stockingRight = 0.98f;
         public float outerPeel = 0.0f;

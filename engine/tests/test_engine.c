@@ -687,6 +687,55 @@ int main(void) {
         printf("  OK: v3.9.99 Full-Modality Lace Stockings + Studio Lighting + Fluid 2.0 PASSED\n");
     }
 
+    /* 9. Test v3.9.100 Pantyhose 2.0 + 8 Hosiery/Sock Materials (0..7) + Material-Aware Wet Fluid */
+    {
+        printf("[9/9] Testing v3.9.100 Pantyhose 2.0 & 8 Sock Materials (0..7) on Universal + Robin...\n");
+        assert(anydoll_load_demo(e, err, sizeof err) == 0);
+        for (int st_i = 0; st_i < 8; st_i++) {
+            float lvl = (st_i == 0 || st_i == 5) ? 0.98f : (st_i == 4 ? 0.44f : (st_i == 6 ? 0.38f : 0.72f));
+            anydoll_set_stocking(e, 1, 0.95f, 0.96f, 0.98f, 0.85f, st_i, lvl, lvl);
+            float out8[8] = {0};
+            anydoll_get_stocking(e, out8);
+            assert(out8[0] > 0.5f && fabsf(out8[5] - (float)st_i) < 1e-4f);
+            assert(fabsf(out8[6] - lvl) < 1e-4f && fabsf(out8[7] - lvl) < 1e-4f);
+        }
+        /* Clamp safety checks */
+        anydoll_set_stocking(e, 1, 0.1f, 0.1f, 0.1f, 0.4f, 12, 0.9f, 0.9f);
+        float cl8[8] = {0};
+        anydoll_get_stocking(e, cl8);
+        assert(fabsf(cl8[5] - 7.0f) < 1e-4f);
+        anydoll_set_stocking(e, 1, 0.1f, 0.1f, 0.1f, 0.4f, -3, 0.9f, 0.9f);
+        anydoll_get_stocking(e, cl8);
+        assert(fabsf(cl8[5] - 0.0f) < 1e-4f);
+
+        /* Wet combed cotton (style 4, high absorption 2.2) stepping on Universal */
+        anydoll_set_stocking(e, 1, 0.95f, 0.96f, 0.98f, 0.88f, 4, 0.46f, 0.46f);
+        anydoll_set_stocking_liquid(e, 5.0f, 0.035f, 1.15f, 1.0f, 2.20f, 0.0f, 0.88f, 0.94f, 0.99f, 0.08f);
+        anydoll_stocking_splash_demo(e);
+        for (int f = 0; f < 25; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        assert(anydoll_stocking_wet_ml(e) > 0.15f);
+        anydoll_stocking_dry_all(e);
+
+        if (chk) {
+            assert(anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) == 0);
+            for (int st_i = 0; st_i < 8; st_i++) {
+                float lvl = (st_i == 0 || st_i == 5) ? 0.98f : (st_i == 6 ? 0.38f : 0.72f);
+                anydoll_set_stocking(e, 1, 0.12f, 0.11f, 0.14f, 0.45f, st_i, lvl, lvl);
+                float out8[8] = {0};
+                anydoll_get_stocking(e, out8);
+                assert(fabsf(out8[5] - (float)st_i) < 1e-4f);
+            }
+            /* Wet knit slouch sock (style 6, absorption 2.35) stepping on real Robin */
+            anydoll_set_stocking(e, 1, 0.94f, 0.94f, 0.95f, 0.92f, 6, 0.38f, 0.38f);
+            anydoll_set_stocking_liquid(e, 4.8f, 0.036f, 1.25f, 1.0f, 2.35f, 0.0f, 0.88f, 0.94f, 0.99f, 0.08f);
+            anydoll_stocking_splash_demo(e);
+            for (int f = 0; f < 25; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            assert(anydoll_stocking_wet_ml(e) > 0.15f);
+            anydoll_stocking_dry_all(e);
+        }
+        printf("  OK: v3.9.100 Pantyhose 2.0 & 8 Sock Materials (0..7) + Wet Cotton/Slouch PASSED\n");
+    }
+
     anydoll_destroy(e);
     printf("ALL C11 ENGINE TESTS PASSED!\n");
     return 0;

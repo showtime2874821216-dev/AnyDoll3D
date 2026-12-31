@@ -1070,19 +1070,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 addBottomMargin(sheetBody, row, dp(5));
             }
         } else if (activeSheet == SHEET_STOCKING) {
-            sheetTitle.setText("💧 流体 2.0 · 🧦 蕾丝丝袜");
+            sheetTitle.setText("💧 流体 2.0 · 🧦 全系袜材工坊");
 
             /* ================= Card 0: One-Tap Studio Scene Presets ================= */
             LinearLayout sceneCard = StudioUiKit.sectionCard(this,
                     "✨ 一键情景预设",
-                    "快速组合全模态丝袜花边、流体 2.0 拉丝、表情与棚拍光效");
+                    "快速组合连裤丝袜 2.0、纯棉湿袜、蕾丝花边、流体拉丝与棚拍光效");
             HorizontalScrollView scHs = new HorizontalScrollView(this);
             scHs.setHorizontalScrollBarEnabled(false);
             LinearLayout scRow = new LinearLayout(this);
             scRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] scNames = { "🌧 雨后湿润", "🌸 蕾丝过膝", "💧 微醺张口", "✨ 棚拍特写", "↺ 还原默认" };
+            String[] scNames = { "🌧 雨后湿润", "🌸 蕾丝过膝", "🖤 连裤丝袜", "🧦 学院湿棉袜", "💧 微醺张口", "✨ 棚拍特写", "↺ 还原默认" };
             int[] scAcc = { StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_ROSE, StudioUiKit.ACCENT_ROSE,
-                    StudioUiKit.ACCENT_AMBER, StudioUiKit.ACCENT_MINT };
+                    StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_ROSE, StudioUiKit.ACCENT_AMBER, StudioUiKit.ACCENT_MINT };
             for (int si = 0; si < scNames.length; si++) {
                 final int preset = si;
                 TextView scBtn = StudioUiKit.chip(this, scNames[si], false, scAcc[si]);
@@ -1346,28 +1346,68 @@ public final class MainActivity extends Activity implements SensorEventListener 
             cHs.addView(cRow);
             addBottomMargin(stockCard, cHs, dp(8));
 
-            /* 4 Weave Styles */
+            /* 8 Hosiery & Sock Material Styles (Pantyhose 2.0, Floral Lace, Ribbed, Fishnet, Combed Cotton, Velvet, Knit Slouch, Silk Garter) */
             HorizontalScrollView sHs = new HorizontalScrollView(this);
             sHs.setHorizontalScrollBarEnabled(false);
             LinearLayout sRow = new LinearLayout(this);
             sRow.setOrientation(LinearLayout.HORIZONTAL);
-            String[] sNames = {"连裤丝袜", "过膝蕾丝", "中筒竖纹", "菱形渔网"};
+            String[] sNames = {
+                    "连裤丝袜", "🌸 花边过膝", "中筒竖纹", "菱形渔网",
+                    "🧦 精梳纯棉", "✨ 天鹅绒", "🎀 针织堆堆袜", "💃 丝绸吊带"
+            };
             for (int si = 0; si < sNames.length; si++) {
                 final int sIdx = si;
-                TextView sc = StudioUiKit.chip(this, sNames[si], options.stockingStyle == si, StudioUiKit.ACCENT_ROSE);
+                final String sLabel = sNames[si];
+                TextView sc = StudioUiKit.chip(this, sLabel, options.stockingStyle == si, StudioUiKit.ACCENT_ROSE);
                 sc.setOnClickListener(v -> {
                     options.stockingOn = true;
                     options.stockingStyle = sIdx;
-                    if (sIdx == 1 && options.stockingLeft > 0.80f) {
-                        options.stockingLeft = 0.74f;
-                        options.stockingRight = 0.74f;
-                    } else if (sIdx == 2 && options.stockingLeft > 0.56f) {
+                    if (sIdx == 0) {
+                        options.stockingLeft = 0.98f;
+                        options.stockingRight = 0.98f;
+                        options.liquidAbsorption = 1.00f;
+                    } else if (sIdx == 1) {
+                        if (options.stockingLeft > 0.80f) {
+                            options.stockingLeft = 0.74f;
+                            options.stockingRight = 0.74f;
+                        }
+                        options.liquidAbsorption = 1.00f;
+                    } else if (sIdx == 2) {
+                        if (options.stockingLeft > 0.56f) {
+                            options.stockingLeft = 0.46f;
+                            options.stockingRight = 0.46f;
+                        }
+                        options.liquidAbsorption = 1.05f;
+                    } else if (sIdx == 3) {
+                        if (options.stockingLeft > 0.82f) {
+                            options.stockingLeft = 0.75f;
+                            options.stockingRight = 0.75f;
+                        }
+                        options.liquidAbsorption = 0.80f;
+                    } else if (sIdx == 4) {
                         options.stockingLeft = 0.44f;
                         options.stockingRight = 0.44f;
+                        options.stockingDenier = 0.88f;
+                        options.liquidAbsorption = 2.15f;
+                    } else if (sIdx == 5) {
+                        options.stockingLeft = 0.98f;
+                        options.stockingRight = 0.98f;
+                        options.stockingDenier = 0.72f;
+                        options.liquidAbsorption = 1.45f;
+                    } else if (sIdx == 6) {
+                        options.stockingLeft = 0.38f;
+                        options.stockingRight = 0.38f;
+                        options.stockingDenier = 0.92f;
+                        options.liquidAbsorption = 2.35f;
+                    } else if (sIdx == 7) {
+                        options.stockingLeft = 0.72f;
+                        options.stockingRight = 0.72f;
+                        options.stockingDenier = 0.34f;
+                        options.liquidAbsorption = 0.90f;
                     }
                     syncStockingToEngine(true);
                     refreshSheetContent();
-                    showFeedback("🧦 已切换款式：" + sNames[sIdx]);
+                    showFeedback("🧦 已切换材质款式：" + sLabel);
                 });
                 addRightMargin(sRow, sc, dp(5));
             }
@@ -2740,6 +2780,53 @@ public final class MainActivity extends Activity implements SensorEventListener 
             refreshSheetContent();
             showFeedback("🌸 已切换「蕾丝过膝」情景（扇贝波浪刺绣花边袜口）");
         } else if (preset == 2) {
+            /* 🖤 连裤丝袜 2.0 */
+            options.stockingOn = true;
+            options.stockingColorIdx = 0;
+            options.stockingStyle = 0;
+            options.stockingDenier = 0.36f;
+            options.stockingLeft = 0.98f;
+            options.stockingRight = 0.98f;
+            options.liquidAbsorption = 1.00f;
+            options.liquidRain = false;
+            options.lightAzim = 34f;
+            options.lightElev = 28f;
+            options.lightTemp = 0.12f;
+            options.bloomStrength = 0.24f;
+            options.dofStrength = 0.20f;
+            syncStockingToEngine(false);
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("🖤 已切换「连裤丝袜 2.0」（高弹罗纹腰头 + 提臀三角档 + 纵缝）");
+        } else if (preset == 3) {
+            /* 🧦 学院湿棉袜 */
+            options.stockingOn = true;
+            options.stockingColorIdx = 2; /* pure white cotton with navy academy stripes */
+            options.stockingStyle = 4;
+            options.stockingDenier = 0.88f;
+            options.stockingLeft = 0.46f;
+            options.stockingRight = 0.46f;
+            options.liquidPresetIdx = 0;
+            options.liquidOpacity = 0.08f;
+            options.liquidViscosity = 1.15f;
+            options.liquidAbsorption = 2.20f;
+            options.liquidEvaporation = 0.0f;
+            options.liquidRain = false;
+            options.lightAzim = 28f;
+            options.lightElev = 34f;
+            options.lightTemp = 0.08f;
+            options.bloomStrength = 0.22f;
+            options.dofStrength = 0.18f;
+            syncStockingToEngine(false);
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            renderer.stockingSplashDemo();
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("🧦 已切换「学院湿棉袜」（双杠罗纹精梳纯棉 + 亲水暗斑浸润）");
+        } else if (preset == 4) {
             /* 💧 微醺张口 */
             renderer.setManualExpr(8, 0.58f);  /* UNI_E_AA open mouth */
             renderer.setManualExpr(25, 0.36f); /* UNI_E_EYE_HALF_CLOSE */
@@ -2761,7 +2848,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             ModelLibraryManager.saveOptions(this, options);
             refreshSheetContent();
             showFeedback("💧 已切换「微醺张口」特写（张口黏稠拉丝 + 暖金柔光）");
-        } else if (preset == 3) {
+        } else if (preset == 5) {
             /* ✨ 棚拍特写 */
             options.lightAzim = 52f;
             options.lightElev = 24f;

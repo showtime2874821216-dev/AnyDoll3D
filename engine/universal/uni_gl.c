@@ -863,7 +863,7 @@ void uni_gl_set_stocking(UniGL *g, int enabled, float r, float g_col, float b,
     g->stock_rgb[2] = um_clampf(b, 0.0f, 1.0f);
     g->stock_denier = um_clampf(denier, 0.0f, 1.0f);
     int st_clean = style % 10;
-    g->stock_style = st_clean < 0 ? 0 : (st_clean > 3 ? 3 : st_clean);
+    g->stock_style = st_clean < 0 ? 0 : (st_clean > 7 ? 7 : st_clean);
     g->stock_l = um_clampf(left_lvl, 0.0f, 1.0f);
     g->stock_r = um_clampf(right_lvl, 0.0f, 1.0f);
 }
