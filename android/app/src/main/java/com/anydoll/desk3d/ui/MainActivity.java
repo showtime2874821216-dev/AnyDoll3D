@@ -1590,15 +1590,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int[] tAccs = { StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_AMBER, StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_ROSE };
             for (int ti = 0; ti < tLabels.length; ti++) {
                 final float tv = tVals[ti];
+                final String tLbl = tLabels[ti];
                 boolean active = Math.abs(options.lightTemp - tv) < 0.15f;
-                TextView tb = StudioUiKit.chip(this, tLabels[ti], active, tAccs[ti]);
+                TextView tb = StudioUiKit.chip(this, tLbl, active, tAccs[ti]);
                 tb.setOnClickListener(v -> {
                     options.lightTemp = tv;
                     renderer.setStudioLighting(options.lightAzim, options.lightElev,
                             options.lightTemp, options.bloomStrength, options.dofStrength);
                     ModelLibraryManager.saveOptions(this, options);
                     refreshSheetContent();
-                    showFeedback("💡 色温风格：" + tLabels[ti]);
+                    showFeedback("💡 色温风格：" + tLbl);
                 });
                 LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 if (ti < tLabels.length - 1) tlp.rightMargin = dp(5);
