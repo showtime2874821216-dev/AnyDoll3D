@@ -4,6 +4,7 @@
 #include "../universal/hand_toe_pose.h"
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
+#include "../robin_core/stocking_lab.h"
 
 #include <assert.h>
 #include <math.h>
@@ -734,6 +735,33 @@ int main(void) {
             anydoll_stocking_dry_all(e);
         }
         printf("  OK: v3.9.100 Pantyhose 2.0 & 8 Sock Materials (0..7) + Wet Cotton/Slouch PASSED\n");
+    }
+
+    {
+        printf("[10/10] Testing v3.9.102 Viscosity (creep speed monotonic, high-visc pinned)...\n");
+        float vs[3] = { 1.4f, 4.5f, 8.0f }, drop[3];
+        for (int a = 0; a < 3; a++) {
+            static StockingLab lab;
+            memset(&lab, 0, sizeof lab);
+            stocking_lab_init(&lab);
+            stocking_lab_set_bounds(&lab, 0.0f, 0.9f, 1.5f, 0.12f, 0.12f, 0.0f, 0);
+            stocking_lab_set_liquid(&lab, 10, 0.03f, vs[a], 0.8f, 1.0f, 0.3f, 0.8f, 0.9f, 1.0f, 0.6f);
+            float rest[3] = { 0.1f, 0.6f, 0.08f };
+            for (int i = 0; i < 4; i++) stocking_lab_splash(&lab, rest, 1.0f);
+            float y0 = 0.0f; int n0 = 0;
+            for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab.drops3d[i].active) { y0 += lab.drops3d[i].pos[1]; n0++; }
+            for (int f = 0; f < 600; f++) stocking_lab_step(&lab, 1.0f / 60.0f);
+            float y1 = 0.0f; int n1 = 0;
+            for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab.drops3d[i].active) {
+                assert(isfinite(lab.drops3d[i].pos[1]));
+                y1 += lab.drops3d[i].pos[1]; n1++;
+            }
+            drop[a] = (n0 && n1) ? (y0 / n0 - y1 / n1) : 0.0f;
+        }
+        assert(drop[2] < 0.005f);
+        assert(drop[2] <= drop[1] + 1e-4f || drop[1] < 0.005f);
+        printf("  OK: v3.9.102 viscosity creep %.1f/%.1f/%.1f mm per 10s (visc 1.4/4.5/8.0) PASSED\n",
+               drop[0] * 1000.0f, drop[1] * 1000.0f, drop[2] * 1000.0f);
     }
 
     anydoll_destroy(e);

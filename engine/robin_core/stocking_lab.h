@@ -1035,9 +1035,9 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                 }
                 uint8_t dlayer = (reg < 2) ? 0 : ((rp[1] > lab->bounds.y_hip + (lab->bounds.y_top - lab->bounds.y_hip) * 0.56f) ? 2 : 1);
                 slab_spawn_drop3d(lab, dlayer, rp, rn, m_r * 1.15f, NULL, m_r < 5.5f ? 1 : 0);
-                rp[1] += 0.18f + slab_randf(lab) * 0.22f;
+                rp[1] += 0.06f + slab_randf(lab) * 0.06f; /* short impact streak: never floats away from the surface */
                 float rv[3] = { (slab_randf(lab) - 0.5f) * 0.06f, -1.65f - slab_randf(lab) * 0.55f, (slab_randf(lab) - 0.5f) * 0.06f };
-                slab_spawn_air_drop(lab, 2, rp, rv, 0.0020f, 0.22f);
+                slab_spawn_air_drop(lab, 2, rp, rv, 0.0020f, 0.07f);
                 lab->active = 1;
                 changed = 1;
             }

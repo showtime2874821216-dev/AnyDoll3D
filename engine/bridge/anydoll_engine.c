@@ -772,6 +772,21 @@ static void sync_fluid_scene_state(AnyDollEngine *e) {
         mouth_pos[0] = 0.0f;
         mouth_pos[1] = hy - 0.055f;
         mouth_pos[2] = 0.095f;
+        /* v3.9.102: follow the posed head bone (tilt/turn/translation) instead of a fixed rest point.
+         * head_y = head-bone rest Y + 0.08, so the mouth sits at local (0, 0.025, 0.095). */
+        int hbi = e->uni_model.human_bone[UNI_H_HEAD];
+        if (e->uni_anim.bone_world && hbi >= 0 && (uint32_t)hbi < e->uni_model.n_bones &&
+            e->uni_model.head_y > 0.1f) {
+            const float *M = e->uni_anim.bone_world + (size_t)hbi * 16;
+            const float lp[3] = { 0.0f, 0.025f, 0.095f };
+            float wx = M[0]*lp[0] + M[4]*lp[1] + M[8]*lp[2]  + M[12];
+            float wy = M[1]*lp[0] + M[5]*lp[1] + M[9]*lp[2]  + M[13];
+            float wz = M[2]*lp[0] + M[6]*lp[1] + M[10]*lp[2] + M[14];
+            if (isfinite(wx) && isfinite(wy) && isfinite(wz) &&
+                fabsf(wy - mouth_pos[1]) < 0.6f) {
+                mouth_pos[0] = wx; mouth_pos[1] = wy; mouth_pos[2] = wz;
+            }
+        }
     }
     stocking_lab_set_scene_state(&e->stocking_lab, skirt_on, mouth_open, mouth_pos);
     /* Fluid 2.0: Bone-bound pose-coupled gravity vector for Torso, Head, L Thigh, R Thigh */
