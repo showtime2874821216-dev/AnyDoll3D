@@ -545,19 +545,22 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (gizmoOverlay == null) return;
         gizmoOverlay.setNodeLayer(layer);
         if (nodeLayerBodyBtn != null) {
-            boolean b = (layer == PoseGizmoOverlay.NODE_LAYER_BODY);
-            nodeLayerBodyBtn.setBackground(pillBg(b ? 0xFF0EA5E9 : 0xFF1C2942, b ? 0xFFFFFFFF : 0x00000000, dp(12)));
-            nodeLayerBodyBtn.setTextColor(b ? 0xFFFFFFFF : 0xFFB8CCE8);
+            StudioUiKit.styleChip(this, nodeLayerBodyBtn, layer == PoseGizmoOverlay.NODE_LAYER_BODY, StudioUiKit.ACCENT_CYAN);
         }
         if (nodeLayerFingerBtn != null) {
-            boolean f = (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS);
-            nodeLayerFingerBtn.setBackground(pillBg(f ? 0xFF0EA5E9 : 0xFF1C2942, f ? 0xFFFFFFFF : 0x00000000, dp(12)));
-            nodeLayerFingerBtn.setTextColor(f ? 0xFFFFFFFF : 0xFFB8CCE8);
+            StudioUiKit.styleChip(this, nodeLayerFingerBtn, layer == PoseGizmoOverlay.NODE_LAYER_FINGERS, StudioUiKit.ACCENT_CYAN);
         }
         if (nodeLayerToeBtn != null) {
-            boolean t = (layer == PoseGizmoOverlay.NODE_LAYER_TOES);
-            nodeLayerToeBtn.setBackground(pillBg(t ? 0xFF0EA5E9 : 0xFF1C2942, t ? 0xFFFFFFFF : 0x00000000, dp(12)));
-            nodeLayerToeBtn.setTextColor(t ? 0xFFFFFFFF : 0xFFB8CCE8);
+            StudioUiKit.styleChip(this, nodeLayerToeBtn, layer == PoseGizmoOverlay.NODE_LAYER_TOES, StudioUiKit.ACCENT_CYAN);
+        }
+        if (openDetailTab && renderer != null) {
+            if (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
+                renderer.setCamera(0.0f, 0.02f, 0.56f, 0.0f, 0.04f);
+                showFeedback("📷 镜头已自动聚焦手部节点特写");
+            } else if (layer == PoseGizmoOverlay.NODE_LAYER_TOES) {
+                renderer.setCamera(0.0f, -0.18f, 0.72f, 0.0f, -0.52f);
+                showFeedback("📷 镜头已自动聚焦足部与脚趾特写");
+            }
         }
         refreshPoseOverlayAll();
         if (layer == PoseGizmoOverlay.NODE_LAYER_FINGERS) {
@@ -1014,16 +1017,19 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(10), dp(8), dp(10), dp(8));
-                row.setBackground(pillBg(vis ? 0xFF131D33 : 0xFF241626, vis ? 0x3366C2FF : 0x55FF6B81, dp(11)));
+                row.setPadding(dp(11), dp(8), dp(11), dp(8));
+                row.setBackground(StudioUiKit.glassRect(this,
+                        vis ? StudioUiKit.GLASS_CARD : 0xA624131E,
+                        vis ? StudioUiKit.HAIRLINE : StudioUiKit.ACCENT_ROSE_LINE, 12));
 
                 TextView tv = new TextView(this);
                 tv.setText((i + 1) + ". " + (pname.isEmpty() ? ("Material_" + i) : pname));
-                tv.setTextColor(vis ? 0xFFFFFFFF : 0xFF9A8CA0);
+                tv.setTextColor(vis ? StudioUiKit.TEXT_PRIMARY : StudioUiKit.TEXT_SECONDARY);
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-                TextView sw = makeChip(vis ? "显示中" : "已隐藏", vis ? 0xFF0FA968 : 0xFF6B213A, 0xFFFFFFFF);
+                TextView sw = StudioUiKit.chip(this, vis ? "显示中" : "已隐藏", vis,
+                        vis ? StudioUiKit.ACCENT_MINT : StudioUiKit.ACCENT_ROSE);
                 sw.setOnClickListener(v -> {
                     boolean nextVis = !vis;
                     renderer.setPartVisible(pi, nextVis);
@@ -1064,12 +1070,33 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 addBottomMargin(sheetBody, row, dp(5));
             }
         } else if (activeSheet == SHEET_STOCKING) {
-            sheetTitle.setText("💧 流体 · 🧦 丝袜 实验室");
+            sheetTitle.setText("💧 流体 2.0 · 🧦 蕾丝丝袜");
+
+            /* ================= Card 0: One-Tap Studio Scene Presets ================= */
+            LinearLayout sceneCard = StudioUiKit.sectionCard(this,
+                    "✨ 一键情景预设",
+                    "快速组合全模态丝袜花边、流体 2.0 拉丝、表情与棚拍光效");
+            HorizontalScrollView scHs = new HorizontalScrollView(this);
+            scHs.setHorizontalScrollBarEnabled(false);
+            LinearLayout scRow = new LinearLayout(this);
+            scRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] scNames = { "🌧 雨后湿润", "🌸 蕾丝过膝", "💧 微醺张口", "✨ 棚拍特写", "↺ 还原默认" };
+            int[] scAcc = { StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_ROSE, StudioUiKit.ACCENT_ROSE,
+                    StudioUiKit.ACCENT_AMBER, StudioUiKit.ACCENT_MINT };
+            for (int si = 0; si < scNames.length; si++) {
+                final int preset = si;
+                TextView scBtn = StudioUiKit.chip(this, scNames[si], false, scAcc[si]);
+                scBtn.setOnClickListener(v -> applyOneTapScenePreset(preset));
+                addRightMargin(scRow, scBtn, dp(6));
+            }
+            scHs.addView(scRow);
+            sceneCard.addView(scHs);
+            addBottomMargin(sheetBody, sceneCard, dp(10));
 
             /* ================= Card 1: 3D Physical Fluid Lab ================= */
             LinearLayout fluidCard = StudioUiKit.sectionCard(this,
-                    "💧 物理流体实验室",
-                    "全模型无缝覆盖 · 3D 解析水珠 · 裙摆表层导流 · 面部与张口湿润");
+                    "💧 物理流体 2.0 实验室",
+                    "陀螺仪重力 · 骨骼绑定跟随 · 3D 解析水珠与张口/裙边黏稠拉丝");
 
             HorizontalScrollView wHs = new HorizontalScrollView(this);
             wHs.setHorizontalScrollBarEnabled(false);
@@ -1195,10 +1222,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     () -> syncStockingToEngine(true));
             addBottomMargin(sheetBody, fluidCard, dp(10));
 
-            /* ================= Card 2: Optical Stocking & Tear Lab ================= */
+            /* ================= Card 2: Optical Stocking & Lace Cuff Lab ================= */
             LinearLayout stockCard = StudioUiKit.sectionCard(this,
-                    "🧦 光学丝袜与撕裂工坊",
-                    "微距编织法线 · 掠射增厚 · 弹性拉扯与实时脱丝");
+                    "🧦 全模态光学丝袜与蕾丝花边",
+                    "知更鸟 / VRM / PMX / Demo 通用 · 扇贝波浪花边袜口 · 弹性拉扯与撕裂");
 
             LinearLayout topRow = new LinearLayout(this);
             topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1551,6 +1578,71 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     },
                     () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
             addBottomMargin(sheetBody, qCard, dp(8));
+
+            /* Card 4: Studio 360 Lighting, Color Temp, Soft Anime Bloom & Studio DOF */
+            LinearLayout lightCard = StudioUiKit.sectionCard(this,
+                    "💡 摄影棚主光 · 辉光 · 景深",
+                    "360° 实时主光方向 · 柔和二次元 Bloom · 棚拍人像景深虚化");
+            LinearLayout tempRow = new LinearLayout(this);
+            tempRow.setOrientation(LinearLayout.HORIZONTAL);
+            String[] tLabels = { "☀ 日光", "🌅 暖金", "❄ 冰蓝", "⚡ 霓虹" };
+            float[] tVals = { 0.0f, 0.72f, -0.72f, 2.0f };
+            int[] tAccs = { StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_AMBER, StudioUiKit.ACCENT_CYAN, StudioUiKit.ACCENT_ROSE };
+            for (int ti = 0; ti < tLabels.length; ti++) {
+                final float tv = tVals[ti];
+                boolean active = Math.abs(options.lightTemp - tv) < 0.15f;
+                TextView tb = StudioUiKit.chip(this, tLabels[ti], active, tAccs[ti]);
+                tb.setOnClickListener(v -> {
+                    options.lightTemp = tv;
+                    renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                            options.lightTemp, options.bloomStrength, options.dofStrength);
+                    ModelLibraryManager.saveOptions(this, options);
+                    refreshSheetContent();
+                    showFeedback("💡 色温风格：" + tLabels[ti]);
+                });
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (ti < tLabels.length - 1) tlp.rightMargin = dp(5);
+                tempRow.addView(tb, tlp);
+            }
+            addBottomMargin(lightCard, tempRow, dp(8));
+
+            StudioUiKit.addStudioSlider(this, lightCard, "主光水平方位 (360°)", 360,
+                    Math.round(options.lightAzim + 180f), StudioUiKit.ACCENT_AMBER,
+                    p -> (p - 180) + "°",
+                    p -> {
+                        options.lightAzim = p - 180f;
+                        renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                                options.lightTemp, options.bloomStrength, options.dofStrength);
+                    },
+                    () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
+            StudioUiKit.addStudioSlider(this, lightCard, "主光仰角（顶光 ↔ 侧逆光）", 95,
+                    Math.round(options.lightElev + 15f), StudioUiKit.ACCENT_AMBER,
+                    p -> (p - 15) + "°",
+                    p -> {
+                        options.lightElev = p - 15f;
+                        renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                                options.lightTemp, options.bloomStrength, options.dofStrength);
+                    },
+                    () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
+            StudioUiKit.addStudioSlider(this, lightCard, "柔和二次元辉光 (Anime Bloom)", 100,
+                    Math.round(options.bloomStrength * 100f), StudioUiKit.ACCENT_ROSE,
+                    p -> p + "%",
+                    p -> {
+                        options.bloomStrength = p / 100f;
+                        renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                                options.lightTemp, options.bloomStrength, options.dofStrength);
+                    },
+                    () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
+            StudioUiKit.addStudioSlider(this, lightCard, "棚拍浅景深虚化 (Studio DOF)", 100,
+                    Math.round(options.dofStrength * 100f), StudioUiKit.ACCENT_CYAN,
+                    p -> p + "%",
+                    p -> {
+                        options.dofStrength = p / 100f;
+                        renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                                options.lightTemp, options.bloomStrength, options.dofStrength);
+                    },
+                    () -> ModelLibraryManager.saveOptions(MainActivity.this, options));
+            addBottomMargin(sheetBody, lightCard, dp(8));
 
             /* Toggle chips grid */
             addSettingToggleRow(
@@ -2599,13 +2691,116 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
     }
 
+    private void applyOneTapScenePreset(int preset) {
+        if (renderer == null) return;
+        if (preset == 0) {
+            /* 🌧 雨后湿润 */
+            options.stockingOn = true;
+            options.stockingColorIdx = 0;
+            options.stockingStyle = 1;
+            options.stockingDenier = 0.34f;
+            options.stockingLeft = 0.75f;
+            options.stockingRight = 0.75f;
+            options.liquidPresetIdx = 0;
+            options.liquidOpacity = 0.08f;
+            options.liquidViscosity = 1.35f;
+            options.liquidEvaporation = 0.0f;
+            options.liquidRain = true;
+            options.lightAzim = -36f;
+            options.lightElev = 42f;
+            options.lightTemp = -0.45f;
+            options.bloomStrength = 0.30f;
+            options.dofStrength = 0.22f;
+            syncStockingToEngine(false);
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            renderer.stockingSplashDemo();
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("🌧 已切换「雨后湿润」情景（细雨 + 冰蓝棚光 + 蕾丝湿丝）");
+        } else if (preset == 1) {
+            /* 🌸 蕾丝过膝 */
+            options.stockingOn = true;
+            options.stockingColorIdx = 0;
+            options.stockingStyle = 1;
+            options.stockingDenier = 0.38f;
+            options.stockingLeft = 0.75f;
+            options.stockingRight = 0.75f;
+            options.liquidRain = false;
+            options.lightAzim = 32f;
+            options.lightElev = 30f;
+            options.lightTemp = 0.18f;
+            options.bloomStrength = 0.24f;
+            options.dofStrength = 0.18f;
+            syncStockingToEngine(false);
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("🌸 已切换「蕾丝过膝」情景（扇贝波浪刺绣花边袜口）");
+        } else if (preset == 2) {
+            /* 💧 微醺张口 */
+            renderer.setManualExpr(8, 0.58f);  /* UNI_E_AA open mouth */
+            renderer.setManualExpr(25, 0.36f); /* UNI_E_EYE_HALF_CLOSE */
+            options.liquidPresetIdx = 1;
+            options.liquidOpacity = 0.88f;
+            options.liquidViscosity = 2.8f;
+            options.liquidEvaporation = 0.0f;
+            options.liquidRain = false;
+            options.lightAzim = 24f;
+            options.lightElev = 26f;
+            options.lightTemp = 0.48f;
+            options.bloomStrength = 0.36f;
+            options.dofStrength = 0.38f;
+            syncStockingToEngine(false);
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            renderer.preset(2);
+            renderer.stockingSplashAt(0.50f, 0.36f);
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("💧 已切换「微醺张口」特写（张口黏稠拉丝 + 暖金柔光）");
+        } else if (preset == 3) {
+            /* ✨ 棚拍特写 */
+            options.lightAzim = 52f;
+            options.lightElev = 24f;
+            options.lightTemp = 0.38f;
+            options.bloomStrength = 0.44f;
+            options.dofStrength = 0.48f;
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            renderer.preset(1);
+            ModelLibraryManager.saveOptions(this, options);
+            refreshSheetContent();
+            showFeedback("✨ 已切换「棚拍特写」黄金侧光 + 二次元辉光 + 浅景深");
+        } else {
+            /* ↺ 还原默认 */
+            options.liquidRain = false;
+            options.liquidSlowMo = false;
+            options.liquidEvaporation = 0.45f;
+            options.lightAzim = 28f;
+            options.lightElev = 32f;
+            options.lightTemp = 0.0f;
+            options.bloomStrength = 0.18f;
+            options.dofStrength = 0.0f;
+            renderer.stockingDryAll();
+            renderer.resetManualExpr();
+            renderer.setStudioLighting(options.lightAzim, options.lightElev,
+                    options.lightTemp, options.bloomStrength, options.dofStrength);
+            renderer.preset(0);
+            syncStockingToEngine(true);
+            refreshSheetContent();
+            showFeedback("↺ 已还原默认日光棚拍与干燥状态");
+        }
+    }
+
     /* ==================== v3.9.88 Custom Looping Keyframe Animation Studio ==================== */
 
     private LinearLayout buildAnimStudioBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
         bar.setPadding(dp(10), dp(8), dp(10), dp(8));
-        bar.setBackground(pillBg(0xE20B1326, 0x7738BDF8, dp(16)));
+        bar.setBackground(StudioUiKit.glassRect(this, StudioUiKit.GLASS_BAR, StudioUiKit.HAIRLINE, 16));
 
         /* Top transport & parameter row */
         LinearLayout top = new LinearLayout(this);

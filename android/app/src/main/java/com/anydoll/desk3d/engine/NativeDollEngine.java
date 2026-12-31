@@ -259,6 +259,16 @@ public final class NativeDollEngine {
         if (handle != 0L) nativeSetQuality(handle, level, sharpen);
     }
 
+    public synchronized void setStudioLighting(float azimDeg, float elevDeg, float temp, float bloom, float dof) {
+        if (handle != 0L) nativeSetStudioLighting(handle, azimDeg, elevDeg, temp, bloom, dof);
+    }
+
+    public synchronized float[] getStudioLighting() {
+        if (handle == 0L) return new float[]{28f, 32f, 0f, 0.18f, 0f};
+        float[] st = nativeGetStudioLighting(handle);
+        return (st != null && st.length == 5) ? st : new float[]{28f, 32f, 0f, 0.18f, 0f};
+    }
+
     public synchronized void setGyro(float gx, float gy) {
         if (handle != 0L) nativeSetGyro(handle, gx, gy);
     }
@@ -915,6 +925,9 @@ public final class NativeDollEngine {
     private static native float[] nativeGetToeState(long h, int side);
     private static native void nativeResetToe(long h, int side);
     private static native void nativeMirrorPose(long h, int scopeMask);
+    private static native void nativeSetStudioLighting(long h, float azimDeg, float elevDeg,
+                                                       float temp, float bloom, float dof);
+    private static native float[] nativeGetStudioLighting(long h);
     private static native int nativeMode(long h);
     private static native String nativeSummary(long h);
 }

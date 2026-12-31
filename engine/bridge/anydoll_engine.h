@@ -178,8 +178,11 @@ void  anydoll_reset_toe(AnyDollEngine *e, int side);
 #define ANYDOLL_MIRROR_ALL   15
 void  anydoll_mirror_pose(AnyDollEngine *e, int scope_mask);
 
-/* Quality, Sensors & Options */
+/* Quality, Sensors, Studio Lighting & Options */
 void anydoll_set_quality(AnyDollEngine *e, int quality_level, float sharpen);
+void anydoll_set_studio_lighting(AnyDollEngine *e, float azim_deg, float elev_deg,
+                                 float temp, float bloom, float dof);
+void anydoll_get_studio_lighting(const AnyDollEngine *e, float out5[5]);
 void anydoll_set_gyro(AnyDollEngine *e, float gx, float gy);
 void anydoll_set_look(AnyDollEngine *e, float yaw_rad, float pitch_rad);
 void anydoll_set_options(AnyDollEngine *e, int bg_theme, int show_floor, int show_outline,

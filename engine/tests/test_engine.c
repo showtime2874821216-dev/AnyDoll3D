@@ -635,6 +635,58 @@ int main(void) {
         printf("  OK: v3.9.98 Unrestricted 360° Camera + 7 Presets + 3D Fluid PASSED\n");
     }
 
+    /* 8. Test v3.9.99 Full-Modality Scalloped Lace Stockings, Studio Lighting/Bloom/DOF & Fluid 2.0 */
+    {
+        printf("[8/8] Testing v3.9.99 Full-Modality Lace Stockings, Studio Lighting & Fluid 2.0...\n");
+        /* 8a. Universal Demo full-modality stockings + scalloped lace cuff + studio lighting/post-FX */
+        assert(anydoll_load_demo(e, err, sizeof err) == 0);
+        anydoll_set_stocking(e, 1, 0.08f, 0.07f, 0.09f, 0.38f, 1, 0.75f, 0.75f);
+        float st[8] = {0};
+        anydoll_get_stocking(e, st);
+        assert(st[0] > 0.5f && fabsf(st[4] - 0.38f) < 1e-4f && fabsf(st[5] - 1.0f) < 1e-4f);
+        assert(fabsf(st[6] - 0.75f) < 1e-4f && fabsf(st[7] - 0.75f) < 1e-4f);
+
+        anydoll_set_studio_lighting(e, -45.0f, 38.0f, 0.72f, 0.44f, 0.35f);
+        float lt[5] = {0};
+        anydoll_get_studio_lighting(e, lt);
+        assert(fabsf(lt[0] + 45.0f) < 1e-4f && fabsf(lt[1] - 38.0f) < 1e-4f);
+        assert(fabsf(lt[2] - 0.72f) < 1e-4f && fabsf(lt[3] - 0.44f) < 1e-4f && fabsf(lt[4] - 0.35f) < 1e-4f);
+        /* Neon mode sentinel (>1.5 -> 2.0) */
+        anydoll_set_studio_lighting(e, 135.0f, 22.0f, 2.0f, 0.65f, 0.50f);
+        anydoll_get_studio_lighting(e, lt);
+        assert(fabsf(lt[2] - 2.0f) < 1e-4f);
+
+        /* Fluid 2.0 gyro tilt + viscous open-mouth strands on Universal */
+        anydoll_set_gyro(e, 0.95f, 0.25f);
+        anydoll_set_manual_expr(e, UNI_E_AA, 0.72f);
+        anydoll_set_stocking_liquid(e, 6.0f, 0.032f, 3.2f, 1.1f, 0.8f, 0.0f, 0.99f, 0.98f, 0.95f, 0.85f);
+        anydoll_stocking_splash_demo(e);
+        for (int f = 0; f < 25; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+        assert(anydoll_stocking_active_drops(e) > 2);
+        anydoll_set_gyro(e, 0.0f, 0.0f);
+        anydoll_stocking_dry_all(e);
+        anydoll_reset_manual_expr(e);
+
+        /* 8b. Real Robin: Lace cuff + Studio Lighting + Gyro-coupled Fluid 2.0 */
+        if (chk) {
+            assert(anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) == 0);
+            anydoll_set_stocking(e, 1, 0.075f, 0.065f, 0.080f, 0.36f, 1, 0.76f, 0.76f);
+            anydoll_set_studio_lighting(e, 48.0f, 28.0f, 0.38f, 0.40f, 0.42f);
+            anydoll_set_manual_expr(e, UNI_E_AA, 0.65f);
+            anydoll_set_gyro(e, -0.85f, 0.15f);
+            anydoll_set_stocking_liquid(e, 5.5f, 0.030f, 2.8f, 1.05f, 0.9f, 0.0f, 0.99f, 0.98f, 0.95f, 0.88f);
+            anydoll_stocking_splash_at(e, 0.50f, 0.12f);
+            anydoll_stocking_splash_demo(e);
+            for (int f = 0; f < 30; f++) anydoll_step_and_render(e, 1.0 / 60.0);
+            assert(anydoll_stocking_active_drops(e) > 6);
+            assert(anydoll_stocking_wet_ml(e) > 0.25f);
+            anydoll_set_gyro(e, 0.0f, 0.0f);
+            anydoll_stocking_dry_all(e);
+            anydoll_reset_manual_expr(e);
+        }
+        printf("  OK: v3.9.99 Full-Modality Lace Stockings + Studio Lighting + Fluid 2.0 PASSED\n");
+    }
+
     anydoll_destroy(e);
     printf("ALL C11 ENGINE TESTS PASSED!\n");
     return 0;

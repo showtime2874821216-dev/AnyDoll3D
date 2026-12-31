@@ -481,15 +481,13 @@ public final class DetailStudioBuilder {
                                  String lblL, String lblR, String lblBoth, IntConsumer onPick) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(ctx, 2), 0, dp(ctx, 4));
+        row.setPadding(0, dp(ctx, 2), 0, dp(ctx, 6));
         int[] sides = { NativeDollEngine.SIDE_LEFT, NativeDollEngine.SIDE_RIGHT, NativeDollEngine.SIDE_BOTH };
         String[] labels = { lblL, lblR, lblBoth };
         for (int i = 0; i < 3; i++) {
             final int s = sides[i];
             boolean sel = (curSide == s);
-            TextView btn = makeChip(ctx, labels[i],
-                    sel ? 0xFF2563EB : 0xFF162137,
-                    sel ? 0xFFFFFFFF : 0xFF9FB4D6);
+            TextView btn = StudioUiKit.chip(ctx, labels[i], sel, StudioUiKit.ACCENT_CYAN);
             btn.setOnClickListener(v -> onPick.accept(s));
             addRightMargin(row, btn, dp(ctx, 6));
         }
@@ -525,57 +523,34 @@ public final class DetailStudioBuilder {
 
     private void addSignedSlider(Context ctx, LinearLayout box, String label,
                                  float init, float minVal, float maxVal, FloatConsumer onChange) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(ctx, 1), 0, dp(ctx, 1));
-
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextColor(0xFFC8D8F0);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        row.addView(tv, new LinearLayout.LayoutParams(dp(ctx, 118), LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        TextView valTv = new TextView(ctx);
-        valTv.setTextColor(0xFF93C5FD);
-        valTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        valTv.setGravity(Gravity.END);
-        valTv.setText(String.format(Locale.US, "%d%%", Math.round(init * 100f)));
-
-        SeekBar sb = new SeekBar(ctx);
-        sb.setMax(200);
         float frac = (maxVal > minVal) ? ((init - minVal) / (maxVal - minVal)) : 0f;
         int prog = Math.max(0, Math.min(200, Math.round(frac * 200f)));
-        sb.setProgress(prog);
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar seekBar, int p, boolean fromUser) {
-                if (!fromUser) return;
-                float v = minVal + (p / 200f) * (maxVal - minVal);
-                valTv.setText(String.format(Locale.US, "%d%%", Math.round(v * 100f)));
-                onChange.accept(v);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-
-        row.addView(sb, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(valTv, new LinearLayout.LayoutParams(dp(ctx, 40), LinearLayout.LayoutParams.WRAP_CONTENT));
-        box.addView(row);
+        int accent = (activeTab == TAB_FACE) ? StudioUiKit.ACCENT_ROSE
+                : ((activeTab == TAB_HAND) ? StudioUiKit.ACCENT_CYAN : StudioUiKit.ACCENT_MINT);
+        StudioUiKit.addStudioSlider(ctx, box, label, 200, prog, accent,
+                p -> {
+                    float v = minVal + (p / 200f) * (maxVal - minVal);
+                    return String.format(Locale.US, "%d%%", Math.round(v * 100f));
+                },
+                p -> {
+                    float v = minVal + (p / 200f) * (maxVal - minVal);
+                    onChange.accept(v);
+                },
+                null);
     }
 
     private void addSectionTitle(Context ctx, LinearLayout box, String title) {
         TextView tv = new TextView(ctx);
         tv.setText(title);
-        tv.setTextColor(0xFFFFE082);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setPadding(0, dp(ctx, 8), 0, dp(ctx, 3));
+        tv.setTextColor(StudioUiKit.TEXT_PRIMARY);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f);
+        tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tv.setPadding(dp(ctx, 2), dp(ctx, 10), 0, dp(ctx, 5));
         box.addView(tv);
     }
 
     private void addTabChip(Context ctx, LinearLayout row, String text, boolean active, Runnable onClick) {
-        TextView chip = makeChip(ctx, text,
-                active ? 0xFF0EA5E9 : 0xFF1C2942,
-                active ? 0xFFFFFFFF : 0xFFB8CCE8);
+        TextView chip = StudioUiKit.chip(ctx, text, active, StudioUiKit.ACCENT_CYAN);
         chip.setOnClickListener(v -> onClick.run());
         addRightMargin(row, chip, dp(ctx, 6));
     }
@@ -587,15 +562,14 @@ public final class DetailStudioBuilder {
     }
 
     private static TextView makeChip(Context ctx, String text, int bgColor, int fgColor) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextColor(fgColor);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6));
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(bgColor);
-        gd.setCornerRadius(dp(ctx, 12));
-        tv.setBackground(gd);
+        /* Map legacy color accents smoothly into StudioUiKit smoked-glass pills */
+        int accent = StudioUiKit.ACCENT_CYAN;
+        boolean active = true;
+        if ((bgColor & 0x00FFFFFF) == 0x6B213A) accent = StudioUiKit.ACCENT_ROSE;
+        else if ((bgColor & 0x00FFFFFF) == 0x6D28D9) accent = StudioUiKit.ACCENT_ROSE;
+        else if ((bgColor & 0x00FFFFFF) == 0x162137 || (bgColor & 0x00FFFFFF) == 0x1C2942) active = false;
+        TextView tv = StudioUiKit.chip(ctx, text, active, accent);
+        if (!active && fgColor == 0xFFFFFFFF) tv.setTextColor(StudioUiKit.TEXT_PRIMARY);
         return tv;
     }
 

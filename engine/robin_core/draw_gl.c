@@ -202,7 +202,7 @@ struct DrawGL {
     GLuint tex[ROBIN_MAX_TEX], tex_white, tex_neutral, samp_lin, samp_lin_nomip, samp_nearest, samp_shadow, samp_resolve, prog[P_COUNT];
     uint8_t tex_external[ROBIN_MAX_TEX], tex_has_mip[ROBIN_MAX_TEX];
     uint8_t mat_hidden[ROBIN_MAX_MAT];
-    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm;
+    GLint loc_taps_body, loc_taps_outline, loc_outline_is_face, loc_resolve, loc_resolve_so, loc_resolve_norm, loc_resolve_pfx;
     GLint loc_taps_feet, loc_taps_feet_outline, loc_taps_bare_body;
     GLint loc_body_wet, loc_body_liq, loc_body_wcfg;
     GLint loc_face_wet, loc_face_liq, loc_face_wcfg;
@@ -212,6 +212,8 @@ struct DrawGL {
     GLint loc_stocking_cfg, loc_stocking_col, loc_stocking_knit, loc_stocking_wet, loc_liquid_col, loc_wet_cfg;
     GLint loc_tear_count, loc_tear_pos[12], loc_tear_cfg[12], loc_tear_nrm[12];
     GLint loc_pull_anchor, loc_pull_disp, loc_pull_nrm, loc_phys_cfg;
+    float light_azim, light_elev, light_temp, bloom, dof;
+    int   custom_light;
     GLuint shadow_fbo, shadow_tex, msaa_fbo, msaa_color_rb, msaa_depth_rb, resolve_fbo, resolve_tex, resolve_depth_rb;
     GLuint norm_fbo, norm_tex, norm_depth_rb;
     int norm_w, norm_h;
@@ -863,6 +865,45 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float s2 = 1.0 - smoothstep(cord_w, cord_w + aa2, abs(p2));\n"
         "    return clamp(max(s1, s2) + s1 * s2 * 0.25, 0.0, 1.0);\n"
         "}\n"
+        "/* Ornate Scalloped Floral Lace Cuff (22-lobe picot arch top, 11 five-petal medallions, double stay-up seam) */\n"
+        "void evalLaceCuff(float u_circ, float ry, float top_y, float leg_r, float style,\n"
+        "                  out float out_edge_aa, out float out_emb, out float out_band, out float out_tulle) {\n"
+        "    float u01 = fract(u_circ + 0.5);\n"
+        "    bool ornate = (style > 0.5 && style < 1.5) || (style < 0.5 && top_y < 0.90) || (style > 2.5);\n"
+        "    if (!ornate) {\n"
+        "        out_edge_aa = 1.0 - smoothstep(top_y - 0.0028, top_y + 0.0018, ry);\n"
+        "        out_emb = 0.0; out_band = 0.0; out_tulle = 0.0;\n"
+        "        return;\n"
+        "    }\n"
+        "    float circ_m = max(6.2831853 * leg_r, 0.24);\n"
+        "    float sc_ph = fract(u01 * 22.0);\n"
+        "    float sc_h = 0.0056 * sin(3.14159265 * sc_ph);\n"
+        "    float eff_top = top_y + sc_h;\n"
+        "    out_edge_aa = 1.0 - smoothstep(eff_top - 0.0011, eff_top + 0.0009, ry);\n"
+        "    float d_sc = eff_top - ry;\n"
+        "    float picot_rim = smoothstep(0.0025, 0.0008, abs(d_sc - 0.0009)) * step(-0.0008, d_sc);\n"
+        "    float d_top = top_y - ry;\n"
+        "    float in_lace = smoothstep(-0.006, 0.0005, d_top) * (1.0 - smoothstep(0.0355, 0.0390, d_top));\n"
+        "    float tulle = (0.5 + 0.5 * cos(u01 * 264.0 * 3.14159265) * cos(d_top * 920.0)) * in_lace;\n"
+        "    /* 11 repeating 5-petal embroidered floral medallions centered under every 2 scallops */\n"
+        "    float fl_u = fract(u01 * 11.0) - 0.5;\n"
+        "    float dx = fl_u * (circ_m / 11.0);\n"
+        "    float dy = d_top - 0.0175;\n"
+        "    float r = length(vec2(dx, dy));\n"
+        "    float ang = atan(dy, dx);\n"
+        "    float r_pet = 0.0060 + 0.0025 * cos(5.0 * ang + 1.570796);\n"
+        "    float fl_ring = 1.0 - smoothstep(0.0007, 0.0019, abs(r - r_pet));\n"
+        "    float fl_core = (1.0 - smoothstep(0.0012, 0.0023, r)) * 0.55;\n"
+        "    float dx_b = (fract(u01 * 11.0 + 0.5) - 0.5) * (circ_m / 11.0);\n"
+        "    float mid_dot = (1.0 - smoothstep(0.0014, 0.0025, length(vec2(dx_b, dy)))) * 0.85;\n"
+        "    float floral = clamp(max(fl_ring, max(fl_core, mid_dot)) * in_lace, 0.0, 1.0);\n"
+        "    /* Crisp double-seam stay-up border at bottom of lace band */\n"
+        "    float seam1 = 1.0 - smoothstep(0.0009, 0.0021, abs(d_top - 0.0358));\n"
+        "    float seam2 = (1.0 - smoothstep(0.0005, 0.0013, abs(d_top - 0.0402))) * 0.72;\n"
+        "    out_emb = clamp(max(max(picot_rim, floral), max(seam1, seam2)), 0.0, 1.0);\n"
+        "    out_band = in_lace;\n"
+        "    out_tulle = tulle;\n"
+        "}\n"
         "void main() {\n"
         "    float rx = v_rest.x, ry = v_rest.y, rz = v_rest.z;\n"
         "    float cuff = v_st_cuff.x, top_y = v_st_cuff.y;\n"
@@ -874,18 +915,21 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 V = normalize(g_cam_pos.xyz - v_wpos);\n"
         "    vec3 L = normalize(g_light.xyz);\n"
         "    vec3 H = normalize(L + V);\n"
-        "    if (top_y < 0.018 || ry > top_y + 0.003 || ry > 0.950) discard;\n"
-        "    float edge_aa = 1.0 - smoothstep(top_y - 0.0035, top_y + 0.002, ry);\n"
-        "    vec4 sFrame = fabricSheenFrame(RN, restDx, restDy, worldDx, worldDy, N);\n"
-        "    FabricKnitSample knit = sampleFabricKnit(v_rest, RN, restDx, restDy, worldDx, worldDy, N, pixelRatio);\n"
-        "    float yarnOrg = fabricSheenYarn(v_rest, restDx, restDy, pixelRatio);\n"
-        "    /* Cylindrical leg coords for fishnet/rib/lace & dual-leg wetness grid */\n"
+        "    if (top_y < 0.018 || ry > top_y + 0.0085 || ry > 0.955) discard;\n"
+        "    /* Cylindrical leg coords for scalloped lace cuff, fishnet/rib & dual-leg wetness grid */\n"
         "    float leg_id = (rx >= 0.0) ? 1.0 : 0.0;\n"
         "    float leg_sgn = (rx >= 0.0) ? 1.0 : -1.0;\n"
         "    vec2 lc = legCenterXZ(ry);\n"
         "    vec2 tube_v = vec2(rx - leg_sgn * lc.x, rz - lc.y);\n"
         "    float tube_r2 = max(dot(tube_v, tube_v), 0.00018);\n"
+        "    float leg_r = sqrt(tube_r2);\n"
         "    float u_circ = atan(tube_v.y, tube_v.x) * 0.15915494;\n"
+        "    float edge_aa = 1.0, lace_emb = 0.0, lace_band = 0.0, lace_tulle = 0.0;\n"
+        "    evalLaceCuff(u_circ, ry, top_y, leg_r, u_stocking_col.w, edge_aa, lace_emb, lace_band, lace_tulle);\n"
+        "    if (edge_aa < 0.004) discard;\n"
+        "    vec4 sFrame = fabricSheenFrame(RN, restDx, restDy, worldDx, worldDy, N);\n"
+        "    FabricKnitSample knit = sampleFabricKnit(v_rest, RN, restDx, restDy, worldDx, worldDy, N, pixelRatio);\n"
+        "    float yarnOrg = fabricSheenYarn(v_rest, restDx, restDy, pixelRatio);\n"
         "    vec2 tv_dx = dFdx(tube_v), tv_dy = dFdy(tube_v);\n"
         "    float duc_dx = ((tube_v.x * tv_dx.y - tube_v.y * tv_dx.x) / tube_r2) * 0.15915494;\n"
         "    float duc_dy = ((tube_v.x * tv_dy.y - tube_v.y * tv_dy.x) / tube_r2) * 0.15915494;\n"
@@ -1036,7 +1080,14 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float toes = smoothstep(0.082, 0.112, rz) * (1.0 - smoothstep(0.032, 0.065, ry));\n"
         "    float base_d = mix(0.16, 0.94, pow(max(thickness, 1e-4), 0.80)) * (1.0 - 0.12 * knee_mask);\n"
         "    float density = mix(base_d, max(base_d, 0.78), upper * 0.28);\n"
-        "    density = mix(density, max(density, 0.95), band * 0.88);\n"
+        "    if (lace_band > 0.005 || lace_emb > 0.005) {\n"
+        "        /* Sheer micro-tulle lace cuff background with crisp high-density floral embroidery & scalloped rim */\n"
+        "        float tulle_d = mix(base_d * 0.68, base_d * 0.92, lace_tulle);\n"
+        "        density = mix(density, tulle_d, lace_band);\n"
+        "        density = mix(density, 0.96, lace_emb);\n"
+        "    } else {\n"
+        "        density = mix(density, max(density, 0.95), band * 0.88);\n"
+        "    }\n"
         "    density = mix(density, max(density, 0.94), cuff * 0.82);\n"
         "    density = mix(density, max(density, 0.62), toes * 0.55);\n"
         "    /* Clamped >=1.0 stretch dilation (matches fabric-tear.vercel.app: never <1.0 compression streaks!) */\n"
@@ -1054,16 +1105,13 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "                  + tw.y * evalFishnetPlane(v_rest.xz, restDx.xz, restDy.xz, fpitch, cord_w)\n"
         "                  + tw.z * evalFishnetPlane(v_rest.xy, restDx.xy, restDy.xy, fpitch, cord_w);\n"
         "        net_sheen_boost = mix(0.35, 1.25, net);\n"
-        "        density = mix(0.018, 0.94, max(net, max(band * 0.90, max(cuff * 0.88, toes * 0.65))));\n"
+        "        density = mix(0.018, 0.94, max(net, max(lace_emb * 0.96, max(cuff * 0.88, toes * 0.65))));\n"
         "    } else if (style > 1.5) {\n"
         "        float rib_lod = (1.0 - smoothstep(0.08, 0.35, uc_fw * 176.0)) * leg_zone;\n"
         "        float rib_ph = u_circ * 276.46015;\n"
         "        float rib = 0.5 + 0.5 * sin(rib_ph);\n"
         "        density = clamp(density + (rib - 0.5) * 0.20 * rib_lod, 0.12, 0.98);\n"
         "        fibreN = normalize(fibreN + B_yarn * (cos(rib_ph) * 0.22 * rib_lod));\n"
-        "    } else if (style > 0.5) {\n"
-        "        float lace = band * (0.5 + 0.5 * sin(u_circ * 150.79645)) * (0.5 + 0.5 * sin(ry * 280.0));\n"
-        "        density = clamp(density + lace * 0.28, 0.10, 0.98);\n"
         "    }\n"
         "    /* 1:1 fabric-tear.vercel.app yarn-loop coverage, wet translucency/darkening & optical path */\n"
         "    vec3 uColor = pow(max(u_stocking_col.rgb, vec3(0.0)), vec3(2.2));\n"
@@ -1082,10 +1130,11 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    a = mix(a, max(a, piled), tear_rim);\n"
         "    if (tear_open > 0.5) a = min(0.96, max(0.68, intact_a)) * tear_loose;\n"
         "    else a = max(a, tear_loose * intact_a);\n"
+        "    a = mix(a, max(a, 0.92), lace_emb * (1.0 - tear_open));\n"
         "    a *= edge_aa;\n"
-        "    float yarn_h = tear_rim * 1.4 + tear_strands * 0.8 + v_pull_info.y * 0.65;\n"
+        "    float yarn_h = tear_rim * 1.4 + tear_strands * 0.8 + v_pull_info.y * 0.65 + lace_emb * 1.55;\n"
         "    vec2 yarn_dh = vec2(dFdx(yarn_h), dFdy(yarn_h)) * 0.00022;\n"
-        "    if (tear_rim > 0.01 || tear_strands > 0.01 || abs(v_pull_info.y) > 0.01) {\n"
+        "    if (tear_rim > 0.01 || tear_strands > 0.01 || abs(v_pull_info.y) > 0.01 || lace_emb > 0.01) {\n"
         "        fibreN = packedYarnNormal(fibreN, N, yarn_dh, worldDx, worldDy);\n"
         "    }\n"
         "    float diff = max(dot(fibreN, L), 0.0);\n"
@@ -1159,9 +1208,10 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    float spec = pow(max(dot(N, H), 0.0), 64.0) * 1.45;\n"
         "    float caust = pow(max(dot(vec2(-q.x, -q.y), L.xy), 0.0), 2.2) * smoothstep(0.35, 0.92, r2) * (1.0 - u_liquid_col.a * 0.75) * 0.65;\n"
         "    vec3 tint = pow(max(u_liquid_col.rgb, vec3(0.0)), vec3(2.2));\n"
-        "    float bodyA = mix(0.18, 0.94, u_liquid_col.a);\n"
-        "    float a = clamp((bodyA * z + fres * 0.75 + spec * 0.6 + caust * 0.5) * smoothstep(1.0, 0.78, r2) * v_alpha, 0.0, 0.96);\n"
-        "    vec3 col = tint * (0.45 + 0.45 * max(dot(N, L), 0.0)) * bodyA + vec3(1.0, 0.98, 0.96) * (fres * 0.65 + spec + caust);\n"
+        "    float bodyA = mix(0.24, 0.94, u_liquid_col.a);\n"
+        "    float menisc = smoothstep(0.40, 0.92, r2) * (1.0 - smoothstep(0.90, 1.0, r2));\n"
+        "    float a = clamp((bodyA * z + fres * 0.78 + spec * 0.65 + caust * 0.5 + menisc * 0.38) * smoothstep(1.0, 0.76, r2) * v_alpha, 0.0, 0.97);\n"
+        "    vec3 col = tint * (0.42 + 0.46 * max(dot(N, L), 0.0)) * bodyA * (1.0 - menisc * 0.42) + vec3(1.0, 0.98, 0.96) * (fres * 0.68 + spec + caust);\n"
         "    frag_color = vec4(col * a, a);\n"
         "}\n";
     const struct { GLenum t; int n; const char *lbl; const char *p[5]; } S[24] = {
@@ -1210,6 +1260,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
     d->loc_resolve           = glGetUniformLocation(d->prog[P_RESOLVE], "u_resolve");
     d->loc_resolve_so        = glGetUniformLocation(d->prog[P_RESOLVE], "u_so");
     d->loc_resolve_norm      = glGetUniformLocation(d->prog[P_RESOLVE], "t_norm");
+    d->loc_resolve_pfx       = glGetUniformLocation(d->prog[P_RESOLVE], "u_post_fx");
     d->loc_taps_feet         = glGetUniformLocation(d->prog[P_FEET], "u_shadow_taps");
     d->loc_feet_wet          = glGetUniformLocation(d->prog[P_FEET], "t_wet");
     d->loc_feet_liq          = glGetUniformLocation(d->prog[P_FEET], "u_liquid_col");
@@ -2296,6 +2347,12 @@ DrawGL *draw_gl_create(const BodyPack *pk, const uint8_t *look_side_buf, size_t 
     d->stocking_tension = 1.00f;
     d->stocking_adhesion = 0.12f;
     d->stocking_pull_wrinkles = 1;
+    d->light_azim = 28.0f;
+    d->light_elev = 32.0f;
+    d->light_temp = 0.0f;
+    d->bloom = 0.18f;
+    d->dof = 0.0f;
+    d->custom_light = 0;
     d->n_tex = (int)(pk->n_textures <= ROBIN_MAX_TEX ? pk->n_textures : ROBIN_MAX_TEX);
     if (geom_scene_init(&d->sc, pk, look_side_buf, look_side_len, err, el)) { draw_gl_destroy(d); return NULL; }
     probe_gpu_caps(&d->caps);
@@ -2693,6 +2750,19 @@ void draw_gl_set_fluid_ubo(DrawGL *d, const float *ubo_776f)
     glBindBuffer(GL_UNIFORM_BUFFER, d->ubo_fluid);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(776 * sizeof(float)), ubo_776f);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
+}
+
+void draw_gl_set_studio_lighting(DrawGL *d, float azim_deg, float elev_deg,
+                                 float temp, float bloom, float dof)
+{
+    if (!d) return;
+    d->light_azim = azim_deg;
+    d->light_elev = elev_deg < -20.0f ? -20.0f : (elev_deg > 85.0f ? 85.0f : elev_deg);
+    d->light_temp = (temp > 1.5f) ? 2.0f : (temp < -1.0f ? -1.0f : (temp > 1.0f ? 1.0f : temp));
+    d->bloom = bloom < 0.0f ? 0.0f : (bloom > 1.0f ? 1.0f : bloom);
+    d->dof = dof < 0.0f ? 0.0f : (dof > 1.0f ? 1.0f : dof);
+    d->custom_light = 1;
+    d->shadow_valid = 0;
 }
 
 typedef struct StockPickCtx {
@@ -3144,8 +3214,18 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     }
 
     int rw = d->rw > 0 ? d->rw : d->w, rh = d->rh > 0 ? d->rh : d->h;
+    DrawView v_eff = *v;
+    if (d->custom_light) {
+        float az = d->light_azim * 0.0174532925f;
+        float el = d->light_elev * 0.0174532925f;
+        float cel = cosf(el);
+        /* Robin world is Blender Z-up with character facing -Y */
+        v_eff.light[0] = sinf(az) * cel;
+        v_eff.light[1] = -cosf(az) * cel;
+        v_eff.light[2] = sinf(el);
+    }
     FrameCB fcb;
-    geom_fill_frame_cb(&d->sc, pk, fr, v, rw, rh, d->profile.shadow_size, 1, &fcb);
+    geom_fill_frame_cb(&d->sc, pk, fr, &v_eff, rw, rh, d->profile.shadow_size, 1, &fcb);
     memcpy(d->last_arm, fcb.arm, sizeof(d->last_arm));
     d->last_arm_valid      = 1;
     d->last_draw_body      = draw_body;
@@ -3557,6 +3637,10 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
     if (d->loc_resolve >= 0) glUniform4f(d->loc_resolve, d->sharpen, 1.0f, eff_scale, d->want_alpha_rt ? 1.0f : 0.0f);
     if (d->loc_resolve_so >= 0) glUniform4f(d->loc_resolve_so, d->bg_rgba[0], d->bg_rgba[1], d->bg_rgba[2], 0.0f);
     if (d->loc_resolve_norm >= 0) glUniform1i(d->loc_resolve_norm, 1);
+    if (d->loc_resolve_pfx >= 0) {
+        float vig = d->want_alpha_rt ? 0.0f : (0.10f + 0.16f * d->dof);
+        glUniform4f(d->loc_resolve_pfx, d->bloom, d->dof, d->light_temp, vig);
+    }
     glBindVertexArray(d->vao[2]); glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0); glUseProgram(0);
     return 0;

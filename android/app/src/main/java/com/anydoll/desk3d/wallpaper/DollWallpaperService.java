@@ -531,15 +531,14 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.setPartVisible(engine.getPartCount() - 3, !full && !opts.hideOuter);
                     engine.setPartVisible(engine.getPartCount() - 2, !full && !opts.hideSkirt);
                     engine.setPartVisible(engine.getPartCount() - 1, !opts.innerBare);
-                    float[] stRgb = ModelLibraryManager.stockingRgb(opts.stockingColorIdx);
-                    engine.setStocking(opts.stockingOn, stRgb[0], stRgb[1], stRgb[2],
-                            opts.stockingDenier, opts.stockingStyle,
-                            opts.stockingLeft, opts.stockingRight);
                     engine.setStockingPhysics(opts.stockingStiffness, opts.stockingToughness,
                             opts.stockingRunTendency, opts.stockingTension,
                             opts.stockingAdhesion, opts.stockingPullWrinkles);
                     engine.setGarmentPeel(opts.outerPeel, opts.skirtPeel);
                     engine.presetStockingTears(opts.stockingTearPreset);
+                }
+                if (loadedCustomAnimFile.isEmpty() && opts.manualPoseJson != null && !opts.manualPoseJson.isEmpty()) {
+                    DollGlRenderer.applyPoseJson(engine, opts.manualPoseJson);
                 }
                 if (actionChanged && opts.actionPreset >= 0 && (opts.actionLoop || opts.actionPreset > 0)) {
                     engine.setActionPreset(opts.actionPreset, opts.actionLoop);
@@ -547,6 +546,13 @@ public final class DollWallpaperService extends WallpaperService {
                     appliedActionLoop = opts.actionLoop;
                 }
             }
+            /* Full-modality stockings (Robin + VRM/PMX/Demo), Studio Lighting & Fluid 2.0 */
+            float[] stRgb = ModelLibraryManager.stockingRgb(opts.stockingColorIdx);
+            engine.setStocking(opts.stockingOn, stRgb[0], stRgb[1], stRgb[2],
+                    opts.stockingDenier, opts.stockingStyle,
+                    opts.stockingLeft, opts.stockingRight);
+            engine.setStudioLighting(opts.lightAzim, opts.lightElev,
+                    opts.lightTemp, opts.bloomStrength, opts.dofStrength);
             float[] liq = ModelLibraryManager.liquidRgba(opts.liquidPresetIdx);
             engine.setStockingLiquid(opts.liquidFlow, opts.liquidSpread,
                     opts.liquidViscosity, opts.liquidSurfaceTension,

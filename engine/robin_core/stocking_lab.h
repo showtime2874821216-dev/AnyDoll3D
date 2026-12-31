@@ -136,6 +136,9 @@ typedef struct StockingLab {
     float   mouth_open;    /* live mouth opening [0..1] */
     float   mouth_wetness; /* wet cavity/lower-lip gloss [0..1] */
     float   mouth_pos[3];  /* live 3D mouth center in armature Y-up space */
+    float   grav_dir[3];   /* unit world gravity direction (gyroscope-coupled, default 0,-1,0) */
+    float   zone_grav[4][3]; /* bone-local rest-space gravity for [0=torso,1=head,2=L_leg,3=R_leg] */
+    int     zone_grav_valid;
     float   rain_accum;
     float   accum_dt;
     float   retained_ml;
@@ -576,10 +579,56 @@ static void stocking_lab_init(StockingLab *lab)
     lab->mouth_pos[0]           = 0.0f;
     lab->mouth_pos[1]           = 1.405f;
     lab->mouth_pos[2]           = 0.095f;
+    lab->grav_dir[0]            = 0.0f;
+    lab->grav_dir[1]            = -1.0f;
+    lab->grav_dir[2]            = 0.0f;
+    for (int z = 0; z < 4; z++) {
+        lab->zone_grav[z][0] = 0.0f;
+        lab->zone_grav[z][1] = -1.0f;
+        lab->zone_grav[z][2] = 0.0f;
+    }
+    lab->zone_grav_valid        = 0;
     lab->rng_state              = 0x243F6A88u;
     stocking_lab_set_bounds(lab, 0.0f, 0.96f, 1.64f, 0.086f, 0.120f, 0.128f, 1);
     lab->ubo_version = 1;
     stocking_lab_pack_texture(lab);
+}
+
+static void stocking_lab_set_gravity(StockingLab *lab, float gx, float gy)
+{
+    if (!lab) return;
+    /* Couple phone tilt (gx: lateral tilt, gy: pitch tilt) smoothly into 3D gravity vector */
+    float tx = slab_clampf(gx, -1.5f, 1.5f) * 0.72f;
+    float ty = -1.0f + slab_clampf(gy, -0.8f, 0.8f) * 0.28f;
+    float tz = slab_clampf(gy, -1.2f, 1.2f) * 0.48f;
+    if (ty > -0.25f) ty = -0.25f;
+    float len = sqrtf(tx * tx + ty * ty + tz * tz);
+    if (len > 1e-4f) {
+        lab->grav_dir[0] = tx / len;
+        lab->grav_dir[1] = ty / len;
+        lab->grav_dir[2] = tz / len;
+    } else {
+        lab->grav_dir[0] = 0.0f; lab->grav_dir[1] = -1.0f; lab->grav_dir[2] = 0.0f;
+    }
+}
+
+static void stocking_lab_set_zone_gravity(StockingLab *lab, const float zone_grav[4][3])
+{
+    if (!lab || !zone_grav) return;
+    for (int z = 0; z < 4; z++) {
+        float x = zone_grav[z][0], y = zone_grav[z][1], zz = zone_grav[z][2];
+        float len = sqrtf(x * x + y * y + zz * zz);
+        if (len > 1e-4f) {
+            lab->zone_grav[z][0] = x / len;
+            lab->zone_grav[z][1] = y / len;
+            lab->zone_grav[z][2] = zz / len;
+        } else {
+            lab->zone_grav[z][0] = lab->grav_dir[0];
+            lab->zone_grav[z][1] = lab->grav_dir[1];
+            lab->zone_grav[z][2] = lab->grav_dir[2];
+        }
+    }
+    lab->zone_grav_valid = 1;
 }
 
 static void stocking_lab_set_liquid(StockingLab *lab,
@@ -1018,20 +1067,21 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     d->vv = -0.022f / powf(visc, 0.55f);
                 }
             } else {
-                /* Gravity vs dynamic pinning + Stokes/lubrication viscous drag */
-                float g_tan = 8.85f; /* m/s^2 effective tangential gravity along limb/torso */
+                /* Gravity vs dynamic pinning + Stokes/lubrication viscous drag + gyroscope tilt */
+                float g_tan = 8.85f * fmaxf(-lab->grav_dir[1], 0.35f); /* m/s^2 effective tangential gravity along limb/torso */
                 float excess = 1.0f - (m_crit * 0.52f) / fmaxf(d->mass, 0.2f);
                 float drag = (3.6f * powf(visc, 1.22f)) / fmaxf(d->radius * 100.0f, 0.24f);
                 float av = -g_tan * slab_clampf(excess, -0.35f, 1.0f) - drag * d->vv;
 
-                /* Organic meandering + gentle capillary attraction toward pre-wetted neighbor columns */
+                /* Organic meandering + gentle capillary attraction + lateral gyroscope tilt */
                 float sat_grad = lab->absorbed[rr * SLAB_W + col0 + c_r] - lab->absorbed[rr * SLAB_W + col0 + c_l];
                 float spd = fabsf(d->vv);
+                float g_lat = lab->grav_dir[0] * 4.8f * slab_clampf(excess, 0.0f, 1.0f);
                 float au = sinf(d->v * reg_h * d->meander_frq + d->meander_ph) * 0.55f * fminf(spd * 4.0f, 1.0f)
-                         + sat_grad * 0.32f - (drag * 1.25f) * d->vu;
+                         + sat_grad * 0.32f + g_lat - (drag * 1.25f) * d->vu;
 
                 d->vv = slab_clampf(d->vv + av * Da, -0.58f / powf(visc, 0.55f), 0.02f);
-                d->vu = slab_clampf(d->vu + au * Da, -0.14f, 0.14f);
+                d->vu = slab_clampf(d->vu + au * Da, -0.24f, 0.24f);
 
                 d->v += (d->vv * Da) / fmaxf(reg_h, 0.20f);
                 d->u += (d->vu * Da) / fmaxf(circ, 0.08f);
@@ -1143,7 +1193,9 @@ static int stocking_lab_step(StockingLab *lab, float dt)
             if (!a->active) continue;
             a->life -= Da;
             if (a->life <= 0.0f) { a->active = 0; changed = 1; continue; }
-            a->vel[1] -= 9.81f * Da;
+            a->vel[0] += 9.81f * lab->grav_dir[0] * Da;
+            a->vel[1] += 9.81f * lab->grav_dir[1] * Da;
+            a->vel[2] += 9.81f * lab->grav_dir[2] * Da;
             a->pos[0] += a->vel[0] * Da;
             a->pos[1] += a->vel[1] * Da;
             a->pos[2] += a->vel[2] * Da;
@@ -1241,11 +1293,14 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                         d->vel[1] = -0.020f / powf(visc, 0.55f);
                     }
                 } else {
-                    /* Project gravity (0, -9.81, 0) onto droplet tangent plane */
-                    float gn = -9.81f * d->nrm[1];
-                    float gtx = -gn * d->nrm[0];
-                    float gty = -9.81f - gn * d->nrm[1];
-                    float gtz = -gn * d->nrm[2];
+                    /* Project bone-bound pose-coupled & gyroscope-tilted gravity onto droplet tangent plane */
+                    int z_idx = (d->layer == 2) ? 1 : ((d->layer == 1) ? 0 : (d->pos[0] >= 0.0f ? 2 : 3));
+                    const float *gv = lab->zone_grav_valid ? lab->zone_grav[z_idx] : lab->grav_dir;
+                    float g0x = 9.81f * gv[0], g0y = 9.81f * gv[1], g0z = 9.81f * gv[2];
+                    float gn = g0x * d->nrm[0] + g0y * d->nrm[1] + g0z * d->nrm[2];
+                    float gtx = g0x - gn * d->nrm[0];
+                    float gty = g0y - gn * d->nrm[1];
+                    float gtz = g0z - gn * d->nrm[2];
                     float excess = slab_clampf(1.0f - (m_crit * 0.48f) / fmaxf(d->mass, 0.2f), -0.25f, 1.0f);
                     float drag = (3.8f * powf(visc, 1.24f)) / fmaxf(d->radius * 100.0f, 0.22f);
                     float vmax = (d->layer == 2 ? 0.34f : 0.56f) / powf(visc, 0.58f);
@@ -1477,6 +1532,96 @@ static int stocking_lab_pack_gpu_ubo(const StockingLab *lab, float out_776f[SLAB
     out_776f[5] = lab->mouth_pos[1];
     out_776f[6] = lab->mouth_pos[2];
     out_776f[7] = 0.028f;
+    return cnt;
+}
+
+/* Fluid 2.0: Generate glossy 3D viscous catenary liquid strands (mouth lips/chin & flared skirt hem)
+ * directly into the 3D airborne droplet quad buffer (out_8f: px,py,pz, vx,vy,vz, rad, alpha). */
+static int stocking_lab_pack_strands(const StockingLab *lab, float *out_8f, int start_cnt, int max_cnt)
+{
+    if (!lab || !out_8f || start_cnt >= max_cnt) return start_cnt;
+    int cnt = start_cnt;
+    float visc = slab_clampf(lab->params.viscosity, 1.0f, 8.0f);
+    float visc_k = slab_smoothstep(1.25f, 3.2f, visc);
+    /* 1. Wet Open-Mouth Silky Catenary Strands (Upper Lip <-> Lower Lip + optional Lower Lip -> Chin) */
+    if (lab->mouth_open > 0.14f && lab->mouth_wetness > 0.14f) {
+        float open_h = 0.007f + 0.015f * lab->mouth_open;
+        float mx = lab->mouth_pos[0], my = lab->mouth_pos[1], mz = lab->mouth_pos[2] + 0.003f;
+        float alpha_m = slab_clampf(lab->mouth_wetness * 1.15f, 0.25f, 0.96f);
+        int n_strands = (lab->mouth_wetness > 0.35f || visc >= 1.65f) ? 2 : 1;
+        for (int s = 0; s < n_strands; s++) {
+            float ox = (n_strands == 1) ? 0.0f : (s == 0 ? -0.0050f : 0.0058f);
+            float p0[3] = { mx + ox, my + open_h * 0.48f, mz };
+            float p1[3] = { mx + ox * 0.85f + lab->grav_dir[0] * 0.002f, my - open_h * 0.56f, mz + 0.002f };
+            int segs = 10;
+            for (int k = 0; k < segs && cnt < max_cnt; k++) {
+                float t = ((float)k + 0.5f) / (float)segs;
+                float pinch = 1.0f - 0.58f * sinf(t * 3.14159265f);
+                float sag = sinf(t * 3.14159265f) * 0.0018f;
+                float *o = out_8f + (cnt++) * 8;
+                o[0] = p0[0] + (p1[0] - p0[0]) * t + lab->grav_dir[0] * sag;
+                o[1] = p0[1] + (p1[1] - p0[1]) * t;
+                o[2] = p0[2] + (p1[2] - p0[2]) * t + sag;
+                o[3] = (p1[0] - p0[0]) * 65.0f;
+                o[4] = (p1[1] - p0[1]) * 65.0f;
+                o[5] = (p1[2] - p0[2]) * 65.0f;
+                o[6] = (0.00105f + 0.00035f * visc_k) * pinch;
+                o[7] = alpha_m * (0.76f + 0.24f * pinch);
+            }
+        }
+        /* Continuous hanging viscous filament from wet lower lip toward chin with terminal droplet bulb */
+        if ((visc >= 1.60f || lab->mouth_wetness > 0.36f) && cnt + 12 <= max_cnt) {
+            float drop_len = 0.022f + 0.028f * slab_clampf(visc_k * 0.65f + lab->mouth_wetness * 0.55f, 0.0f, 1.0f);
+            float p0[3] = { mx + 0.0015f, my - open_h * 0.50f, mz + 0.002f };
+            float p1[3] = { p0[0] + lab->grav_dir[0] * drop_len * 0.35f, p0[1] - drop_len, p0[2] + 0.003f };
+            int segs = 12;
+            for (int k = 0; k < segs && cnt < max_cnt; k++) {
+                float t = ((float)k + 0.5f) / (float)segs;
+                float bulb = (k == segs - 1) ? 1.85f : (1.0f - 0.52f * sinf(t * 3.14159265f));
+                float *o = out_8f + (cnt++) * 8;
+                o[0] = p0[0] + (p1[0] - p0[0]) * t;
+                o[1] = p0[1] + (p1[1] - p0[1]) * t;
+                o[2] = p0[2] + (p1[2] - p0[2]) * t;
+                o[3] = (p1[0] - p0[0]) * 52.0f;
+                o[4] = (p1[1] - p0[1]) * 52.0f;
+                o[5] = (p1[2] - p0[2]) * 52.0f;
+                o[6] = (0.00110f + 0.00040f * visc_k) * bulb;
+                o[7] = alpha_m * (k == segs - 1 ? 0.96f : 0.80f);
+            }
+        }
+    }
+    /* 2. Viscous Hanging Strands from Wet Outer Skirt Hem or Heavy Sliding Beads */
+    if (lab->active && (visc >= 1.55f || lab->n_active_drops3d >= 6)) {
+        float y_hem = lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.54f;
+        int hem_strands = 0;
+        for (int i = 0; i < SLAB_MAX_GPU_DROPS && hem_strands < 3 && cnt + 9 <= max_cnt; i++) {
+            const SlabDrop3D *d = &lab->drops3d[i];
+            if (!d->active || d->mass < 5.5f) continue;
+            int near_hem = (lab->skirt_on && d->layer == 1 && d->pos[1] < y_hem + 0.14f);
+            int thick_drop = (visc >= 2.10f && d->mass > 12.0f && !d->pinned);
+            if (!near_hem && !thick_drop) continue;
+            float slen = near_hem ? (0.028f + 0.034f * visc_k) : (0.018f + 0.020f * visc_k);
+            float p0[3] = { d->pos[0], d->pos[1], d->pos[2] };
+            float p1[3] = { d->pos[0] + lab->grav_dir[0] * slen * 0.45f,
+                            d->pos[1] + lab->grav_dir[1] * slen,
+                            d->pos[2] + d->nrm[2] * 0.005f };
+            int segs = 9;
+            for (int k = 0; k < segs && cnt < max_cnt; k++) {
+                float t = ((float)k + 0.5f) / (float)segs;
+                float bulb = (k == segs - 1) ? 1.75f : (1.0f - 0.54f * sinf(t * 3.14159265f));
+                float *o = out_8f + (cnt++) * 8;
+                o[0] = p0[0] + (p1[0] - p0[0]) * t;
+                o[1] = p0[1] + (p1[1] - p0[1]) * t;
+                o[2] = p0[2] + (p1[2] - p0[2]) * t;
+                o[3] = (p1[0] - p0[0]) * 52.0f;
+                o[4] = (p1[1] - p0[1]) * 52.0f;
+                o[5] = (p1[2] - p0[2]) * 52.0f;
+                o[6] = (0.00120f + 0.00045f * visc_k) * bulb;
+                o[7] = (k == segs - 1 ? 0.95f : 0.76f);
+            }
+            hem_strands++;
+        }
+    }
     return cnt;
 }
 

@@ -22,6 +22,7 @@ public final class AnimTimelineView extends View {
     private OnSeekListener listener;
 
     private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint keyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -35,18 +36,21 @@ public final class AnimTimelineView extends View {
     public AnimTimelineView(Context ctx) {
         super(ctx);
         density = ctx.getResources().getDisplayMetrics().density;
-        bgPaint.setColor(0xB8101624);
-        trackPaint.setColor(0xFF2B3852);
-        trackPaint.setStrokeWidth(3f * density);
+        bgPaint.setColor(StudioUiKit.GLASS_CARD);
+        borderPaint.setColor(StudioUiKit.HAIRLINE);
+        borderPaint.setStyle(Paint.Style.STROKE);
+        borderPaint.setStrokeWidth(1.0f * density);
+        trackPaint.setColor(0x38FFFFFF);
+        trackPaint.setStrokeWidth(2.6f * density);
         trackPaint.setStrokeCap(Paint.Cap.ROUND);
-        tickPaint.setColor(0x809EB2D4);
-        tickPaint.setStrokeWidth(1.2f * density);
-        keyPaint.setColor(0xFFFFCA4F);
-        keySelPaint.setColor(0xFFFF5E99);
-        headPaint.setColor(0xFF42E8FF);
-        headPaint.setStrokeWidth(2.4f * density);
-        textPaint.setColor(0xCCDAE6FF);
-        textPaint.setTextSize(9.5f * density);
+        tickPaint.setColor(0x6694A3B8);
+        tickPaint.setStrokeWidth(1.0f * density);
+        keyPaint.setColor(StudioUiKit.ACCENT_AMBER);
+        keySelPaint.setColor(StudioUiKit.ACCENT_ROSE);
+        headPaint.setColor(StudioUiKit.ACCENT_CYAN);
+        headPaint.setStrokeWidth(2.2f * density);
+        textPaint.setColor(StudioUiKit.TEXT_SECONDARY);
+        textPaint.setTextSize(9.2f * density);
         textPaint.setTextAlign(Paint.Align.CENTER);
     }
 
@@ -106,8 +110,9 @@ public final class AnimTimelineView extends View {
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        bgRect.set(0f, 0f, w, h);
-        canvas.drawRoundRect(bgRect, 10f * density, 10f * density, bgPaint);
+        bgRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
+        canvas.drawRoundRect(bgRect, 12f * density, 12f * density, bgPaint);
+        canvas.drawRoundRect(bgRect, 12f * density, 12f * density, borderPaint);
 
         float px = padX();
         float trackY = h * 0.62f;

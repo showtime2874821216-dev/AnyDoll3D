@@ -207,6 +207,10 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
     public void resetParts() { engine.resetParts(); }
     public void setGyro(float gx, float gy) { engine.setGyro(gx, gy); }
     public void setLook(float yaw, float pitch) { engine.setLook(yaw, pitch); }
+    public void setStudioLighting(float azimDeg, float elevDeg, float temp, float bloom, float dof) {
+        engine.setStudioLighting(azimDeg, elevDeg, temp, bloom, dof);
+    }
+    public float[] getStudioLighting() { return engine.getStudioLighting(); }
     public String getSummary() { return engine.getSummary(); }
 
     public void release() {
@@ -342,6 +346,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         if (o == null) return;
         engine.setOptions(o.bgTheme, o.showFloor, o.showOutline, o.physicsOn, o.autoBlink, o.lookAt);
         engine.setQuality(o.qualityLevel, o.sharpen);
+        engine.setStudioLighting(o.lightAzim, o.lightElev, o.lightTemp, o.bloomStrength, o.dofStrength);
         notifyStatus(engine.getSummary(), null);
     }
 
@@ -407,10 +412,6 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setPartVisible(engine.getPartCount() - 3, !full && !activeOptions.hideOuter);
                     engine.setPartVisible(engine.getPartCount() - 2, !full && !activeOptions.hideSkirt);
                     engine.setPartVisible(engine.getPartCount() - 1, !activeOptions.innerBare);
-                    float[] stRgb = ModelLibraryManager.stockingRgb(activeOptions.stockingColorIdx);
-                    engine.setStocking(activeOptions.stockingOn, stRgb[0], stRgb[1], stRgb[2],
-                            activeOptions.stockingDenier, activeOptions.stockingStyle,
-                            activeOptions.stockingLeft, activeOptions.stockingRight);
                     engine.setStockingPhysics(activeOptions.stockingStiffness, activeOptions.stockingToughness,
                             activeOptions.stockingRunTendency, activeOptions.stockingTension,
                             activeOptions.stockingAdhesion, activeOptions.stockingPullWrinkles);
@@ -421,6 +422,13 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
                     engine.setActionPreset(activeOptions.actionPreset, activeOptions.actionLoop);
                 }
             }
+            /* Full-modality stockings (Robin + Universal VRM/PMX/Demo), Studio Lighting & Fluid 2.0 */
+            float[] stRgb = ModelLibraryManager.stockingRgb(activeOptions.stockingColorIdx);
+            engine.setStocking(activeOptions.stockingOn, stRgb[0], stRgb[1], stRgb[2],
+                    activeOptions.stockingDenier, activeOptions.stockingStyle,
+                    activeOptions.stockingLeft, activeOptions.stockingRight);
+            engine.setStudioLighting(activeOptions.lightAzim, activeOptions.lightElev,
+                    activeOptions.lightTemp, activeOptions.bloomStrength, activeOptions.dofStrength);
             float[] liq = ModelLibraryManager.liquidRgba(activeOptions.liquidPresetIdx);
             engine.setStockingLiquid(activeOptions.liquidFlow, activeOptions.liquidSpread,
                     activeOptions.liquidViscosity, activeOptions.liquidSurfaceTension,

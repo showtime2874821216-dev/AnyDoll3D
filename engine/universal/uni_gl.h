@@ -39,6 +39,10 @@ void   uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float o
 void   uni_gl_set_liquid_bounds(UniGL *g, float y_foot, float y_hip, float y_top, float leg_x_hi, float leg_x_lo);
 void   uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f);
 void   uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f);
+void   uni_gl_set_stocking(UniGL *g, int enabled, float r, float g_col, float b,
+                           float denier, int style, float left_lvl, float right_lvl);
+void   uni_gl_set_studio_lighting(UniGL *g, float azim_deg, float elev_deg,
+                                  float temp, float bloom, float dof);
 void   uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam);
 
 void   uni_cam_fit(UniCamera *c, const UniModel *m, float aspect);

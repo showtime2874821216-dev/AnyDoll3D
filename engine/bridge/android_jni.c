@@ -886,6 +886,25 @@ Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetDetailHandles(
     return arr;
 }
 
+JNIEXPORT void JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeSetStudioLighting(
+        JNIEnv *env, jclass cls, jlong h,
+        jfloat azimDeg, jfloat elevDeg, jfloat temp, jfloat bloom, jfloat dof) {
+    (void)env; (void)cls;
+    anydoll_set_studio_lighting(eng(h), azimDeg, elevDeg, temp, bloom, dof);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_anydoll_desk3d_engine_NativeDollEngine_nativeGetStudioLighting(
+        JNIEnv *env, jclass cls, jlong h) {
+    (void)cls;
+    float st[5] = { 28.0f, 32.0f, 0.0f, 0.18f, 0.0f };
+    anydoll_get_studio_lighting(eng(h), st);
+    jfloatArray arr = (*env)->NewFloatArray(env, 5);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 5, st);
+    return arr;
+}
+
 #endif /* __ANDROID__ */
 
 

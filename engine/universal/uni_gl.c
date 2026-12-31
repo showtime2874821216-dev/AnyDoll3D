@@ -58,6 +58,10 @@ struct UniGL {
     float body_bounds[4]; /* y_foot, y_hip, y_top, 0 */
     float leg_x[2];       /* leg_x_hi, leg_x_lo */
     float air_pts[96 * 8];
+    int   stock_enabled, stock_style;
+    float stock_rgb[3], stock_denier, stock_l, stock_r;
+    float light_azim, light_elev, light_temp, bloom, dof;
+    int   custom_light;
 
     GLuint shadow_fbo, shadow_tex;
     GLuint msaa_fbo, msaa_col_rb, msaa_dep_rb;
@@ -68,10 +72,10 @@ struct UniGL {
     GLint sh_lvp;
     GLint fl_vp, fl_y, fl_col;
     GLint tn_vp, tn_lvp, tn_cam, tn_light, tn_base, tn_shade, tn_rim, tn_emis, tn_shd, tn_flg, tn_tex, tn_shtex, tn_shon;
-    GLint tn_wet, tn_liq, tn_wcfg, tn_bnds;
+    GLint tn_wet, tn_liq, tn_wcfg, tn_bnds, tn_stcfg, tn_stcol;
     GLint dr_vp, dr_liq;
     GLint ol_vp, ol_cam, ol_w, ol_col, ol_flg, ol_shd, ol_tex;
-    GLint rs_tex, rs_cfg;
+    GLint rs_tex, rs_cfg, rs_pfx;
 };
 
 static void set_err(char *err, size_t n, const char *msg) {
@@ -317,6 +321,8 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->tn_liq   = glGetUniformLocation(g->prog_toon, "u_liquid_col");
     g->tn_wcfg  = glGetUniformLocation(g->prog_toon, "u_wet_cfg");
     g->tn_bnds  = glGetUniformLocation(g->prog_toon, "u_body_bounds");
+    g->tn_stcfg = glGetUniformLocation(g->prog_toon, "u_stock_cfg");
+    g->tn_stcol = glGetUniformLocation(g->prog_toon, "u_stock_col");
     {
         GLuint bi = glGetUniformBlockIndex(g->prog_toon, "FluidDrops");
         if (bi != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_toon, bi, 0);
@@ -332,8 +338,12 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->ol_tex   = glGetUniformLocation(g->prog_outline, "t_base");
     g->rs_tex   = glGetUniformLocation(g->prog_resolve, "t_color");
     g->rs_cfg   = glGetUniformLocation(g->prog_resolve, "u_res");
+    g->rs_pfx   = glGetUniformLocation(g->prog_resolve, "u_post_fx");
 
     g->liquid_rgba[0] = 1.0f; g->liquid_rgba[1] = 1.0f; g->liquid_rgba[2] = 1.0f; g->liquid_rgba[3] = 0.07f;
+    g->stock_rgb[0] = 0.09f; g->stock_rgb[1] = 0.09f; g->stock_rgb[2] = 0.11f;
+    g->stock_denier = 0.55f; g->stock_style = 1; g->stock_l = 0.78f; g->stock_r = 0.78f;
+    g->light_azim = 28.0f; g->light_elev = 32.0f; g->light_temp = 0.0f; g->bloom = 0.18f; g->dof = 0.0f;
     {
         float mh = fmaxf(m->bounds_max[1] - m->bounds_min[1], 0.5f);
         g->body_bounds[0] = m->bounds_min[1];
@@ -527,11 +537,19 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     float right[3] = {view[0], view[4], view[8]};
     float cam_up[3] = {view[1], view[5], view[9]};
     float cam_fwd[3] = {view[2], view[6], view[10]};
-    float light[3] = {
-        right[0]*0.38f + cam_up[0]*0.48f + cam_fwd[0]*0.79f,
-        right[1]*0.38f + cam_up[1]*0.48f + cam_fwd[1]*0.79f,
-        right[2]*0.38f + cam_up[2]*0.48f + cam_fwd[2]*0.79f
-    };
+    float light[3];
+    if (g->custom_light) {
+        float az = g->light_azim * (float)M_PI / 180.0f;
+        float el = g->light_elev * (float)M_PI / 180.0f;
+        float cel = cosf(el);
+        light[0] = sinf(az) * cel;
+        light[1] = sinf(el);
+        light[2] = cosf(az) * cel;
+    } else {
+        light[0] = right[0]*0.38f + cam_up[0]*0.48f + cam_fwd[0]*0.79f;
+        light[1] = right[1]*0.38f + cam_up[1]*0.48f + cam_fwd[1]*0.79f;
+        light[2] = right[2]*0.38f + cam_up[2]*0.48f + cam_fwd[2]*0.79f;
+    }
     um_v3_norm(light);
 
     /* Orthographic Light View-Projection for 2K self-shadow map */
@@ -627,6 +645,8 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
     if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
+    if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
+    if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
     glBindVertexArray(g->vao_mesh);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
@@ -672,6 +692,8 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     if (g->tn_liq >= 0) glUniform4fv(g->tn_liq, 1, g->liquid_rgba);
     if (g->tn_wcfg >= 0) glUniform4f(g->tn_wcfg, g->wet_active ? 1.0f : 0.0f, g->leg_x[0], g->leg_x[1], 0.0f);
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
+    if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
+    if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
         const UniMaterial *mt = &m->materials[pr->material];
@@ -745,7 +767,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
 
-    /* Pass 2: MSAA Blit + SSAA Downscale + CAS Crisp Sharpen + sRGB OETF to Screen */
+    /* Pass 2: MSAA Blit + SSAA Downscale + CAS Crisp Sharpen + Anime Bloom + Studio DOF + sRGB OETF */
     if (g->msaa_samples >= 2) {
         glBindFramebuffer(GL_READ_FRAMEBUFFER, g->msaa_fbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g->res_fbo);
@@ -761,6 +783,10 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     glUniform1i(g->rs_tex, 0);
     float eff_scale = g->w > 0 ? ((float)rw / (float)g->w) : 1.0f;
     glUniform4f(g->rs_cfg, g->sharpen, eff_scale, g->bg_theme == 3 ? 1.0f : 0.0f, 0.0f);
+    if (g->rs_pfx >= 0) {
+        float vig = g->bg_theme == 3 ? 0.0f : (0.10f + 0.16f * g->dof);
+        glUniform4f(g->rs_pfx, g->bloom, g->dof, g->light_temp, vig);
+    }
     glBindVertexArray(g->vao_empty);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -827,6 +853,31 @@ void uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f) {
     glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(776 * sizeof(float)), ubo_776f);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
 }
+
+void uni_gl_set_stocking(UniGL *g, int enabled, float r, float g_col, float b,
+                         float denier, int style, float left_lvl, float right_lvl) {
+    if (!g) return;
+    g->stock_enabled = enabled ? 1 : 0;
+    g->stock_rgb[0] = um_clampf(r, 0.0f, 1.0f);
+    g->stock_rgb[1] = um_clampf(g_col, 0.0f, 1.0f);
+    g->stock_rgb[2] = um_clampf(b, 0.0f, 1.0f);
+    g->stock_denier = um_clampf(denier, 0.0f, 1.0f);
+    int st_clean = style % 10;
+    g->stock_style = st_clean < 0 ? 0 : (st_clean > 3 ? 3 : st_clean);
+    g->stock_l = um_clampf(left_lvl, 0.0f, 1.0f);
+    g->stock_r = um_clampf(right_lvl, 0.0f, 1.0f);
+}
+
+void uni_gl_set_studio_lighting(UniGL *g, float azim_deg, float elev_deg,
+                                float temp, float bloom, float dof) {
+    if (!g) return;
+    g->light_azim = azim_deg;
+    g->light_elev = um_clampf(elev_deg, -20.0f, 85.0f);
+    g->light_temp = (temp > 1.5f) ? 2.0f : um_clampf(temp, -1.0f, 1.0f);
+    g->bloom = um_clampf(bloom, 0.0f, 1.0f);
+    g->dof = um_clampf(dof, 0.0f, 1.0f);
+    g->custom_light = 1;
+}
 #else
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen) {
     (void)m; (void)width; (void)height; set_err(err, errlen, "headless stub"); return NULL;
@@ -843,6 +894,12 @@ void uni_gl_set_liquid_params(UniGL *g, float r, float g_col, float b, float opa
 void uni_gl_set_liquid_bounds(UniGL *g, float yf, float yh, float yt, float lx0, float lx1) { (void)g; (void)yf; (void)yh; (void)yt; (void)lx0; (void)lx1; }
 void uni_gl_set_liquid_particles(UniGL *g, int count, const float *pts_8f) { (void)g; (void)count; (void)pts_8f; }
 void uni_gl_set_fluid_ubo(UniGL *g, const float *ubo_776f) { (void)g; (void)ubo_776f; }
+void uni_gl_set_stocking(UniGL *g, int en, float r, float gc, float b, float d, int st, float ll, float rl) {
+    (void)g; (void)en; (void)r; (void)gc; (void)b; (void)d; (void)st; (void)ll; (void)rl;
+}
+void uni_gl_set_studio_lighting(UniGL *g, float az, float el, float t, float bl, float df) {
+    (void)g; (void)az; (void)el; (void)t; (void)bl; (void)df;
+}
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) { (void)g; (void)m; (void)st; (void)cam; }
 #endif
 

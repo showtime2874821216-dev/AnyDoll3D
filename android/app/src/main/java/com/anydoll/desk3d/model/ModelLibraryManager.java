@@ -182,6 +182,11 @@ public final class ModelLibraryManager {
         public float liquidOpacity = 0.07f;       /* 液体不透明度 [0.0 .. 1.0] */
         public boolean liquidRain = false;        /* 持续细雨模式 */
         public boolean liquidSlowMo = false;      /* 0.25x 液体慢动作模式 */
+        public float lightAzim = 28.0f;           /* 摄影棚主光方位角 [-180 .. 180] */
+        public float lightElev = 32.0f;           /* 摄影棚主光仰角 [-15 .. 80] */
+        public float lightTemp = 0.0f;            /* 色温: 0=日光, 0.72=暖金, -0.72=冰蓝, 2.0=霓虹 */
+        public float bloomStrength = 0.18f;       /* 柔和二次元辉光 Bloom [0..1] */
+        public float dofStrength = 0.0f;          /* 棚拍景深虚化 DOF [0..1] */
     }
 
     public static final float[][] STOCKING_PRESET_RGB = {
@@ -269,6 +274,11 @@ public final class ModelLibraryManager {
         o.liquidOpacity = p.getFloat("liquid_opacity", 0.07f);
         o.liquidRain = p.getBoolean("liquid_rain", false);
         o.liquidSlowMo = p.getBoolean("liquid_slow_mo", false);
+        o.lightAzim = p.getFloat("light_azim", 28.0f);
+        o.lightElev = p.getFloat("light_elev", 32.0f);
+        o.lightTemp = p.getFloat("light_temp", 0.0f);
+        o.bloomStrength = p.getFloat("bloom_strength", 0.18f);
+        o.dofStrength = p.getFloat("dof_strength", 0.0f);
         return o;
     }
 
@@ -327,6 +337,11 @@ public final class ModelLibraryManager {
                 .putFloat("liquid_opacity", o.liquidOpacity)
                 .putBoolean("liquid_rain", o.liquidRain)
                 .putBoolean("liquid_slow_mo", o.liquidSlowMo)
+                .putFloat("light_azim", o.lightAzim)
+                .putFloat("light_elev", o.lightElev)
+                .putFloat("light_temp", o.lightTemp)
+                .putFloat("bloom_strength", o.bloomStrength)
+                .putFloat("dof_strength", o.dofStrength)
                 .putInt(KEY_CONFIG_REV, p.getInt(KEY_CONFIG_REV, 0) + 1)
                 .apply();
     }
