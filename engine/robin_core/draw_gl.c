@@ -172,7 +172,7 @@ struct DrawGL {
     uint8_t *tri_garment;
     float *tri_cy;
     GLuint vao_peel[2], ib_peel, ib_shell_peel;
-    GLuint vb_body_rest, vb_feet_rest, tex_knit, tex_wet, vao_air, vb_air;
+    GLuint vb_rest, vb_body_rest, vb_feet_rest, tex_knit, tex_wet, vao_air, vb_air;
     GLuint vao_stock_body, vao_stock_body_lower, vao_stock_body_no_feet, vao_stock_body_lower_no_feet;
     GLuint vao_stock_body_std, vao_stock_body_lower_std;
     GLuint vb_body_stock_std, vb_body_stock_std_rest, ib_body_stock_std, ib_body_stock_lower_std;
@@ -310,10 +310,10 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=1) in vec3 a_nrm;\n"
         "layout(location=3) in vec2 a_uv;\n"
         "layout(location=4) in float a_blush;\n"
-        "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+        "out vec3 v_wpos, v_wn, v_rest, v_rn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
-        "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm;\n"
+        "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm; v_rest = a_pos; v_rn = a_nrm;\n"
         "    vec3 n0 = normalize(v_wn);\n"
         "    vec3 t0 = abs(n0.y) < 0.99 ? normalize(cross(vec3(0.0, 1.0, 0.0), n0)) : normalize(cross(vec3(1.0, 0.0, 0.0), n0));\n"
         "    v_wt = vec4(t0, 1.0);\n"
@@ -334,7 +334,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=3) in vec2 a_uv;\n"
         "layout(location=4) in float a_blush;\n"
         "layout(location=5) in float a_ow;\n"
-        "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+        "out vec3 v_wpos, v_wn, v_rest, v_rn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "vec3 safe_norm(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }\n"
         "float sat(float x) { return clamp(x, 0.0, 1.0); }\n"
         "void main() {\n"
@@ -349,7 +349,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    vec3 pv = vec3(p.xy + nn * (w * a_ow), p.z);\n"
         "    gl_Position = g_proj * vec4(pv, 1.0);\n"
         "    v_wpos = (g_camw * vec4(pv, 1.0)).xyz;\n"
-        "    v_wn = arm3 * a_nrm;\n"
+        "    v_wn = arm3 * a_nrm; v_rest = a_pos; v_rn = a_nrm;\n"
         "    vec3 n0 = safe_norm(v_wn);\n"
         "    vec3 t0 = abs(n0.y) < 0.99 ? safe_norm(cross(vec3(0.0, 1.0, 0.0), n0)) : safe_norm(cross(vec3(1.0, 0.0, 0.0), n0));\n"
         "    v_wt = vec4(t0, 1.0);\n"
@@ -384,8 +384,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
-        "    vec3 rp_arm = transpose(mat3(g_arm)) * (v_wpos - g_arm[3].xyz);\n"
-        "    col = apply_robin_liquid(col, rp_arm, npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0, 0.0);\n"
+        "    col = apply_robin_liquid(col, v_rest, safe_norm(v_rn), npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0, 0.0);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const FS_FEET_OUTLINE =
@@ -407,11 +406,12 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "layout(location=0) in vec3 a_pos;\n"
         "layout(location=1) in vec3 a_nrm;\n"
         "layout(location=2) in vec3 a_rest;\n"
+        "layout(location=3) in vec3 a_rest_nrm;\n"
         "layout(location=4) in vec3 a_nat_uv;\n"
-        "out vec3 v_wpos, v_wn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
+        "out vec3 v_wpos, v_wn, v_rest, v_rn; out vec4 v_wt, v_uv, v_misc, v_misc2, v_etint;\n"
         "void main() {\n"
         "    vec3 wp = (g_arm * vec4(a_pos, 1.0)).xyz;\n"
-        "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm;\n"
+        "    v_wpos = wp; v_wn = mat3(g_arm) * a_nrm; v_rest = a_rest; v_rn = a_rest_nrm;\n"
         "    vec3 n0 = normalize(v_wn);\n"
         "    vec3 t0 = abs(n0.y) < 0.99 ? normalize(cross(vec3(0.0, 1.0, 0.0), n0)) : normalize(cross(vec3(1.0, 0.0, 0.0), n0));\n"
         "    v_wt = vec4(t0, 1.0);\n"
@@ -466,7 +466,7 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            + MENU_LIGHT * (SKIN_SSS_TINT * Wsss + SKIN_FRONT_TINT * Wfr + Wpure);\n"
         "    vec3 c2 = saturate_shadow(alb, L, NdL, npert, 0.0, 1.0);\n"
         "    vec3 col = c2 * Dl * 0.96 + c2 * ENTITY_AMBIENT;\n"
-        "    col = apply_robin_liquid(col, v_misc.xyz, npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0, 0.0);\n"
+        "    col = apply_robin_liquid(col, v_rest, safe_norm(v_rn), npert, safe_norm(g_cam_pos.xyz - v_wpos), L, 1.0, 0.0);\n"
         "    frag_color = vec4(col, 1.0);\n"
         "}\n";
     static const char *const VS_STOCKING =
@@ -1018,9 +1018,9 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "            if (dot(dlt, dlt) > mr * mr) continue;\n"
         "            vec4 dp1 = fd_p1[di];\n"
         "            vec3 dn = dp1.xyz;\n"
-        "            if (dot(RN, dn) < 0.12) continue;\n"
+        "            if (dot(RN, dn) < 0.35) continue;\n"
         "            float dn_d = dot(dlt, dn);\n"
-        "            float st_t = max(dr * 3.0, 0.024);\n"
+        "            float st_t = min(max(dr * 1.65, 0.006), 0.012);\n"
         "            if (abs(dn_d) > st_t) continue;\n"
         "            float att = 1.0 - smoothstep(st_t * 0.55, st_t, abs(dn_d));\n"
         "            vec3 dt = dlt - dn * dn_d;\n"
@@ -1383,13 +1383,15 @@ static int create_programs(DrawGL *d, char *err, size_t el)
         "    /* Pooled free-liquid & 3D beaded droplet meniscus overlay (supported only by intact fabric) */\n"
         "    vec4 out_premul = vec4(col * a, clamp(a, 0.0, 0.988));\n"
         "    if (film_norm > 0.008 && tear_open < 0.5) {\n"
-        "        float depth = film_norm * max(u_wet_cfg.z, 0.0022);\n"
+        "        float visc_n = clamp(fd_mouth.w, 0.0, 1.0);\n"
+        "        float depth = film_norm * max(u_wet_cfg.z, 0.0022) * mix(1.0, 1.50, visc_n);\n"
         "        float fcov = smoothstep(0.00001, 0.00007, depth) * edge_aa;\n"
         "        if (is_fishnet) fcov *= (0.35 + 0.65 * fishnet_cord);\n"
         "        float gmag = length(film_grad) * 2.38;\n"
-        "        vec3 n_film = normalize(N - B_yarn * (film_grad.x * 2.45) - T_yarn * (film_grad.y * 2.45));\n"
+        "        float s_bulge = mix(2.25, 3.15, visc_n);\n"
+        "        vec3 n_film = normalize(N - B_yarn * (film_grad.x * s_bulge) - T_yarn * (film_grad.y * s_bulge));\n"
         "        /* Delicate contact-line ambient occlusion shadow right around bulging 3D bead rims */\n"
-        "        float ao_rim = smoothstep(0.14, 0.58, gmag) * (1.0 - smoothstep(0.55, 0.95, film_norm)) * 0.22 * fcov;\n"
+        "        float ao_rim = smoothstep(0.14, 0.58, gmag) * (1.0 - smoothstep(0.55, 0.95, film_norm)) * mix(0.20, 0.34, visc_n) * fcov;\n"
         "        out_premul.rgb *= (1.0 - ao_rim);\n"
         "        vec3 liqTint = pow(max(u_liquid_col.rgb, vec3(0.0)), vec3(2.2));\n"
         "        vec4 liq = shadeLiquidInterface(n_film, N, V, L, vec3(0.0, 1.0, 0.0), liqTint, u_liquid_col.a, depth, gmag);\n"
@@ -1524,14 +1526,18 @@ static GLuint make_buf(GLenum target, GLsizeiptr sz, const void *data, GLenum us
     GLuint b = 0; glGenBuffers(1, &b); glBindBuffer(target, b); glBufferData(target, sz, data, usage); glBindBuffer(target, 0); return b;
 }
 
-static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint ib)
+static void setup_mesh_vao(GLuint vao, GLuint vb_static, GLuint vb_dyn, GLuint vb_rest, GLuint ib)
 {
-    static const struct { GLuint loc; GLint n; GLsizei st; uintptr_t off; } A[9] = {
-        {0,2,64,0},{1,2,64,8},{2,4,64,16},{3,4,64,32},{4,4,64,48},{5,3,52,0},{6,3,52,12},{7,4,52,24},{8,3,52,40}
+    static const struct { GLuint loc; GLint n; GLsizei st; uintptr_t off; } A[11] = {
+        {0,2,64,0},{1,2,64,8},{2,4,64,16},{3,4,64,32},{4,4,64,48},
+        {5,3,52,0},{6,3,52,12},{7,4,52,24},{8,3,52,40},
+        {9,3,24,0},{10,3,24,12}
     };
     glBindVertexArray(vao); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib);
-    for (int i = 0; i < 9; i++) {
-        if (i == 0 || i == 5) glBindBuffer(GL_ARRAY_BUFFER, i == 0 ? vb_static : vb_dyn);
+    for (int i = 0; i < 11; i++) {
+        if (i == 0) glBindBuffer(GL_ARRAY_BUFFER, vb_static);
+        else if (i == 5) glBindBuffer(GL_ARRAY_BUFFER, vb_dyn);
+        else if (i == 9) glBindBuffer(GL_ARRAY_BUFFER, vb_rest);
         glEnableVertexAttribArray(A[i].loc);
         glVertexAttribPointer(A[i].loc, A[i].n, GL_FLOAT, GL_FALSE, A[i].st, (const void *)A[i].off);
     }
@@ -2114,36 +2120,88 @@ static int create_geometry(DrawGL *d, const BodyPack *pk, char *err, size_t el)
     }
 
     free(sv); free(ib_cpu); free(sh_cpu);
+    {
+        float *pt_rn = (float *)calloc((size_t)pk->n_points * 3, sizeof(float));
+        float *vrest = (float *)calloc(nv * 6, sizeof(float));
+        if (pt_rn && vrest) {
+            for (uint32_t mi = 0; mi < pk->n_meshes; mi++) {
+                const BodyMesh *me = &pk->meshes[mi];
+                for (uint32_t t = 0; t < me->n_tris; t++) {
+                    uint32_t gt = me->tri0 + t;
+                    uint32_t v0 = me->vert0 + pk->tris[3 * gt + 0];
+                    uint32_t v1 = me->vert0 + pk->tris[3 * gt + 1];
+                    uint32_t v2 = me->vert0 + pk->tris[3 * gt + 2];
+                    if (v0 >= nv || v1 >= nv || v2 >= nv) continue;
+                    uint32_t p0 = me->point0 + pk->vt_point[v0];
+                    uint32_t p1 = me->point0 + pk->vt_point[v1];
+                    uint32_t p2 = me->point0 + pk->vt_point[v2];
+                    if (p0 >= pk->n_points || p1 >= pk->n_points || p2 >= pk->n_points) continue;
+                    const float *a = pk->pt_pos + 3 * (size_t)p0;
+                    const float *b = pk->pt_pos + 3 * (size_t)p1;
+                    const float *c = pk->pt_pos + 3 * (size_t)p2;
+                    float e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+                    float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+                    float nx = e1y * e2z - e1z * e2y;
+                    float ny = e1z * e2x - e1x * e2z;
+                    float nz = e1x * e2y - e1y * e2x;
+                    pt_rn[3 * p0] += nx; pt_rn[3 * p0 + 1] += ny; pt_rn[3 * p0 + 2] += nz;
+                    pt_rn[3 * p1] += nx; pt_rn[3 * p1 + 1] += ny; pt_rn[3 * p1 + 2] += nz;
+                    pt_rn[3 * p2] += nx; pt_rn[3 * p2 + 1] += ny; pt_rn[3 * p2 + 2] += nz;
+                }
+            }
+            for (uint32_t i = 0; i < pk->n_points; i++) {
+                float *n = pt_rn + 3 * (size_t)i;
+                float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (l > 1e-7f) { n[0] /= l; n[1] /= l; n[2] /= l; }
+                else { n[0] = 0.0f; n[1] = 0.0f; n[2] = 1.0f; }
+            }
+            for (uint32_t mi = 0; mi < pk->n_meshes; mi++) {
+                const BodyMesh *me = &pk->meshes[mi];
+                for (uint32_t lv = 0; lv < me->n_verts; lv++) {
+                    size_t v = (size_t)me->vert0 + lv;
+                    if (v >= nv) continue;
+                    uint32_t pt = me->point0 + pk->vt_point[v];
+                    if (pt < pk->n_points) {
+                        memcpy(vrest + v * 6 + 0, pk->pt_pos + 3 * (size_t)pt, 12);
+                        memcpy(vrest + v * 6 + 3, pt_rn + 3 * (size_t)pt, 12);
+                    }
+                }
+            }
+            d->vb_rest = make_buf(GL_ARRAY_BUFFER, (GLsizeiptr)(nv * 6 * sizeof(float)), vrest, GL_STATIC_DRAW);
+        }
+        free(pt_rn);
+        free(vrest);
+    }
     glGenVertexArrays(3, d->vao);
-    setup_mesh_vao(d->vao[0], d->vb_static, d->vb_dyn, d->ib);
-    setup_mesh_vao(d->vao[1], d->vb_static, d->vb_dyn, d->ib_shell);
+    setup_mesh_vao(d->vao[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib);
+    setup_mesh_vao(d->vao[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell);
     glGenVertexArrays(2, d->vao_bare);
-    setup_mesh_vao(d->vao_bare[0], d->vb_static, d->vb_dyn, d->ib_bare);
-    setup_mesh_vao(d->vao_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_bare);
+    setup_mesh_vao(d->vao_bare[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_bare);
+    setup_mesh_vao(d->vao_bare[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_bare);
     glGenVertexArrays(2, d->vao_nude);
-    setup_mesh_vao(d->vao_nude[0], d->vb_static, d->vb_dyn, d->ib_nude);
-    setup_mesh_vao(d->vao_nude[1], d->vb_static, d->vb_dyn, d->ib_shell_nude);
+    setup_mesh_vao(d->vao_nude[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_nude);
+    setup_mesh_vao(d->vao_nude[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_nude);
     if (d->ib_no_outer) {
         glGenVertexArrays(2, d->vao_no_outer);
-        setup_mesh_vao(d->vao_no_outer[0], d->vb_static, d->vb_dyn, d->ib_no_outer);
-        setup_mesh_vao(d->vao_no_outer[1], d->vb_static, d->vb_dyn, d->ib_shell_no_outer);
+        setup_mesh_vao(d->vao_no_outer[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_no_outer);
+        setup_mesh_vao(d->vao_no_outer[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_no_outer);
         glGenVertexArrays(2, d->vao_no_outer_bare);
-        setup_mesh_vao(d->vao_no_outer_bare[0], d->vb_static, d->vb_dyn, d->ib_no_outer_bare);
-        setup_mesh_vao(d->vao_no_outer_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_no_outer_bare);
+        setup_mesh_vao(d->vao_no_outer_bare[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_no_outer_bare);
+        setup_mesh_vao(d->vao_no_outer_bare[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_no_outer_bare);
         glGenVertexArrays(2, d->vao_no_skirt);
-        setup_mesh_vao(d->vao_no_skirt[0], d->vb_static, d->vb_dyn, d->ib_no_skirt);
-        setup_mesh_vao(d->vao_no_skirt[1], d->vb_static, d->vb_dyn, d->ib_shell_no_skirt);
+        setup_mesh_vao(d->vao_no_skirt[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_no_skirt);
+        setup_mesh_vao(d->vao_no_skirt[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_no_skirt);
         glGenVertexArrays(2, d->vao_no_skirt_bare);
-        setup_mesh_vao(d->vao_no_skirt_bare[0], d->vb_static, d->vb_dyn, d->ib_no_skirt_bare);
-        setup_mesh_vao(d->vao_no_skirt_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_no_skirt_bare);
+        setup_mesh_vao(d->vao_no_skirt_bare[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_no_skirt_bare);
+        setup_mesh_vao(d->vao_no_skirt_bare[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_no_skirt_bare);
         glGenVertexArrays(2, d->vao_inner_bare);
-        setup_mesh_vao(d->vao_inner_bare[0], d->vb_static, d->vb_dyn, d->ib_inner_bare);
-        setup_mesh_vao(d->vao_inner_bare[1], d->vb_static, d->vb_dyn, d->ib_shell_inner_bare);
+        setup_mesh_vao(d->vao_inner_bare[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_inner_bare);
+        setup_mesh_vao(d->vao_inner_bare[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_inner_bare);
     }
     if (d->ib_peel && d->ib_shell_peel) {
         glGenVertexArrays(2, d->vao_peel);
-        setup_mesh_vao(d->vao_peel[0], d->vb_static, d->vb_dyn, d->ib_peel);
-        setup_mesh_vao(d->vao_peel[1], d->vb_static, d->vb_dyn, d->ib_shell_peel);
+        setup_mesh_vao(d->vao_peel[0], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_peel);
+        setup_mesh_vao(d->vao_peel[1], d->vb_static, d->vb_dyn, d->vb_rest, d->ib_shell_peel);
     }
     d->tex_knit = create_knit_texture(&d->caps);
     d->stocking_liquid_rgba[0] = 1.0f;
@@ -2607,7 +2665,7 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
     GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve};
-    GLuint bufs[23] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
+    GLuint bufs[23] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->vb_rest, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
                        d->ib_nude, d->ib_shell_nude, d->vb_feet, d->ib_feet, d->vb_body, d->ib_body,
                        d->ib_no_outer, d->ib_shell_no_outer, d->ib_no_outer_bare, d->ib_shell_no_outer_bare,
                        d->ib_no_skirt, d->ib_shell_no_skirt, d->ib_no_skirt_bare, d->ib_shell_no_skirt_bare,
@@ -2630,6 +2688,7 @@ void draw_gl_destroy(DrawGL *d)
     if (d->vao_peel[0]) glDeleteVertexArrays(2, d->vao_peel);
     if (d->ib_peel) glDeleteBuffers(1, &d->ib_peel);
     if (d->ib_shell_peel) glDeleteBuffers(1, &d->ib_shell_peel);
+    if (d->vb_rest) glDeleteBuffers(1, &d->vb_rest);
     if (d->vb_body_rest) glDeleteBuffers(1, &d->vb_body_rest);
     if (d->vao_air) glDeleteVertexArrays(1, &d->vao_air);
     if (d->vb_air) glDeleteBuffers(1, &d->vb_air);

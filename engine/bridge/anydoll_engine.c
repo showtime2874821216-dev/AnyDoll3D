@@ -420,6 +420,9 @@ static void sync_universal_liquid_bounds(AnyDollEngine *e) {
     float tr = fmaxf(0.08f, fminf(0.22f, (m->bounds_max[0] - m->bounds_min[0]) * 0.24f));
     stocking_lab_set_bounds(&e->stocking_lab, yf, yh, yt, lx_hi, lx_lo, tr, 0);
     stocking_lab_set_leg_z(&e->stocking_lab, lz_hi, lz_lo);
+    if (m->rest_pos && m->n_verts >= 16) {
+        stocking_lab_build_profile(&e->stocking_lab, m->rest_pos, m->n_verts, 0);
+    }
     if (e->uni_gl) {
         uni_gl_set_liquid_bounds(e->uni_gl,
                                  e->stocking_lab.bounds.y_foot,
@@ -537,6 +540,11 @@ int anydoll_load_robin_pack(AnyDollEngine *e, const char *pack_path, const char 
     live_app_set_physics(&e->robin_app, e->physics_on);
     e->robin_app_ready = 1;
     e->mode = ANYDOLL_MODE_ROBIN_PACK;
+    stocking_lab_set_bounds(&e->stocking_lab, 0.0f, 0.96f, 1.64f, 0.080f, 0.115f, 0.125f, 1);
+    stocking_lab_set_leg_z(&e->stocking_lab, -0.010f, 0.016f);
+    if (e->robin_pk.pt_pos && e->robin_pk.n_points >= 16) {
+        stocking_lab_build_profile(&e->stocking_lab, e->robin_pk.pt_pos, e->robin_pk.n_points, 1);
+    }
     build_robin_action_list(e);
     if (e->gl_ready) {
         return anydoll_gl_init(e, e->width, e->height, e->gpu_tier, err, errlen);
@@ -735,11 +743,39 @@ static void apply_custom_anim_frame(AnyDollEngine *e, double dt) {
     }
 }
 
+static void mat4_identity(float m[16]) {
+    memset(m, 0, 16 * sizeof(float));
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+
+static void extract_orthonormal_axes(const float M[16], float axes[9]) {
+    for (int c = 0; c < 3; c++) {
+        float x = M[c * 4 + 0], y = M[c * 4 + 1], z = M[c * 4 + 2];
+        float l = sqrtf(x * x + y * y + z * z);
+        if (l > 1e-6f) {
+            axes[c * 3 + 0] = x / l;
+            axes[c * 3 + 1] = y / l;
+            axes[c * 3 + 2] = z / l;
+        } else {
+            axes[c * 3 + 0] = (c == 0) ? 1.0f : 0.0f;
+            axes[c * 3 + 1] = (c == 1) ? 1.0f : 0.0f;
+            axes[c * 3 + 2] = (c == 2) ? 1.0f : 0.0f;
+        }
+    }
+}
+
 static void sync_fluid_scene_state(AnyDollEngine *e) {
     if (!e) return;
     int skirt_on = 0;
     float mouth_open = 0.0f;
-    float mouth_pos[3] = { 0.0f, 1.358f, 0.092f };
+    /* v3.9.103: mouth_rest stays strictly in REST space (matches v_rest in fragment shaders & SlabDrop3D);
+     * mouth_posed + head_axes + zone_xform map REST -> POSED space for 3D strands & airborne drips. */
+    float mouth_rest[3]  = { 0.0f, 1.349f, 0.0645f };
+    float mouth_posed[3] = { 0.0f, 1.349f, 0.0645f };
+    float head_axes[9]   = { 1.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f, 1.0f };
+    float zx[SLAB_NUM_ZONES][16];
+    for (int z = 0; z < SLAB_NUM_ZONES; z++) mat4_identity(zx[z]);
+
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         skirt_on = (!e->robin_skirt_hidden && !e->robin_clothes_hidden) ? 1 : 0;
         const float *ex = e->robin_expr;
@@ -751,13 +787,29 @@ static void sync_fluid_scene_state(AnyDollEngine *e) {
         if (ex[UNI_E_SURPRISED] * 0.85f > mo) mo = ex[UNI_E_SURPRISED] * 0.85f;
         if (e->robin_app.mouth_on) mo = fmaxf(mo, 0.55f);
         mouth_open = um_clampf(mo, 0.0f, 1.0f);
+        /* Exact measured Robin lip surface center (Skn_M_Mouth head = 0,1.3537,0.0614; front lip = z 0.0655) */
+        mouth_rest[0] = 0.0f; mouth_rest[1] = 1.349f; mouth_rest[2] = 0.0645f;
+        memcpy(mouth_posed, mouth_rest, 12);
         int hb = e->robin_app.phys.head.head_bone;
         if (hb >= 0 && (uint32_t)hb < e->robin_pk.n_bones && e->robin_app.fr.deform) {
             const float *M = e->robin_app.fr.deform + (size_t)hb * 16;
-            const float mp0[3] = { 0.0f, 1.358f, 0.092f };
-            mouth_pos[0] = M[0]*mp0[0] + M[4]*mp0[1] + M[8]*mp0[2]  + M[12];
-            mouth_pos[1] = M[1]*mp0[0] + M[5]*mp0[1] + M[9]*mp0[2]  + M[13];
-            mouth_pos[2] = M[2]*mp0[0] + M[6]*mp0[1] + M[10]*mp0[2] + M[14];
+            mouth_posed[0] = M[0]*mouth_rest[0] + M[4]*mouth_rest[1] + M[8]*mouth_rest[2]  + M[12];
+            mouth_posed[1] = M[1]*mouth_rest[0] + M[5]*mouth_rest[1] + M[9]*mouth_rest[2]  + M[13];
+            mouth_posed[2] = M[2]*mouth_rest[0] + M[6]*mouth_rest[1] + M[10]*mouth_rest[2] + M[14];
+            extract_orthonormal_axes(M, head_axes);
+        }
+        if (e->robin_app.fr.deform) {
+            static const char *const ZB7[SLAB_NUM_ZONES] = {
+                "Bip001 Pelvis", "Bip001 Spine2", "Bip001 Head",
+                "Bip001 L Thigh", "Bip001 R Thigh", "Bip001 L Calf", "Bip001 R Calf"
+            };
+            for (int z = 0; z < SLAB_NUM_ZONES; z++) {
+                int bi = body_find_bone(&e->robin_pk, ZB7[z]);
+                if (bi < 0 && z == 0) bi = body_find_bone(&e->robin_pk, "Bip001 Spine");
+                if (bi >= 0 && (uint32_t)bi < e->robin_pk.n_bones) {
+                    memcpy(zx[z], e->robin_app.fr.deform + (size_t)bi * 16, 16 * sizeof(float));
+                }
+            }
         }
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         const float *me = e->uni_anim.manual_expr;
@@ -769,26 +821,47 @@ static void sync_fluid_scene_state(AnyDollEngine *e) {
         if (me[UNI_E_SURPRISED] * 0.85f > mo) mo = me[UNI_E_SURPRISED] * 0.85f;
         mouth_open = um_clampf(mo, 0.0f, 1.0f);
         float hy = e->uni_model.head_y > 0.1f ? e->uni_model.head_y : (e->stocking_lab.bounds.y_top - 0.14f);
-        mouth_pos[0] = 0.0f;
-        mouth_pos[1] = hy - 0.055f;
-        mouth_pos[2] = 0.095f;
-        /* v3.9.102: follow the posed head bone (tilt/turn/translation) instead of a fixed rest point.
-         * head_y = head-bone rest Y + 0.08, so the mouth sits at local (0, 0.025, 0.095). */
+        mouth_rest[0] = 0.0f;
+        mouth_rest[1] = hy - 0.055f;
+        mouth_rest[2] = 0.072f;
+        if (e->stocking_lab.has_profile) {
+            /* Clamp mouth_rest.z directly onto the real head front surface profile */
+            float y_chin = e->stocking_lab.y_chin > 0.1f ? e->stocking_lab.y_chin : (e->stocking_lab.bounds.y_top - 0.32f);
+            float h_span = fmaxf(e->stocking_lab.bounds.y_top - y_chin, 0.12f);
+            float ty = slab_clampf((mouth_rest[1] - y_chin) / h_span, 0.0f, 1.0f);
+            float hz = e->stocking_lab.head_center[2] +
+                       slab_sample_profile(&e->stocking_lab.r_head[0][0], SLAB_PROF_HY, SLAB_PROF_NT,
+                                           ty, 1.5707963f, NULL, NULL);
+            if (isfinite(hz) && hz > 0.03f && hz < 0.16f) mouth_rest[2] = hz;
+        }
+        memcpy(mouth_posed, mouth_rest, 12);
         int hbi = e->uni_model.human_bone[UNI_H_HEAD];
-        if (e->uni_anim.bone_world && hbi >= 0 && (uint32_t)hbi < e->uni_model.n_bones &&
-            e->uni_model.head_y > 0.1f) {
-            const float *M = e->uni_anim.bone_world + (size_t)hbi * 16;
-            const float lp[3] = { 0.0f, 0.025f, 0.095f };
-            float wx = M[0]*lp[0] + M[4]*lp[1] + M[8]*lp[2]  + M[12];
-            float wy = M[1]*lp[0] + M[5]*lp[1] + M[9]*lp[2]  + M[13];
-            float wz = M[2]*lp[0] + M[6]*lp[1] + M[10]*lp[2] + M[14];
-            if (isfinite(wx) && isfinite(wy) && isfinite(wz) &&
-                fabsf(wy - mouth_pos[1]) < 0.6f) {
-                mouth_pos[0] = wx; mouth_pos[1] = wy; mouth_pos[2] = wz;
+        if (e->uni_anim.bone_skin && hbi >= 0 && (uint32_t)hbi < e->uni_model.n_bones) {
+            const float *M = e->uni_anim.bone_skin + (size_t)hbi * 16;
+            float wx = M[0]*mouth_rest[0] + M[4]*mouth_rest[1] + M[8]*mouth_rest[2]  + M[12];
+            float wy = M[1]*mouth_rest[0] + M[5]*mouth_rest[1] + M[9]*mouth_rest[2]  + M[13];
+            float wz = M[2]*mouth_rest[0] + M[6]*mouth_rest[1] + M[10]*mouth_rest[2] + M[14];
+            if (isfinite(wx) && isfinite(wy) && isfinite(wz)) {
+                mouth_posed[0] = wx; mouth_posed[1] = wy; mouth_posed[2] = wz;
+                extract_orthonormal_axes(M, head_axes);
+            }
+        }
+        if (e->uni_anim.bone_skin) {
+            static const int ZU7[SLAB_NUM_ZONES] = {
+                UNI_H_HIPS, UNI_H_CHEST, UNI_H_HEAD,
+                UNI_H_L_UPPER_LEG, UNI_H_R_UPPER_LEG, UNI_H_L_LOWER_LEG, UNI_H_R_LOWER_LEG
+            };
+            for (int z = 0; z < SLAB_NUM_ZONES; z++) {
+                int bi = e->uni_model.human_bone[ZU7[z]];
+                if (bi >= 0 && (uint32_t)bi < e->uni_model.n_bones) {
+                    memcpy(zx[z], e->uni_anim.bone_skin + (size_t)bi * 16, 16 * sizeof(float));
+                }
             }
         }
     }
-    stocking_lab_set_scene_state(&e->stocking_lab, skirt_on, mouth_open, mouth_pos);
+    stocking_lab_set_scene_state_ex(&e->stocking_lab, skirt_on, mouth_open, mouth_rest, mouth_posed, head_axes);
+    stocking_lab_set_zone_xforms(&e->stocking_lab, zx);
+
     /* Fluid 2.0: Bone-bound pose-coupled gravity vector for Torso, Head, L Thigh, R Thigh */
     float zg[4][3];
     for (int z = 0; z < 4; z++) {
@@ -797,29 +870,13 @@ static void sync_fluid_scene_state(AnyDollEngine *e) {
         zg[z][2] = e->stocking_lab.grav_dir[2];
     }
     const float *g = e->stocking_lab.grav_dir;
-    if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready && e->robin_app.fr.deform) {
-        static const char *const ZB[4] = { "Bip001 Spine2", "Bip001 Head", "Bip001 L Thigh", "Bip001 R Thigh" };
-        for (int z = 0; z < 4; z++) {
-            int bi = body_find_bone(&e->robin_pk, ZB[z]);
-            if (bi >= 0 && (uint32_t)bi < e->robin_pk.n_bones) {
-                const float *M = e->robin_app.fr.deform + (size_t)bi * 16;
-                /* Inverse rotation = transpose of upper 3x3 */
-                zg[z][0] = M[0]*g[0] + M[1]*g[1] + M[2]*g[2];
-                zg[z][1] = M[4]*g[0] + M[5]*g[1] + M[6]*g[2];
-                zg[z][2] = M[8]*g[0] + M[9]*g[1] + M[10]*g[2];
-            }
-        }
-    } else if (e->mode == ANYDOLL_MODE_UNIVERSAL && e->uni_anim.bone_world) {
-        static const int ZU[4] = { UNI_H_CHEST, UNI_H_HEAD, UNI_H_L_UPPER_LEG, UNI_H_R_UPPER_LEG };
-        for (int z = 0; z < 4; z++) {
-            int bi = e->uni_model.human_bone[ZU[z]];
-            if (bi >= 0 && (uint32_t)bi < e->uni_model.n_bones) {
-                const float *M = e->uni_anim.bone_world + (size_t)bi * 16;
-                zg[z][0] = M[0]*g[0] + M[1]*g[1] + M[2]*g[2];
-                zg[z][1] = M[4]*g[0] + M[5]*g[1] + M[6]*g[2];
-                zg[z][2] = M[8]*g[0] + M[9]*g[1] + M[10]*g[2];
-            }
-        }
+    static const int Z4_MAP[4] = { 1, 2, 3, 4 }; /* Chest, Head, L_Thigh, R_Thigh */
+    for (int z = 0; z < 4; z++) {
+        const float *M = zx[Z4_MAP[z]];
+        /* Inverse rotation = transpose of upper 3x3 (maps world gravity -> rest-space bone gravity) */
+        zg[z][0] = M[0]*g[0] + M[1]*g[1] + M[2]*g[2];
+        zg[z][1] = M[4]*g[0] + M[5]*g[1] + M[6]*g[2];
+        zg[z][2] = M[8]*g[0] + M[9]*g[1] + M[10]*g[2];
     }
     stocking_lab_set_zone_gravity(&e->stocking_lab, zg);
 }
@@ -3223,7 +3280,8 @@ void anydoll_get_stocking_liquid(const AnyDollEngine *e, float out10[10]) {
 }
 
 static int pick_universal_surface(const AnyDollEngine *e, float norm_x, float norm_y,
-                                  float out_world[3], float out_wnrm[3], float out_rest[3]) {
+                                  float out_world[3], float out_wnrm[3],
+                                  float out_rest[3], float out_rnrm[3]) {
     if (!e || e->mode != ANYDOLL_MODE_UNIVERSAL || !e->uni_anim.skinned_pos || !e->uni_model.indices) return 0;
     float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
     float eye[3], view[16], vp[16];
@@ -3284,6 +3342,26 @@ static int pick_universal_surface(const AnyDollEngine *e, float norm_x, float no
                 out_rest[0] = w0 * r0[0] + u * r1[0] + v * r2[0];
                 out_rest[1] = w0 * r0[1] + u * r1[1] + v * r2[1];
                 out_rest[2] = w0 * r0[2] + u * r1[2] + v * r2[2];
+                if (out_rnrm) {
+                    if (m->rest_nrm) {
+                        const float *n0 = m->rest_nrm + 3 * (size_t)i0;
+                        const float *n1 = m->rest_nrm + 3 * (size_t)i1;
+                        const float *n2 = m->rest_nrm + 3 * (size_t)i2;
+                        float rx = w0 * n0[0] + u * n1[0] + v * n2[0];
+                        float ry = w0 * n0[1] + u * n1[1] + v * n2[1];
+                        float rz = w0 * n0[2] + u * n1[2] + v * n2[2];
+                        float rl = sqrtf(rx * rx + ry * ry + rz * rz);
+                        if (rl > 1e-6f) { out_rnrm[0] = rx / rl; out_rnrm[1] = ry / rl; out_rnrm[2] = rz / rl; }
+                        else { out_rnrm[0] = fn[0]; out_rnrm[1] = fn[1]; out_rnrm[2] = fn[2]; }
+                    } else {
+                        float re1[3] = { r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2] };
+                        float re2[3] = { r2[0] - r0[0], r2[1] - r0[1], r2[2] - r0[2] };
+                        float rfn[3] = { re1[1]*re2[2] - re1[2]*re2[1], re1[2]*re2[0] - re1[0]*re2[2], re1[0]*re2[1] - re1[1]*re2[0] };
+                        float rfl = sqrtf(rfn[0]*rfn[0] + rfn[1]*rfn[1] + rfn[2]*rfn[2]);
+                        if (rfl > 1e-6f) { out_rnrm[0] = rfn[0]/rfl; out_rnrm[1] = rfn[1]/rfl; out_rnrm[2] = rfn[2]/rfl; }
+                        else { out_rnrm[0] = fn[0]; out_rnrm[1] = fn[1]; out_rnrm[2] = fn[2]; }
+                    }
+                }
             }
         }
     }
@@ -3315,6 +3393,7 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
             rest[2] = 0.068f;
             memcpy(world, rest, 12);
             wnrm[0] = 0.0f; wnrm[1] = 0.1f; wnrm[2] = 1.0f;
+            rnrm[0] = 0.0f; rnrm[1] = 0.1f; rnrm[2] = 1.0f;
             picked = 1;
         }
         if (!picked) return 0;
@@ -3331,18 +3410,23 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
             A[8]*wnrm[0] + A[9]*wnrm[1] + A[10]*wnrm[2]
         };
         if (!e->robin_gl) { memcpy(arm_p, rest, 12); arm_n[0] = 0.0f; arm_n[1] = 0.1f; arm_n[2] = 1.0f; }
-        /* Classify exact surface layer: 0 = stocking/bare leg, 1 = outer dress/skirt/torso, 2 = head/face/mouth */
+        /* Classify exact surface layer in pose-invariant REST space:
+         * 0 = stocking/bare leg, 1 = outer dress/skirt/torso, 2 = head/face/mouth */
         int layer = 1;
-        if (hit_zone == 1 || arm_p[1] >= 1.31f) {
+        if (hit_zone == 1 || rest[1] >= 1.31f) {
             layer = 2;
         } else if (hit_stock) {
             layer = 0;
-        } else if (arm_p[1] < 0.96f) {
-            if (!e->stocking_lab.skirt_on || arm_p[1] < 0.54f) layer = 0;
+        } else if (rest[1] < 0.96f) {
+            float y_hem = (e->stocking_lab.has_profile && e->stocking_lab.y_skirt_hem > 0.40f)
+                          ? e->stocking_lab.y_skirt_hem : 0.62f;
+            if (!e->stocking_lab.skirt_on || rest[1] < y_hem - 0.02f) layer = 0;
             else layer = 1; /* Outer flared skirt panel */
         }
-        const float *surf_p = (layer == 0) ? rest : arm_p;
-        if (stocking_lab_splash_surface(&e->stocking_lab, surf_p, arm_p, arm_n, layer, 1.0f) > 0.0f) {
+        /* v3.9.103: ALL surface layers store & evaluate strictly in REST space (rest, rnrm),
+         * while airborne splash-crown bursts launch from posed space (arm_p, arm_n). */
+        const float *surf_p = rest;
+        if (stocking_lab_splash_surface_ex(&e->stocking_lab, rest, rnrm, arm_p, arm_n, layer, 1.0f) > 0.0f) {
             /* Subtle soft-body micro-tremor impulse where liquid impacts Robin (Z-up world) */
             float imp[3] = { -wnrm[0] * 0.24f, -wnrm[1] * 0.24f, -wnrm[2] * 0.24f - 0.14f };
             int sidx;
@@ -3360,9 +3444,9 @@ int anydoll_stocking_splash_at(AnyDollEngine *e, float norm_x, float norm_y) {
     }
 
     if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        float world[3], wnrm[3], rest[3];
-        if (!pick_universal_surface(e, norm_x, norm_y, world, wnrm, rest)) return 0;
-        if (stocking_lab_splash_world(&e->stocking_lab, rest, world, wnrm, 1.0f) > 0.0f) {
+        float world[3], wnrm[3], rest[3], rnrm[3];
+        if (!pick_universal_surface(e, norm_x, norm_y, world, wnrm, rest, rnrm)) return 0;
+        if (stocking_lab_splash_world_ex(&e->stocking_lab, rest, rnrm, world, wnrm, 1.0f) > 0.0f) {
             uni_anim_set_look(&e->uni_anim,
                               um_clampf((norm_x - 0.5f) * 0.90f, -0.55f, 0.55f),
                               um_clampf((0.40f - norm_y) * 0.65f, -0.35f, 0.35f));

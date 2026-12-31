@@ -49,7 +49,7 @@ struct UniGL {
     float *dyn_vb;
 
     GLuint vao_mesh, vao_empty, vao_air;
-    GLuint vb_dyn, vb_uv, vb_rest, vb_air, ib, ubo_fluid;
+    GLuint vb_dyn, vb_uv, vb_rest, vb_rnrm, vb_air, ib, ubo_fluid;
     GLuint tex[UNI_MAX_TEX];
     GLuint tex_white, tex_wet;
     uint8_t mat_hidden[UNI_MAX_MAT];
@@ -360,6 +360,7 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glGenBuffers(1, &g->vb_dyn);
     glGenBuffers(1, &g->vb_uv);
     glGenBuffers(1, &g->vb_rest);
+    glGenBuffers(1, &g->vb_rnrm);
     glGenBuffers(1, &g->ib);
     glGenBuffers(1, &g->ubo_fluid);
     {
@@ -387,6 +388,18 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 3 * sizeof(float)), m->rest_pos, GL_STATIC_DRAW);
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, 12, (const void *)0);
+
+    glBindBuffer(GL_ARRAY_BUFFER, g->vb_rnrm);
+    if (m->rest_nrm) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 3 * sizeof(float)), m->rest_nrm, GL_STATIC_DRAW);
+    } else {
+        float *zn = (float *)calloc((size_t)m->n_verts * 3, sizeof(float));
+        if (zn) { for (uint32_t i = 0; i < m->n_verts; i++) zn[i * 3 + 2] = 1.0f; }
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 3 * sizeof(float)), zn, GL_STATIC_DRAW);
+        free(zn);
+    }
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, 12, (const void *)0);
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->ib);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_indices * sizeof(uint32_t)), m->indices, GL_STATIC_DRAW);
@@ -428,6 +441,7 @@ void uni_gl_destroy(UniGL *g) {
     if (g->vb_dyn) glDeleteBuffers(1, &g->vb_dyn);
     if (g->vb_uv) glDeleteBuffers(1, &g->vb_uv);
     if (g->vb_rest) glDeleteBuffers(1, &g->vb_rest);
+    if (g->vb_rnrm) glDeleteBuffers(1, &g->vb_rnrm);
     if (g->vb_air) glDeleteBuffers(1, &g->vb_air);
     if (g->ib) glDeleteBuffers(1, &g->ib);
     if (g->ubo_fluid) glDeleteBuffers(1, &g->ubo_fluid);

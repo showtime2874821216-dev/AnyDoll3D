@@ -42,7 +42,11 @@ enum {
     SLAB_MAX_DROPS     = 160,
     SLAB_MAX_GPU_DROPS = 64,
     SLAB_MAX_AIR       = 96,
-    SLAB_UBO_FLOATS    = (2 + SLAB_MAX_GPU_DROPS * 3) * 4 /* 776 floats = 3104 bytes std140 */
+    SLAB_UBO_FLOATS    = (2 + SLAB_MAX_GPU_DROPS * 3) * 4, /* 776 floats = 3104 bytes std140 */
+    SLAB_PROF_NY       = 32,
+    SLAB_PROF_HY       = 16,
+    SLAB_PROF_NT       = 24,
+    SLAB_NUM_ZONES     = 7  /* 0=Hips/Skirt, 1=Spine2/Chest, 2=Head, 3=L_Thigh, 4=R_Thigh, 5=L_Calf, 6=R_Calf */
 };
 
 typedef struct StockingLabLiquidParams {
@@ -90,6 +94,8 @@ typedef struct SlabDrop3D {
     uint8_t layer;         /* 0=leg/stocking, 1=outer dress/skirt/torso, 2=face/head/mouth */
     uint8_t pinned;        /* 1=contact-angle hysteresis pinned */
     uint8_t in_mouth;      /* 1=pooled inside/on open lower lip cavity */
+    uint8_t bone_zone;     /* 0..6 bone zone for rest->posed strand transform */
+    uint8_t _pad3[3];
     float   pos[3];        /* exact 3D armature/rest Y-up surface position (m) */
     float   nrm[3];        /* exact 3D outward surface normal (unit) */
     float   vel[3];        /* tangential 3D surface velocity (m/s) */
@@ -137,10 +143,24 @@ typedef struct StockingLab {
     int     skirt_on;      /* 1=outer dress/skirt active (flows down flared outer skirt cone to hem!) */
     float   mouth_open;    /* live mouth opening [0..1] */
     float   mouth_wetness; /* wet cavity/lower-lip gloss [0..1] */
-    float   mouth_pos[3];  /* live 3D mouth center in armature Y-up space */
+    float   mouth_pos[3];  /* REST-space 3D mouth center (matches v_rest in shaders & SlabDrop3D) */
+    float   mouth_posed[3];/* POSED-space 3D mouth center (for 3D airborne/strand rendering only) */
+    float   head_axes[9];  /* POSED-space head orthonormal basis: right[0..2], up[3..5], fwd[6..8] */
+    int     mouth_posed_valid;
     float   grav_dir[3];   /* unit world gravity direction (gyroscope-coupled, default 0,-1,0) */
     float   zone_grav[4][3]; /* bone-local rest-space gravity for [0=torso,1=head,2=L_leg,3=R_leg] */
     int     zone_grav_valid;
+    float   zone_xform[SLAB_NUM_ZONES][16]; /* rest->posed 4x4 column-major bone matrices for strands */
+    int     zone_xform_valid;
+    /* Real-mesh polar radius lookup tables built at load time (zero runtime mesh search) */
+    int     has_profile;
+    float   r_leg_r[SLAB_PROF_NY][SLAB_PROF_NT];
+    float   r_leg_l[SLAB_PROF_NY][SLAB_PROF_NT];
+    float   r_outer[SLAB_PROF_NY][SLAB_PROF_NT];
+    float   r_head[SLAB_PROF_HY][SLAB_PROF_NT];
+    float   y_skirt_hem;
+    float   y_chin;
+    float   head_center[3];
     float   rain_accum;
     float   accum_dt;
     float   retained_ml;
@@ -302,6 +322,233 @@ static inline void slab_surface_uv_to_pos(const SlabBodyBounds *b, int region, f
     }
 }
 
+static inline uint8_t slab_classify_bone_zone(const SlabBodyBounds *b, uint8_t layer, const float rest_pos[3])
+{
+    if (layer == 2) return 2; /* Head */
+    if (layer == 1) {
+        return (rest_pos[1] < b->y_hip + 0.02f) ? 0 : 1; /* 0=Hips/Skirt, 1=Spine2/Chest */
+    }
+    float y_knee = b->y_foot + (b->y_hip - b->y_foot) * 0.52f;
+    int is_left = (rest_pos[0] >= 0.0f) ? 1 : 0;
+    if (rest_pos[1] >= y_knee) return (uint8_t)(is_left ? 3 : 4); /* L/R Thigh */
+    return (uint8_t)(is_left ? 5 : 6); /* L/R Calf */
+}
+
+static inline void slab_xform_pt(const float M[16], const float p[3], float out[3])
+{
+    out[0] = M[0]*p[0] + M[4]*p[1] + M[8]*p[2]  + M[12];
+    out[1] = M[1]*p[0] + M[5]*p[1] + M[9]*p[2]  + M[13];
+    out[2] = M[2]*p[0] + M[6]*p[1] + M[10]*p[2] + M[14];
+}
+
+static inline float slab_sample_profile(const float *tbl, int ny, int nt,
+                                        float ty, float theta,
+                                        float *out_dr_dty, float *out_dr_dth)
+{
+    float fy = slab_clampf(ty, 0.0f, 1.0f) * (float)(ny - 1);
+    int y0 = (int)floorf(fy);
+    if (y0 >= ny - 1) y0 = ny - 2;
+    if (y0 < 0) y0 = 0;
+    int y1 = y0 + 1;
+    float wy = fy - (float)y0;
+
+    float u = theta * 0.159154943f + 0.5f;
+    u -= floorf(u);
+    float ft = u * (float)nt;
+    int t0 = ((int)floorf(ft)) % nt;
+    if (t0 < 0) t0 += nt;
+    int t1 = (t0 + 1) % nt;
+    float wt = ft - floorf(ft);
+
+    float v00 = tbl[y0 * nt + t0], v01 = tbl[y0 * nt + t1];
+    float v10 = tbl[y1 * nt + t0], v11 = tbl[y1 * nt + t1];
+    float r0 = v00 + (v01 - v00) * wt;
+    float r1 = v10 + (v11 - v10) * wt;
+    float r  = r0 + (r1 - r0) * wy;
+    if (out_dr_dty) *out_dr_dty = (r1 - r0) * (float)(ny - 1);
+    if (out_dr_dth) {
+        int tm = (t0 + nt - 1) % nt;
+        float rm = tbl[y0 * nt + tm] * (1.0f - wy) + tbl[y1 * nt + tm] * wy;
+        float rp = tbl[y0 * nt + t1] * (1.0f - wy) + tbl[y1 * nt + t1] * wy;
+        *out_dr_dth = (rp - rm) * ((float)nt / (2.0f * 6.28318530f));
+    }
+    return r;
+}
+
+static inline void slab_fill_and_smooth_profile(float *tbl, int ny, int nt, float fallback_min, float fallback_max)
+{
+    /* Fill empty theta bins from nearest populated azimuth in same Y row */
+    for (int yi = 0; yi < ny; yi++) {
+        float row_sum = 0.0f;
+        int row_cnt = 0;
+        for (int ti = 0; ti < nt; ti++) {
+            float v = tbl[yi * nt + ti];
+            if (v > 1e-4f) { row_sum += v; row_cnt++; }
+        }
+        if (row_cnt > 0 && row_cnt < nt) {
+            float avg = row_sum / (float)row_cnt;
+            for (int ti = 0; ti < nt; ti++) {
+                if (tbl[yi * nt + ti] <= 1e-4f) {
+                    float best = avg;
+                    for (int d = 1; d <= nt / 2; d++) {
+                        float a = tbl[yi * nt + ((ti + d) % nt)];
+                        float b = tbl[yi * nt + ((ti + nt - d) % nt)];
+                        if (a > 1e-4f && b > 1e-4f) { best = 0.5f * (a + b); break; }
+                        if (a > 1e-4f) { best = a; break; }
+                        if (b > 1e-4f) { best = b; break; }
+                    }
+                    tbl[yi * nt + ti] = best;
+                }
+            }
+        }
+    }
+    /* Fill empty Y rows from nearest populated Y row */
+    for (int yi = 0; yi < ny; yi++) {
+        if (tbl[yi * nt] > 1e-4f) continue;
+        int src = -1;
+        for (int d = 1; d < ny; d++) {
+            if (yi - d >= 0 && tbl[(yi - d) * nt] > 1e-4f) { src = yi - d; break; }
+            if (yi + d < ny && tbl[(yi + d) * nt] > 1e-4f) { src = yi + d; break; }
+        }
+        for (int ti = 0; ti < nt; ti++) {
+            tbl[yi * nt + ti] = (src >= 0) ? tbl[src * nt + ti] : fallback_min;
+        }
+    }
+    /* Light 3-tap azimuth smoothing so surface normal gradient is smooth & noise-free */
+    float tmp[SLAB_PROF_NT];
+    for (int yi = 0; yi < ny; yi++) {
+        for (int ti = 0; ti < nt; ti++) {
+            float v0 = tbl[yi * nt + ((ti + nt - 1) % nt)];
+            float v1 = tbl[yi * nt + ti];
+            float v2 = tbl[yi * nt + ((ti + 1) % nt)];
+            tmp[ti] = slab_clampf(0.22f * v0 + 0.56f * v1 + 0.22f * v2, fallback_min, fallback_max);
+        }
+        for (int ti = 0; ti < nt; ti++) tbl[yi * nt + ti] = tmp[ti];
+    }
+}
+
+/* Sample true rest-pose mesh contour into compact polar radius lookup tables (all modalities) */
+static void stocking_lab_build_profile(StockingLab *lab, const float *rest_pts, uint32_t n_pts, int is_robin)
+{
+    if (!lab || !rest_pts || n_pts < 3) return;
+    memset(lab->r_leg_r, 0, sizeof(lab->r_leg_r));
+    memset(lab->r_leg_l, 0, sizeof(lab->r_leg_l));
+    memset(lab->r_outer, 0, sizeof(lab->r_outer));
+    memset(lab->r_head,  0, sizeof(lab->r_head));
+
+    float yf = lab->bounds.y_foot, yh = lab->bounds.y_hip, yt = lab->bounds.y_top;
+    float lh = fmaxf(yh - yf, 0.25f);
+    float th = fmaxf(yt - yh, 0.25f);
+    float y_neck = yh + th * 0.54f;
+    float scale = fmaxf((yt - yf) / 1.64f, 0.35f);
+
+    /* Estimate true head center & chin from vertices above y_neck */
+    float hx_sum = 0.0f, hy_min = yt, hy_max = y_neck, hz_sum = 0.0f;
+    int h_cnt = 0;
+    for (uint32_t i = 0; i < n_pts; i++) {
+        const float *p = rest_pts + (size_t)i * 3;
+        if (p[1] < y_neck || p[1] > yt) continue;
+        float r = hypotf(p[0], p[2]);
+        if (r > 0.14f * scale) continue; /* skip hair/wings/halo */
+        hx_sum += p[0]; hz_sum += p[2]; h_cnt++;
+        if (p[1] < hy_min) hy_min = p[1];
+        if (p[1] > hy_max) hy_max = p[1];
+    }
+    if (is_robin) {
+        lab->head_center[0] = 0.0f;
+        lab->head_center[1] = 1.402f;
+        lab->head_center[2] = -0.015f;
+        lab->y_chin = 1.326f;
+    } else if (h_cnt >= 8) {
+        lab->head_center[0] = hx_sum / (float)h_cnt;
+        lab->head_center[1] = 0.5f * (hy_min + hy_max);
+        lab->head_center[2] = hz_sum / (float)h_cnt - 0.010f * scale;
+        lab->y_chin = fmaxf(hy_min, y_neck);
+    } else {
+        lab->head_center[0] = 0.0f;
+        lab->head_center[1] = y_neck + (yt - y_neck) * 0.45f;
+        lab->head_center[2] = 0.0f;
+        lab->y_chin = y_neck;
+    }
+
+    float max_skirt_r = 0.34f * scale;
+    float max_torso_r = 0.23f * scale;
+    float max_leg_r   = 0.125f * scale;
+    float skirt_min_y = yh;
+
+    for (uint32_t i = 0; i < n_pts; i++) {
+        const float *p = rest_pts + (size_t)i * 3;
+        float x = p[0], y = p[1], z = p[2];
+        if (!isfinite(x) || !isfinite(y) || !isfinite(z)) continue;
+
+        /* 1. Leg profiles (below y_hip) */
+        if (y >= yf && y <= yh) {
+            int leg = (x >= 0.0f) ? 1 : 0;
+            float cx, cz;
+            slab_leg_center_xz_b(&lab->bounds, y, &cx, &cz);
+            float tx = x - (leg ? cx : -cx), tz = z - cz;
+            float rl = hypotf(tx, tz);
+            if (rl > 0.015f * scale && rl < max_leg_r) {
+                float ty = (y - yf) / lh;
+                int yi = (int)slab_clampf(floorf(ty * (float)SLAB_PROF_NY), 0.0f, (float)(SLAB_PROF_NY - 1));
+                float u = atan2f(tz, tx) * 0.159154943f + 0.5f;
+                u -= floorf(u);
+                int ti = ((int)floorf(u * (float)SLAB_PROF_NT)) % SLAB_PROF_NT;
+                float *dst = leg ? &lab->r_leg_l[yi][ti] : &lab->r_leg_r[yi][ti];
+                if (rl > *dst) *dst = rl;
+            }
+        }
+
+        /* 2. Outer body / skirt profile (y_foot .. y_neck), filtering outstretched arms & far hair */
+        if (y >= yf && y <= y_neck) {
+            float r = hypotf(x, z);
+            float r_cap = (y < yh) ? max_skirt_r : max_torso_r;
+            /* Above waist, exclude side arms (|x| > 0.18*scale) so torso profile hugs chest/waist */
+            if (y >= yh - 0.04f * scale && fabsf(x) > 0.18f * scale) continue;
+            if (r > 0.03f * scale && r < r_cap) {
+                float ty = (y - yf) / fmaxf(y_neck - yf, 0.30f);
+                int yi = (int)slab_clampf(floorf(ty * (float)SLAB_PROF_NY), 0.0f, (float)(SLAB_PROF_NY - 1));
+                float u = atan2f(z, x) * 0.159154943f + 0.5f;
+                u -= floorf(u);
+                int ti = ((int)floorf(u * (float)SLAB_PROF_NT)) % SLAB_PROF_NT;
+                if (r > lab->r_outer[yi][ti]) lab->r_outer[yi][ti] = r;
+                /* Track lowest Y where front/back outer skirt extends beyond bare legs */
+                if (y < yh && y > yf + lh * 0.45f && z > 0.12f * scale && r > 0.16f * scale) {
+                    if (y < skirt_min_y) skirt_min_y = y;
+                }
+            }
+        }
+
+        /* 3. Head/face profile (y_chin .. y_top) */
+        if (y >= lab->y_chin && y <= yt) {
+            float dx = x - lab->head_center[0];
+            float dz = z - lab->head_center[2];
+            float rh = hypotf(dx, dz);
+            if (rh > 0.02f * scale && rh < 0.125f * scale) {
+                float ty = (y - lab->y_chin) / fmaxf(yt - lab->y_chin, 0.10f);
+                int yi = (int)slab_clampf(floorf(ty * (float)SLAB_PROF_HY), 0.0f, (float)(SLAB_PROF_HY - 1));
+                float u = atan2f(dz, dx) * 0.159154943f + 0.5f;
+                u -= floorf(u);
+                int ti = ((int)floorf(u * (float)SLAB_PROF_NT)) % SLAB_PROF_NT;
+                if (rh > lab->r_head[yi][ti]) lab->r_head[yi][ti] = rh;
+            }
+        }
+    }
+
+    slab_fill_and_smooth_profile(&lab->r_leg_r[0][0], SLAB_PROF_NY, SLAB_PROF_NT, 0.028f * scale, max_leg_r);
+    slab_fill_and_smooth_profile(&lab->r_leg_l[0][0], SLAB_PROF_NY, SLAB_PROF_NT, 0.028f * scale, max_leg_r);
+    slab_fill_and_smooth_profile(&lab->r_outer[0][0], SLAB_PROF_NY, SLAB_PROF_NT, 0.075f * scale, max_skirt_r);
+    slab_fill_and_smooth_profile(&lab->r_head[0][0],  SLAB_PROF_HY, SLAB_PROF_NT, 0.042f * scale, 0.125f * scale);
+
+    if (skirt_min_y < yh - 0.06f * scale) {
+        lab->y_skirt_hem = slab_clampf(skirt_min_y + 0.008f * scale, yf + lh * 0.52f, yh - 0.05f * scale);
+    } else {
+        lab->y_skirt_hem = yf + lh * (is_robin ? 0.65f : 0.62f);
+    }
+    lab->has_profile = 1;
+}
+
+
 static inline float slab_film_cap_factor(float visc, float st)
 {
     float vn = slab_clampf((visc - 1.0f) / 7.0f, 0.0f, 1.0f);
@@ -314,6 +561,12 @@ static inline float slab_drop_radius_from_mass(float mass, float st)
     /* Physical spherical-cap footprint radius r ~ c * V^(1/3); higher surface tension -> tighter dome */
     float r = 0.00245f * cbrtf(fmaxf(mass, 0.15f)) * (1.14f - 0.16f * slab_clampf(st, 0.3f, 1.5f));
     return slab_clampf(r, 0.0021f, 0.0155f);
+}
+
+static inline float slab_drop_radius_visc(float mass, float st, float visc)
+{
+    float vn = slab_clampf((visc - 1.0f) / 7.0f, 0.0f, 1.0f);
+    return slab_clampf(slab_drop_radius_from_mass(mass, st) * (1.0f + 0.24f * vn), 0.0021f, 0.0175f);
 }
 
 static inline void slab_spawn_air_drop(StockingLab *lab, uint8_t kind,
@@ -544,7 +797,44 @@ static void stocking_lab_set_scene_state(StockingLab *lab, int skirt_on,
         lab->mouth_pos[0] = mouth_pos[0];
         lab->mouth_pos[1] = mouth_pos[1];
         lab->mouth_pos[2] = mouth_pos[2];
+        if (!lab->mouth_posed_valid) {
+            lab->mouth_posed[0] = mouth_pos[0];
+            lab->mouth_posed[1] = mouth_pos[1];
+            lab->mouth_posed[2] = mouth_pos[2];
+        }
     }
+}
+
+static void stocking_lab_set_scene_state_ex(StockingLab *lab, int skirt_on,
+                                            float mouth_open,
+                                            const float mouth_rest[3],
+                                            const float mouth_posed[3],
+                                            const float head_axes[9])
+{
+    if (!lab) return;
+    lab->skirt_on = skirt_on ? 1 : 0;
+    lab->mouth_open = slab_clampf(mouth_open, 0.0f, 1.0f);
+    if (mouth_rest) {
+        lab->mouth_pos[0] = mouth_rest[0];
+        lab->mouth_pos[1] = mouth_rest[1];
+        lab->mouth_pos[2] = mouth_rest[2];
+    }
+    if (mouth_posed) {
+        lab->mouth_posed[0] = mouth_posed[0];
+        lab->mouth_posed[1] = mouth_posed[1];
+        lab->mouth_posed[2] = mouth_posed[2];
+        lab->mouth_posed_valid = 1;
+    }
+    if (head_axes) {
+        memcpy(lab->head_axes, head_axes, sizeof(lab->head_axes));
+    }
+}
+
+static void stocking_lab_set_zone_xforms(StockingLab *lab, const float xforms[SLAB_NUM_ZONES][16])
+{
+    if (!lab || !xforms) return;
+    memcpy(lab->zone_xform, xforms, sizeof(lab->zone_xform));
+    lab->zone_xform_valid = 1;
 }
 
 static void stocking_lab_dry(StockingLab *lab)
@@ -587,8 +877,15 @@ static void stocking_lab_init(StockingLab *lab)
     lab->params.opacity         = 0.07f;
     lab->skirt_on               = 1;
     lab->mouth_pos[0]           = 0.0f;
-    lab->mouth_pos[1]           = 1.405f;
-    lab->mouth_pos[2]           = 0.095f;
+    lab->mouth_pos[1]           = 1.354f;
+    lab->mouth_pos[2]           = 0.0655f;
+    lab->mouth_posed[0]         = 0.0f;
+    lab->mouth_posed[1]         = 1.354f;
+    lab->mouth_posed[2]         = 0.0655f;
+    lab->head_axes[0] = 1.0f; lab->head_axes[4] = 1.0f; lab->head_axes[8] = 1.0f;
+    lab->y_skirt_hem            = 0.625f;
+    lab->y_chin                 = 1.326f;
+    lab->head_center[0] = 0.0f; lab->head_center[1] = 1.402f; lab->head_center[2] = -0.015f;
     lab->grav_dir[0]            = 0.0f;
     lab->grav_dir[1]            = -1.0f;
     lab->grav_dir[2]            = 0.0f;
@@ -686,6 +983,7 @@ static inline void slab_spawn_drop3d(StockingLab *lab, uint8_t layer,
     d->layer = layer;
     d->pinned = pinned;
     d->in_mouth = 0;
+    d->bone_zone = slab_classify_bone_zone(&lab->bounds, layer, pos);
     d->pos[0] = pos[0]; d->pos[1] = pos[1]; d->pos[2] = pos[2];
     float nl = sqrtf(nrm[0]*nrm[0] + nrm[1]*nrm[1] + nrm[2]*nrm[2]);
     if (nl > 1e-5f) { d->nrm[0] = nrm[0]/nl; d->nrm[1] = nrm[1]/nl; d->nrm[2] = nrm[2]/nl; }
@@ -701,8 +999,8 @@ static inline void slab_spawn_drop3d(StockingLab *lab, uint8_t layer,
     else { d->tail_dir[0] = 0.0f; d->tail_dir[1] = 1.0f; d->tail_dir[2] = 0.0f; }
     d->tail_len = 0.0f;
     d->mass = slab_clampf(mass, 0.8f, 110.0f);
-    d->radius = slab_clampf(slab_drop_radius_from_mass(d->mass, lab->params.surface_tension) * (layer == 2 ? 0.72f : 0.92f),
-                            0.0020f, layer == 2 ? 0.0095f : 0.0145f);
+    d->radius = slab_clampf(slab_drop_radius_visc(d->mass, lab->params.surface_tension, lab->params.viscosity) * (layer == 2 ? 0.72f : 0.94f),
+                            0.0020f, layer == 2 ? 0.0105f : 0.0165f);
     d->stretch = 1.0f;
     d->meander_ph = slab_randf(lab) * 6.28318530f;
     d->age = 0.0f;
@@ -711,9 +1009,10 @@ static inline void slab_spawn_drop3d(StockingLab *lab, uint8_t layer,
 
 /* Layer-aware impact splash:
  * surface_layer: 0 = leg/stocking, 1 = outer dress/skirt/torso, 2 = head/face/mouth */
-static float stocking_lab_splash_surface(StockingLab *lab, const float rest[3],
-                                         const float world_pos[3], const float world_nrm[3],
-                                         int surface_layer, float volume_mul)
+static float stocking_lab_splash_surface_ex(StockingLab *lab,
+                                            const float rest[3], const float rest_nrm[3],
+                                            const float world_pos[3], const float world_nrm[3],
+                                            int surface_layer, float volume_mul)
 {
     if (!lab || !rest) return 0.0f;
     float vol = lab->params.flow * slab_clampf(volume_mul, 0.05f, 4.0f);
@@ -858,34 +1157,53 @@ static float stocking_lab_splash_surface(StockingLab *lab, const float rest[3],
         slab_spawn_air_drop(lab, 0, p0, v_air, ar, 0.42f + slab_randf(lab) * 0.38f);
     }
 
-    /* Spawn rich multi-scale infinite-resolution 3D analytical GPU surface droplets on hit tangent plane */
+    /* Build REST-space surface normal & tangent basis strictly for REST-space SlabDrop3D */
+    float rn[3];
+    if (rest_nrm) { rn[0] = rest_nrm[0]; rn[1] = rest_nrm[1]; rn[2] = rest_nrm[2]; }
+    else { rn[0] = wn[0]; rn[1] = wn[1]; rn[2] = wn[2]; }
+    float rnl = sqrtf(rn[0]*rn[0] + rn[1]*rn[1] + rn[2]*rn[2]);
+    if (rnl > 1e-5f) { rn[0] /= rnl; rn[1] /= rnl; rn[2] /= rnl; }
+    else { rn[0] = 0.0f; rn[1] = 0.10f; rn[2] = 0.995f; }
+    float rt1[3] = { -rn[2], 0.0f, rn[0] };
+    float rt1l = sqrtf(rt1[0]*rt1[0] + rt1[2]*rt1[2]);
+    if (rt1l < 1e-4f) { rt1[0] = 1.0f; rt1[1] = 0.0f; rt1[2] = 0.0f; }
+    else { rt1[0] /= rt1l; rt1[2] /= rt1l; }
+    float rt2[3] = {
+        rn[1]*rt1[2] - rn[2]*rt1[1],
+        rn[2]*rt1[0] - rn[0]*rt1[2],
+        rn[0]*rt1[1] - rn[1]*rt1[0]
+    };
+
+    /* Spawn rich multi-scale infinite-resolution 3D analytical GPU surface droplets in REST space */
     int n3d_run = (int)slab_clampf(4.0f + vol * 0.55f, 3.0f, 8.0f);
     int n3d_sat = (int)slab_clampf(5.0f + vol * 0.70f, 4.0f, 10.0f);
-    float scatter_r = rad * (surface_layer == 2 ? 0.58f : 0.92f);
+    float scatter_r = rad * (surface_layer == 2 ? 0.55f : 0.88f);
+    float vn_sp = slab_clampf((lab->params.viscosity - 1.0f) / 7.0f, 0.0f, 1.0f);
     for (int k = 0; k < n3d_run; k++) {
         float ang = (float)k * (6.28318530f / (float)n3d_run) + slab_randf(lab) * 0.9f;
-        float rr = scatter_r * (0.10f + slab_randf(lab) * 0.68f);
+        float rr = scatter_r * (0.10f + slab_randf(lab) * 0.62f);
         float ca = cosf(ang), sa = sinf(ang);
         float dp[3] = {
-            rest[0] + (t1[0]*ca + t2[0]*sa) * rr,
-            rest[1] + (t1[1]*ca + t2[1]*sa) * rr,
-            rest[2] + (t1[2]*ca + t2[2]*sa) * rr
+            rest[0] + (rt1[0]*ca + rt2[0]*sa) * rr,
+            rest[1] + (rt1[1]*ca + rt2[1]*sa) * rr,
+            rest[2] + (rt1[2]*ca + rt2[2]*sa) * rr
         };
-        float m = (surface_layer == 2 ? 4.2f : 10.5f) + slab_randf(lab) * (surface_layer == 2 ? 7.5f : 15.0f);
-        float v0_3[3] = { 0.0f, -(0.025f + slab_randf(lab) * 0.045f) / powf(lab->params.viscosity, 0.55f), 0.0f };
-        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, wn, m, v0_3, 0);
+        /* Viscous splashes produce plumper coalescing beads so heavy drops creep instead of freezing */
+        float m = ((surface_layer == 2 ? 5.2f : 12.0f) + slab_randf(lab) * (surface_layer == 2 ? 8.5f : 16.0f)) * (1.0f + 0.35f * vn_sp);
+        float v0_3[3] = { 0.0f, -(0.024f + slab_randf(lab) * 0.040f) * expf(-3.2f * vn_sp), 0.0f };
+        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, rn, m, v0_3, 0);
     }
     for (int k = 0; k < n3d_sat; k++) {
         float ang = slab_randf(lab) * 6.28318530f;
-        float rr = scatter_r * (0.30f + slab_randf(lab) * 1.15f);
+        float rr = scatter_r * (0.28f + slab_randf(lab) * 1.05f);
         float ca = cosf(ang), sa = sinf(ang);
         float dp[3] = {
-            rest[0] + (t1[0]*ca + t2[0]*sa) * rr,
-            rest[1] + (t1[1]*ca + t2[1]*sa) * rr,
-            rest[2] + (t1[2]*ca + t2[2]*sa) * rr
+            rest[0] + (rt1[0]*ca + rt2[0]*sa) * rr,
+            rest[1] + (rt1[1]*ca + rt2[1]*sa) * rr,
+            rest[2] + (rt1[2]*ca + rt2[2]*sa) * rr
         };
         float m = (surface_layer == 2 ? 1.0f : 1.8f) + slab_randf(lab) * 3.8f;
-        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, wn, m, NULL, 1);
+        slab_spawn_drop3d(lab, (uint8_t)surface_layer, dp, rn, m, NULL, 1);
     }
     /* Open-mouth splash cavity intake: wet inner mouth & lower lip immediately when splashed near open mouth */
     if (surface_layer == 2 && lab->mouth_open > 0.12f) {
@@ -912,12 +1230,19 @@ static float stocking_lab_splash_surface(StockingLab *lab, const float rest[3],
     return deposited > 0.0f ? deposited : vol * 0.2f;
 }
 
-static float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
-                                       const float world_pos[3], const float world_nrm[3],
-                                       float volume_mul)
+static inline float stocking_lab_splash_surface(StockingLab *lab, const float rest[3],
+                                                const float world_pos[3], const float world_nrm[3],
+                                                int surface_layer, float volume_mul)
+{
+    return stocking_lab_splash_surface_ex(lab, rest, world_nrm, world_pos, world_nrm, surface_layer, volume_mul);
+}
+
+static float stocking_lab_splash_world_ex(StockingLab *lab, const float rest[3], const float rest_nrm[3],
+                                          const float world_pos[3], const float world_nrm[3],
+                                          float volume_mul)
 {
     if (!lab || !rest) return 0.0f;
-    float y_neck = lab->bounds.y_hip + (lab->bounds.y_top - lab->bounds.y_hip) * 0.56f;
+    float y_neck = lab->bounds.y_hip + (lab->bounds.y_top - lab->bounds.y_hip) * 0.54f;
     int layer = 0;
     if (rest[1] >= y_neck) {
         layer = 2; /* Head / Face / Mouth */
@@ -929,10 +1254,17 @@ static float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
         slab_leg_center_xz_b(&lab->bounds, rest[1], &cx, &cz);
         float dx = rest[0] - (leg ? cx : -cx), dz = rest[2] - cz;
         float r_leg = sqrtf(dx*dx + dz*dz);
-        float y_hem = lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.54f;
+        float y_hem = lab->has_profile ? lab->y_skirt_hem : (lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.62f);
         if (rest[1] >= y_hem && r_leg > 0.105f) layer = 1; /* Outer flared skirt surface! */
     }
-    return stocking_lab_splash_surface(lab, rest, world_pos, world_nrm, layer, volume_mul);
+    return stocking_lab_splash_surface_ex(lab, rest, rest_nrm, world_pos, world_nrm, layer, volume_mul);
+}
+
+static inline float stocking_lab_splash_world(StockingLab *lab, const float rest[3],
+                                              const float world_pos[3], const float world_nrm[3],
+                                              float volume_mul)
+{
+    return stocking_lab_splash_world_ex(lab, rest, world_nrm, world_pos, world_nrm, volume_mul);
 }
 
 static inline float stocking_lab_splash(StockingLab *lab, const float rest[3], float volume_mul)
@@ -1276,32 +1608,38 @@ static int stocking_lab_step(StockingLab *lab, float dt)
             }
         }
 
-        /* 3b. Step 64 3D analytical surface droplets (Outer Skirt Cone / Head-Face-OpenMouth / Legs) */
+        /* 3b. Step 64 3D analytical surface droplets (True-Mesh Conformal Profile + Monotonic Viscous Rheology) */
         int active_drops3d = 0;
         {
             float yf = lab->bounds.y_foot, yh = lab->bounds.y_hip, yt = lab->bounds.y_top;
-            float y_hem = yf + (yh - yf) * 0.54f;
+            float lh = fmaxf(yh - yf, 0.25f);
+            float th = fmaxf(yt - yh, 0.25f);
+            float y_neck = yh + th * 0.54f;
+            float y_hem = lab->has_profile ? lab->y_skirt_hem : (yf + lh * 0.62f);
+            float y_chin = lab->has_profile ? lab->y_chin : (lab->mouth_pos[1] - 0.032f);
             float mx = lab->mouth_pos[0], my = lab->mouth_pos[1], mz = lab->mouth_pos[2];
-            float dry_d3 = evap > 1e-4f ? (Da * 0.025f * evap) : 0.0f;
-            if (evap > 1e-4f) lab->mouth_wetness = fmaxf(0.0f, lab->mouth_wetness - Da * 0.025f * evap);
+            float vn = slab_clampf((visc - 1.0f) / 7.0f, 0.0f, 1.0f);
+            float dry_d3 = evap > 1e-4f ? (Da * 0.025f * evap * (1.0f - 0.55f * vn)) : 0.0f;
+            if (evap > 1e-4f) lab->mouth_wetness = fmaxf(0.0f, lab->mouth_wetness - Da * 0.022f * evap * (1.0f - 0.50f * vn));
             for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) {
                 SlabDrop3D *d = &lab->drops3d[i];
                 if (!d->active) continue;
                 d->age += Da;
                 if (dry_d3 > 0.0f) {
-                    d->mass -= dry_d3 * 3.5f;
+                    d->mass -= dry_d3 * 3.2f;
                     if (d->mass < 0.45f) { d->active = 0; changed = 1; continue; }
                 }
-                float m_crit = (d->layer == 2 ? 2.6f : 3.6f) + 4.4f * st * (0.65f + 0.35f * slab_clampf(visc / 3.5f, 0.25f, 2.2f));
-                m_crit *= powf(fmaxf(visc / 1.4f, 1.0f), 0.95f);
-                d->radius = slab_clampf(slab_drop_radius_from_mass(d->mass, st) * (d->layer == 2 ? 0.72f : 0.92f),
-                                        0.0020f, d->layer == 2 ? 0.0095f : 0.0145f);
+                /* Strictly monotonic yield mass: small beads pin at high visc, heavy beads creep slowly (never frozen dead) */
+                float m_crit_base = (d->layer == 2 ? 2.4f : 3.0f) + 2.8f * st;
+                float m_crit = m_crit_base * (1.0f + 1.45f * powf(vn, 0.85f));
+                d->radius = slab_clampf(slab_drop_radius_visc(d->mass, st, visc) * (d->layer == 2 ? 0.72f : 0.94f),
+                                        0.0020f, d->layer == 2 ? 0.0105f : 0.0165f);
                 if (d->pinned) {
                     d->vel[0] = d->vel[1] = d->vel[2] = 0.0f;
                     d->stretch += (1.0f - d->stretch) * fminf(Da * 10.0f, 1.0f);
                     if (d->mass > m_crit) {
                         d->pinned = 0;
-                        d->vel[1] = -0.020f / powf(visc, 0.55f);
+                        d->vel[1] = -0.022f * expf(-2.6f * vn);
                     }
                 } else {
                     /* Project bone-bound pose-coupled & gyroscope-tilted gravity onto droplet tangent plane */
@@ -1312,22 +1650,23 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     float gtx = g0x - gn * d->nrm[0];
                     float gty = g0y - gn * d->nrm[1];
                     float gtz = g0z - gn * d->nrm[2];
-                    float excess = slab_clampf(1.0f - (m_crit * 0.48f) / fmaxf(d->mass, 0.2f), -0.25f, 1.0f);
-                    float drag = (3.8f * powf(visc, 1.24f) * powf(fmaxf(visc / 1.4f, 1.0f), 0.7f)) / fmaxf(d->radius * 100.0f, 0.22f);
-                    float vmax = (d->layer == 2 ? 0.34f : 0.56f) / powf(visc, 0.58f) * powf(fminf(1.4f / visc, 1.0f), 1.4f);
+                    float excess = slab_clampf(1.0f - (m_crit * 0.55f) / fmaxf(d->mass, 0.2f), -0.15f, 1.0f);
+                    /* Strictly monotonic viscous drag & terminal velocity across visc 1.0 -> 8.0 */
+                    float drag = (2.8f + 54.0f * powf(vn, 1.55f)) / fmaxf(d->radius * 100.0f, 0.22f);
+                    float vmax = (d->layer == 2 ? 0.22f : 0.34f) * expf(-3.45f * vn);
                     /* Gentle organic horizontal meandering perpendicular to gravity & normal */
                     float sx = d->nrm[2], sz = -d->nrm[0];
                     float sl = hypotf(sx, sz);
                     if (sl > 1e-4f) { sx /= sl; sz /= sl; } else { sx = 1.0f; sz = 0.0f; }
-                    float m_lat = sinf(d->pos[1] * 38.0f + d->meander_ph) * 0.36f;
+                    float m_lat = sinf(d->pos[1] * 38.0f + d->meander_ph) * (0.34f * (1.0f - 0.70f * vn));
                     d->vel[0] += (gtx * excess + sx * m_lat - drag * d->vel[0]) * Da;
                     d->vel[1] += (gty * excess - drag * d->vel[1]) * Da;
                     d->vel[2] += (gtz * excess + sz * m_lat - drag * d->vel[2]) * Da;
                     /* Remove normal component of velocity so drop slides strictly on surface */
-                    float vn = d->vel[0]*d->nrm[0] + d->vel[1]*d->nrm[1] + d->vel[2]*d->nrm[2];
-                    d->vel[0] -= vn * d->nrm[0];
-                    d->vel[1] -= vn * d->nrm[1];
-                    d->vel[2] -= vn * d->nrm[2];
+                    float vn_dot = d->vel[0]*d->nrm[0] + d->vel[1]*d->nrm[1] + d->vel[2]*d->nrm[2];
+                    d->vel[0] -= vn_dot * d->nrm[0];
+                    d->vel[1] -= vn_dot * d->nrm[1];
+                    d->vel[2] -= vn_dot * d->nrm[2];
                     float spd = sqrtf(d->vel[0]*d->vel[0] + d->vel[1]*d->vel[1] + d->vel[2]*d->vel[2]);
                     if (spd > vmax && spd > 1e-5f) {
                         float sc = vmax / spd;
@@ -1338,68 +1677,106 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     d->pos[1] += d->vel[1] * Da;
                     d->pos[2] += d->vel[2] * Da;
 
-                    /* Surface-conformal geometry projection by layer: */
+                    /* Real-mesh conformal geometry projection by layer (zero centimeter-scale proxy drift!) */
                     if (d->layer == 1) {
-                        /* Outer body / dress / flared outer skirt cone (ZERO pass-through to inner legs!) */
-                        if (lab->skirt_on && d->pos[1] < yh) {
+                        if (lab->skirt_on && d->pos[1] <= y_hem) {
+                            /* Pinch off right at the real measured skirt hem into posed-space falling drip */
+                            float drip_p[3] = { d->pos[0], d->pos[1], d->pos[2] };
+                            if (lab->zone_xform_valid) slab_xform_pt(lab->zone_xform[d->bone_zone], d->pos, drip_p);
+                            float drip_v[3] = { d->vel[0] * 0.45f, d->vel[1] - 0.10f, d->vel[2] * 0.45f };
+                            slab_spawn_air_drop(lab, 1, drip_p, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.65f);
+                            d->active = 0; changed = 1; continue;
+                        } else if (!lab->skirt_on && d->pos[1] <= yh) {
+                            d->layer = 0;
+                        } else if (lab->has_profile) {
                             float ang = atan2f(d->pos[2], d->pos[0]);
                             float r_cur = hypotf(d->pos[0], d->pos[2]);
-                            float r_cone = fmaxf(lab->bounds.torso_r, 0.125f) + (yh - d->pos[1]) * 0.54f;
+                            float ty = slab_clampf((d->pos[1] - yf) / fmaxf(y_neck - yf, 0.30f), 0.0f, 1.0f);
+                            float dr_dty = 0.0f, dr_dth = 0.0f;
+                            float r_tgt = slab_sample_profile(&lab->r_outer[0][0], SLAB_PROF_NY, SLAB_PROF_NT, ty, ang, &dr_dty, &dr_dth);
+                            float r_new = r_cur + (r_tgt - r_cur) * fminf(Da * 18.0f, 1.0f);
+                            float ca = cosf(ang), sa = sinf(ang);
+                            d->pos[0] = ca * r_new;
+                            d->pos[2] = sa * r_new;
+                            float dr_dy = dr_dty / fmaxf(y_neck - yf, 0.30f);
+                            float nx = ca, ny = -dr_dy, nz = sa;
+                            float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+                            if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
+                        } else if (lab->skirt_on && d->pos[1] < yh) {
+                            float ang = atan2f(d->pos[2], d->pos[0]);
+                            float r_cur = hypotf(d->pos[0], d->pos[2]);
+                            float r_cone = fmaxf(lab->bounds.torso_r, 0.125f) + (yh - d->pos[1]) * 0.36f;
                             float r_new = r_cur + (r_cone - r_cur) * fminf(Da * 14.0f, 1.0f);
                             d->pos[0] = cosf(ang) * r_new;
                             d->pos[2] = sinf(ang) * r_new;
-                            float nx = cosf(ang) * 0.92f, ny = 0.39f, nz = sinf(ang) * 0.92f;
-                            d->nrm[0] = nx; d->nrm[1] = ny; d->nrm[2] = nz;
-                            /* Pinch off at flared skirt hem into 3D falling airborne drip! */
-                            if (d->pos[1] <= y_hem) {
-                                float drip_v[3] = { d->vel[0] * 0.5f + nx * 0.08f, d->vel[1] - 0.12f, d->vel[2] * 0.5f + nz * 0.08f };
-                                slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.72f);
-                                d->active = 0; changed = 1; continue;
-                            }
-                        } else if (!lab->skirt_on && d->pos[1] <= yh) {
-                            /* Seamless handoff to bare leg layer when skirt is hidden */
-                            d->layer = 0;
+                            d->nrm[0] = cosf(ang) * 0.94f; d->nrm[1] = 0.34f; d->nrm[2] = sinf(ang) * 0.94f;
                         }
                     } else if (d->layer == 2) {
-                        /* Head / Face / Lips / Open-Mouth Cavity conformal ellipsoid */
-                        float hcx = mx, hcy = my + 0.042f, hcz = mz - 0.088f;
-                        float dx = d->pos[0] - hcx, dy = d->pos[1] - hcy, dz = d->pos[2] - hcz;
-                        float r_e = sqrtf((dx/0.082f)*(dx/0.082f) + (dy/0.098f)*(dy/0.098f) + (dz/0.092f)*(dz/0.092f));
-                        if (r_e > 0.25f) {
-                            float pull = 1.0f + (1.0f / r_e - 1.0f) * fminf(Da * 10.0f, 1.0f);
-                            d->pos[0] = hcx + dx * pull;
-                            d->pos[1] = hcy + dy * pull;
-                            d->pos[2] = hcz + dz * pull;
-                            float nx = dx / (0.082f*0.082f), ny = dy / (0.098f*0.098f), nz = dz / (0.092f*0.092f);
-                            float nl = sqrtf(nx*nx + ny*ny + nz*nz);
-                            if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
+                        /* Head / Face / Lips conformal profile */
+                        float hcx = lab->head_center[0], hcy = lab->head_center[1], hcz = lab->head_center[2];
+                        if (lab->has_profile) {
+                            float dx = d->pos[0] - hcx, dz = d->pos[2] - hcz;
+                            float r_cur = hypotf(dx, dz);
+                            float ang = atan2f(dz, dx);
+                            float ty = slab_clampf((d->pos[1] - y_chin) / fmaxf(yt - y_chin, 0.10f), 0.0f, 1.0f);
+                            float dr_dty = 0.0f, dr_dth = 0.0f;
+                            float r_tgt = slab_sample_profile(&lab->r_head[0][0], SLAB_PROF_HY, SLAB_PROF_NT, ty, ang, &dr_dty, &dr_dth);
+                            if (r_cur > 1e-4f) {
+                                float r_new = r_cur + (r_tgt - r_cur) * fminf(Da * 18.0f, 1.0f);
+                                float ca = cosf(ang), sa = sinf(ang);
+                                d->pos[0] = hcx + ca * r_new;
+                                d->pos[2] = hcz + sa * r_new;
+                                float dr_dy = dr_dty / fmaxf(yt - y_chin, 0.10f);
+                                float nx = ca, ny = -dr_dy, nz = sa;
+                                float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+                                if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
+                            }
+                        } else {
+                            float dx = d->pos[0] - hcx, dy = d->pos[1] - hcy, dz = d->pos[2] - hcz;
+                            float r_e = sqrtf((dx/0.078f)*(dx/0.078f) + (dy/0.095f)*(dy/0.095f) + (dz/0.082f)*(dz/0.082f));
+                            if (r_e > 0.25f) {
+                                float pull = 1.0f + (1.0f / r_e - 1.0f) * fminf(Da * 12.0f, 1.0f);
+                                d->pos[0] = hcx + dx * pull; d->pos[1] = hcy + dy * pull; d->pos[2] = hcz + dz * pull;
+                                float nx = dx / (0.078f*0.078f), ny = dy / (0.095f*0.095f), nz = dz / (0.082f*0.082f);
+                                float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+                                if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
+                            }
                         }
-                        /* Open-mouth cavity intake & lower-lip pooling */
-                        if (lab->mouth_open > 0.14f && fabsf(d->pos[0] - mx) < 0.026f &&
-                            fabsf(d->pos[1] - my) < 0.022f && d->pos[2] > mz - 0.030f) {
+                        /* Open-mouth cavity intake & lower-lip pooling (strictly in REST space) */
+                        if (lab->mouth_open > 0.14f && fabsf(d->pos[0] - mx) < 0.024f &&
+                            fabsf(d->pos[1] - my) < 0.020f && d->pos[2] > mz - 0.025f) {
                             lab->mouth_wetness = slab_clampf(lab->mouth_wetness + Da * 0.65f * lab->mouth_open, 0.0f, 1.0f);
                             if (!d->in_mouth) {
                                 d->in_mouth = 1;
                                 d->vel[0] *= 0.25f; d->vel[1] *= 0.25f; d->vel[2] *= 0.25f;
-                                d->pos[1] = my - 0.009f; /* settle onto lower lip rim */
+                                d->pos[1] = my - 0.008f;
                             }
                         }
-                        /* Chin bottom pinch-off -> falls onto collarbone/chest (layer 1)! */
-                        if (d->pos[1] <= my - 0.052f) {
-                            float drip_v[3] = { d->vel[0] * 0.4f, d->vel[1] - 0.10f, d->vel[2] * 0.4f + 0.05f };
-                            slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.52f, 0.0022f), 0.65f);
-                            /* Also spawn landing bead on upper chest/collarbone */
-                            float chest_p[3] = { d->pos[0] * 0.85f, yh + (yt - yh) * 0.34f, fmaxf(lab->bounds.torso_r * 0.88f, 0.105f) };
+                        /* Chin bottom pinch-off -> falls onto collarbone/chest (layer 1) */
+                        if (d->pos[1] <= y_chin - 0.004f) {
+                            float drip_p[3] = { d->pos[0], d->pos[1], d->pos[2] };
+                            if (lab->zone_xform_valid) slab_xform_pt(lab->zone_xform[2], d->pos, drip_p);
+                            float drip_v[3] = { d->vel[0] * 0.35f, d->vel[1] - 0.10f, d->vel[2] * 0.35f };
+                            slab_spawn_air_drop(lab, 1, drip_p, drip_v, fmaxf(d->radius * 0.52f, 0.0022f), 0.55f);
+                            float chest_y = yh + th * 0.34f;
+                            float chest_r = lab->has_profile
+                                ? slab_sample_profile(&lab->r_outer[0][0], SLAB_PROF_NY, SLAB_PROF_NT,
+                                                      slab_clampf((chest_y - yf) / fmaxf(y_neck - yf, 0.30f), 0.0f, 1.0f),
+                                                      1.5707963f, NULL, NULL)
+                                : fmaxf(lab->bounds.torso_r * 0.86f, 0.095f);
+                            float chest_p[3] = { d->pos[0] * 0.85f, chest_y, chest_r };
                             float chest_n[3] = { 0.0f, 0.22f, 0.97f };
-                            float chest_v[3] = { 0.0f, -0.025f / powf(visc, 0.55f), 0.0f };
+                            float chest_v[3] = { 0.0f, -0.022f * expf(-3.2f * vn), 0.0f };
                             slab_spawn_drop3d(lab, 1, chest_p, chest_n, d->mass * 0.72f, chest_v, 0);
                             d->active = 0; changed = 1; continue;
                         }
                     } else {
-                        /* Layer 0: Leg / Stocking cylinder conformal slide + capillary wet-track deposit */
+                        /* Layer 0: Real-mesh Leg / Stocking conformal slide + capillary wet-track deposit */
                         if (d->pos[1] <= yf + 0.055f) {
-                            float drip_v[3] = { d->vel[0] * 0.5f, d->vel[1] - 0.12f, d->vel[2] * 0.5f + 0.04f };
-                            slab_spawn_air_drop(lab, 1, d->pos, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.60f);
+                            float drip_p[3] = { d->pos[0], d->pos[1], d->pos[2] };
+                            if (lab->zone_xform_valid) slab_xform_pt(lab->zone_xform[d->bone_zone], d->pos, drip_p);
+                            float drip_v[3] = { d->vel[0] * 0.45f, d->vel[1] - 0.12f, d->vel[2] * 0.45f };
+                            slab_spawn_air_drop(lab, 1, drip_p, drip_v, fmaxf(d->radius * 0.55f, 0.0024f), 0.55f);
                             d->active = 0; changed = 1; continue;
                         }
                         int leg = (d->pos[0] >= 0.0f) ? 1 : 0;
@@ -1408,46 +1785,61 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                         slab_leg_center_xz_b(&lab->bounds, d->pos[1], &cx, &cz);
                         float tx = d->pos[0] - sgn * cx, tz = d->pos[2] - cz;
                         float rl = hypotf(tx, tz);
-                        float v_leg = slab_clampf((d->pos[1] - yf) / fmaxf(yh - yf, 0.25f), 0.0f, 0.999f);
-                        float r_leg = slab_region_radius_m(&lab->bounds, leg, v_leg);
+                        float v_leg = slab_clampf((d->pos[1] - yf) / lh, 0.0f, 0.999f);
                         if (rl > 1e-4f) {
-                            float rn_t = rl + (r_leg - rl) * fminf(Da * 14.0f, 1.0f);
-                            d->pos[0] = sgn * cx + (tx / rl) * rn_t;
-                            d->pos[2] = cz + (tz / rl) * rn_t;
-                            d->nrm[0] = tx / rl; d->nrm[1] = 0.04f; d->nrm[2] = tz / rl;
+                            float ang = atan2f(tz, tx);
+                            float r_leg, dr_dy = 0.0f;
+                            if (lab->has_profile) {
+                                float dr_dty = 0.0f;
+                                r_leg = slab_sample_profile(leg ? &lab->r_leg_l[0][0] : &lab->r_leg_r[0][0],
+                                                            SLAB_PROF_NY, SLAB_PROF_NT, v_leg, ang, &dr_dty, NULL);
+                                dr_dy = dr_dty / lh;
+                            } else {
+                                r_leg = slab_region_radius_m(&lab->bounds, leg, v_leg);
+                            }
+                            float rn_t = rl + (r_leg - rl) * fminf(Da * 18.0f, 1.0f);
+                            float ca = tx / rl, sa = tz / rl;
+                            d->pos[0] = sgn * cx + ca * rn_t;
+                            d->pos[2] = cz + sa * rn_t;
+                            float nx = ca, ny = -dr_dy, nz = sa;
+                            float nl = sqrtf(nx*nx + ny*ny + nz*nz);
+                            if (nl > 1e-4f) { d->nrm[0] = nx/nl; d->nrm[1] = ny/nl; d->nrm[2] = nz/nl; }
                         }
-                        /* Deposit capillary wet trail into leg stocking atlas so white stockings turn sheer! */
+                        /* Deposit capillary wet trail into leg stocking atlas so white stockings turn sheer */
                         int lreg = 0; float lu = 0.5f, lv = 0.5f;
                         slab_rest_to_surface_uv_layer(&lab->bounds, d->pos, 0, &lreg, &lu, &lv);
                         int lr_i = (int)slab_clampf(lv * (float)SLAB_H, 0.0f, (float)(SLAB_H - 1));
                         int lc_i = ((int)floorf(lu * (float)SLAB_LEG_U) + SLAB_LEG_U * 4) % SLAB_LEG_U;
                         int lidx = lr_i * SLAB_W + slab_region_col0(lreg) + lc_i;
-                        lab->absorbed[lidx] = fminf(1.0f, lab->absorbed[lidx] + Da * 2.4f * absp);
+                        lab->absorbed[lidx] = fminf(1.0f, lab->absorbed[lidx] + Da * 2.4f * absp / (1.0f + 1.5f * vn));
                     }
 
-                    /* Update wake tail direction & velocity-driven teardrop stretch */
-                    if (spd > 0.008f) {
+                    d->bone_zone = slab_classify_bone_zone(&lab->bounds, d->layer, d->pos);
+
+                    /* Update wake tail direction & viscosity-coupled teardrop stretch (creeping thick drops grow rich trails!) */
+                    float tail_spd_thr = 0.006f * (1.0f - 0.80f * vn);
+                    if (spd > tail_spd_thr) {
                         float tx_u = -d->vel[0] / spd, ty_u = -d->vel[1] / spd, tz_u = -d->vel[2] / spd;
                         d->tail_dir[0] = d->tail_dir[0] * 0.72f + tx_u * 0.28f;
                         d->tail_dir[1] = d->tail_dir[1] * 0.72f + ty_u * 0.28f;
                         d->tail_dir[2] = d->tail_dir[2] * 0.72f + tz_u * 0.28f;
                         float tdl = sqrtf(d->tail_dir[0]*d->tail_dir[0] + d->tail_dir[1]*d->tail_dir[1] + d->tail_dir[2]*d->tail_dir[2]);
                         if (tdl > 1e-4f) { d->tail_dir[0]/=tdl; d->tail_dir[1]/=tdl; d->tail_dir[2]/=tdl; }
-                        d->tail_len = fminf(0.14f, d->tail_len + spd * Da * 0.85f);
+                        d->tail_len = fminf(0.14f, d->tail_len + spd * Da * (0.85f + 2.40f * vn));
                     } else {
-                        d->tail_len = fmaxf(0.0f, d->tail_len - Da * 0.03f);
+                        d->tail_len = fmaxf(0.0f, d->tail_len - Da * (0.030f * (1.0f - 0.85f * vn)));
                     }
-                    float tgt_s = 1.0f + slab_clampf(spd * (6.8f + 1.5f * visc), 0.0f, 2.5f);
-                    d->stretch += (tgt_s - d->stretch) * fminf(Da * 12.0f, 1.0f);
+                    float tgt_s = 1.0f + slab_clampf(spd * (6.5f + 28.0f * vn) + vn * 0.42f, 0.0f, 2.75f);
+                    d->stretch += (tgt_s - d->stretch) * fminf(Da * (12.0f - 6.0f * vn), 1.0f);
                     /* Lose tiny trail mass; re-pin if too light */
-                    d->mass -= spd * Da * (0.65f + 0.30f * absp);
+                    d->mass -= spd * Da * (0.65f + 0.30f * absp) * (1.0f - 0.50f * vn);
                     if (d->mass < 0.75f) { d->active = 0; changed = 1; continue; }
-                    if (spd < 0.006f && d->mass < m_crit * 0.70f) d->pinned = 1;
+                    if (spd < 0.0020f * (1.0f - 0.5f * vn) && d->mass < m_crit * 0.68f) d->pinned = 1;
                     changed = 1;
                 }
                 active_drops3d++;
             }
-            /* Pairwise 3D coalescence within same surface layer */
+            /* Pairwise 3D coalescence within same surface layer (slower viscous merging at high visc) */
             for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) {
                 SlabDrop3D *a = &lab->drops3d[i];
                 if (!a->active) continue;
@@ -1455,7 +1847,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     SlabDrop3D *b = &lab->drops3d[j];
                     if (!b->active || b->layer != a->layer) continue;
                     float dx = a->pos[0] - b->pos[0], dy = a->pos[1] - b->pos[1], dz = a->pos[2] - b->pos[2];
-                    float rm = (a->radius + b->radius) * 1.18f;
+                    float rm = (a->radius + b->radius) * (1.16f - 0.14f * vn);
                     if (dx*dx + dy*dy + dz*dz < rm * rm) {
                         float tot = a->mass + b->mass;
                         for (int k = 0; k < 3; k++) {
@@ -1463,8 +1855,9 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                             a->vel[k] = (a->vel[k]*a->mass + b->vel[k]*b->mass) / tot;
                         }
                         a->mass = fminf(tot, 110.0f);
-                        a->radius = slab_clampf(slab_drop_radius_from_mass(a->mass, st) * (a->layer == 2 ? 0.72f : 0.92f),
-                                                0.0020f, a->layer == 2 ? 0.0095f : 0.0145f);
+                        a->radius = slab_clampf(slab_drop_radius_visc(a->mass, st, visc) * (a->layer == 2 ? 0.72f : 0.94f),
+                                                0.0020f, a->layer == 2 ? 0.0105f : 0.0165f);
+                        a->bone_zone = slab_classify_bone_zone(&lab->bounds, a->layer, a->pos);
                         a->pinned = 0;
                         b->active = 0;
                         active_drops3d--;
@@ -1542,53 +1935,78 @@ static int stocking_lab_pack_gpu_ubo(const StockingLab *lab, float out_776f[SLAB
     out_776f[4] = lab->mouth_pos[0];
     out_776f[5] = lab->mouth_pos[1];
     out_776f[6] = lab->mouth_pos[2];
-    out_776f[7] = 0.028f;
+    out_776f[7] = slab_clampf((lab->params.viscosity - 1.0f) / 7.0f, 0.0f, 1.0f); /* visc_n for shader optics */
     return cnt;
 }
 
-/* Fluid 2.0: Generate glossy 3D viscous catenary liquid strands (mouth lips/chin & flared skirt hem)
- * directly into the 3D airborne droplet quad buffer (out_8f: px,py,pz, vx,vy,vz, rad, alpha). */
+/* Fluid 2.0: Generate glossy 3D viscous catenary liquid strands strictly in POSED/WORLD space!
+ * Mouth strands follow live posed mouth_posed + head_axes; skirt/body strands transform d->pos via zone_xform. */
 static int stocking_lab_pack_strands(const StockingLab *lab, float *out_8f, int start_cnt, int max_cnt)
 {
     if (!lab || !out_8f || start_cnt >= max_cnt) return start_cnt;
     int cnt = start_cnt;
     float visc = slab_clampf(lab->params.viscosity, 1.0f, 8.0f);
-    float visc_k = slab_smoothstep(1.25f, 3.2f, visc);
-    /* 1. Wet Open-Mouth Silky Catenary Strands (Upper Lip <-> Lower Lip + optional Lower Lip -> Chin) */
+    float vn = slab_clampf((visc - 1.0f) / 7.0f, 0.0f, 1.0f);
+    float visc_k = slab_smoothstep(1.25f, 4.5f, visc);
+
+    /* 1. Wet Open-Mouth Silky Catenary Strands (Upper Lip <-> Lower Lip + Lower Lip -> Chin) */
     if (lab->mouth_open > 0.14f && lab->mouth_wetness > 0.14f) {
-        float open_h = 0.007f + 0.015f * lab->mouth_open;
-        float mx = lab->mouth_pos[0], my = lab->mouth_pos[1], mz = lab->mouth_pos[2] + 0.003f;
+        const float *mp = lab->mouth_posed_valid ? lab->mouth_posed : lab->mouth_pos;
+        const float *hx = lab->head_axes + 0;
+        const float *hy = lab->head_axes + 3;
+        const float *hz = lab->head_axes + 6;
+        float open_h = 0.005f + 0.010f * lab->mouth_open;
+        /* Place strand right at the lip opening (+1.5mm forward along head fwd) */
+        float mx = mp[0] + hz[0] * 0.0015f;
+        float my = mp[1] + hz[1] * 0.0015f;
+        float mz = mp[2] + hz[2] * 0.0015f;
         float alpha_m = slab_clampf(lab->mouth_wetness * 1.15f, 0.25f, 0.96f);
-        int n_strands = (lab->mouth_wetness > 0.35f || visc >= 1.65f) ? 2 : 1;
+        int n_strands = (lab->mouth_wetness > 0.35f || visc >= 1.8f) ? 2 : 1;
         for (int s = 0; s < n_strands; s++) {
-            float ox = (n_strands == 1) ? 0.0f : (s == 0 ? -0.0050f : 0.0058f);
-            float p0[3] = { mx + ox, my + open_h * 0.48f, mz };
-            float p1[3] = { mx + ox * 0.85f + lab->grav_dir[0] * 0.002f, my - open_h * 0.56f, mz + 0.002f };
+            float ox = (n_strands == 1) ? 0.0f : (s == 0 ? -0.0045f : 0.0052f);
+            float p0[3] = {
+                mx + hx[0]*ox + hy[0]*(open_h * 0.44f),
+                my + hx[1]*ox + hy[1]*(open_h * 0.44f),
+                mz + hx[2]*ox + hy[2]*(open_h * 0.44f)
+            };
+            float p1[3] = {
+                mx + hx[0]*(ox * 0.85f) - hy[0]*(open_h * 0.50f) + hz[0]*0.0015f,
+                my + hx[1]*(ox * 0.85f) - hy[1]*(open_h * 0.50f) + hz[1]*0.0015f,
+                mz + hx[2]*(ox * 0.85f) - hy[2]*(open_h * 0.50f) + hz[2]*0.0015f
+            };
             int segs = 10;
             for (int k = 0; k < segs && cnt < max_cnt; k++) {
                 float t = ((float)k + 0.5f) / (float)segs;
-                float pinch = 1.0f - 0.58f * sinf(t * 3.14159265f);
-                float sag = sinf(t * 3.14159265f) * 0.0018f;
+                float pinch = 1.0f - (0.58f - 0.14f * vn) * sinf(t * 3.14159265f);
+                float sag = sinf(t * 3.14159265f) * 0.0012f;
                 float *o = out_8f + (cnt++) * 8;
-                o[0] = p0[0] + (p1[0] - p0[0]) * t + lab->grav_dir[0] * sag;
-                o[1] = p0[1] + (p1[1] - p0[1]) * t;
-                o[2] = p0[2] + (p1[2] - p0[2]) * t + sag;
+                o[0] = p0[0] + (p1[0] - p0[0]) * t + hz[0] * sag;
+                o[1] = p0[1] + (p1[1] - p0[1]) * t + hz[1] * sag;
+                o[2] = p0[2] + (p1[2] - p0[2]) * t + hz[2] * sag;
                 o[3] = (p1[0] - p0[0]) * 65.0f;
                 o[4] = (p1[1] - p0[1]) * 65.0f;
                 o[5] = (p1[2] - p0[2]) * 65.0f;
-                o[6] = (0.00105f + 0.00035f * visc_k) * pinch;
+                o[6] = (0.00095f + 0.00045f * visc_k) * pinch;
                 o[7] = alpha_m * (0.76f + 0.24f * pinch);
             }
         }
-        /* Continuous hanging viscous filament from wet lower lip toward chin with terminal droplet bulb */
-        if ((visc >= 1.60f || lab->mouth_wetness > 0.36f) && cnt + 12 <= max_cnt) {
-            float drop_len = 0.018f + 0.022f * slab_clampf(visc_k * 0.65f + lab->mouth_wetness * 0.55f, 0.0f, 1.0f);
-            float p0[3] = { mx + 0.0015f, my - open_h * 0.50f, mz + 0.002f };
-            float p1[3] = { p0[0] + lab->grav_dir[0] * drop_len * 0.35f, p0[1] - drop_len, p0[2] - drop_len * 0.38f };  /* hug receding chin, stay attached to surface */
+        /* Continuous hanging viscous filament from wet lower lip hugging receding chin */
+        if ((visc >= 1.80f || lab->mouth_wetness > 0.42f) && cnt + 12 <= max_cnt) {
+            float drop_len = 0.015f + 0.018f * slab_clampf(visc_k * 0.70f + lab->mouth_wetness * 0.45f, 0.0f, 1.0f);
+            float p0[3] = {
+                mx + hx[0]*0.0012f - hy[0]*(open_h * 0.46f) + hz[0]*0.0015f,
+                my + hx[1]*0.0012f - hy[1]*(open_h * 0.46f) + hz[1]*0.0015f,
+                mz + hx[2]*0.0012f - hy[2]*(open_h * 0.46f) + hz[2]*0.0015f
+            };
+            float p1[3] = {
+                p0[0] - hy[0]*drop_len - hz[0]*(drop_len * 0.36f) + lab->grav_dir[0]*drop_len*0.25f,
+                p0[1] - hy[1]*drop_len - hz[1]*(drop_len * 0.36f),
+                p0[2] - hy[2]*drop_len - hz[2]*(drop_len * 0.36f)
+            };
             int segs = 12;
             for (int k = 0; k < segs && cnt < max_cnt; k++) {
                 float t = ((float)k + 0.5f) / (float)segs;
-                float bulb = (k == segs - 1) ? 1.85f : (1.0f - 0.52f * sinf(t * 3.14159265f));
+                float bulb = (k == segs - 1) ? (1.75f + 0.35f * vn) : (1.0f - 0.50f * sinf(t * 3.14159265f));
                 float *o = out_8f + (cnt++) * 8;
                 o[0] = p0[0] + (p1[0] - p0[0]) * t;
                 o[1] = p0[1] + (p1[1] - p0[1]) * t;
@@ -1596,30 +2014,45 @@ static int stocking_lab_pack_strands(const StockingLab *lab, float *out_8f, int 
                 o[3] = (p1[0] - p0[0]) * 52.0f;
                 o[4] = (p1[1] - p0[1]) * 52.0f;
                 o[5] = (p1[2] - p0[2]) * 52.0f;
-                o[6] = (0.00110f + 0.00040f * visc_k) * bulb;
+                o[6] = (0.00100f + 0.00050f * visc_k) * bulb;
                 o[7] = alpha_m * (k == segs - 1 ? 0.96f : 0.80f);
             }
         }
     }
-    /* 2. Viscous Hanging Strands from Wet Outer Skirt Hem or Heavy Sliding Beads */
-    if (lab->active && (visc >= 1.55f || lab->n_active_drops3d >= 6)) {
-        float y_hem = lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.54f;
+
+    /* 2. Viscous Hanging Strands from Wet Outer Skirt Hem or Heavy Creeping Beads (transformed to POSED space!) */
+    if (lab->active && (visc >= 1.85f || lab->n_active_drops3d >= 8)) {
+        float y_hem = lab->has_profile ? lab->y_skirt_hem : (lab->bounds.y_foot + (lab->bounds.y_hip - lab->bounds.y_foot) * 0.62f);
         int hem_strands = 0;
         for (int i = 0; i < SLAB_MAX_GPU_DROPS && hem_strands < 3 && cnt + 9 <= max_cnt; i++) {
             const SlabDrop3D *d = &lab->drops3d[i];
-            if (!d->active || d->mass < 5.5f) continue;
-            int near_hem = (lab->skirt_on && d->layer == 1 && d->pos[1] < y_hem + 0.14f);
-            int thick_drop = (visc >= 2.10f && d->mass > 12.0f && !d->pinned);
+            if (!d->active || d->mass < 7.0f) continue;
+            int near_hem = (lab->skirt_on && d->layer == 1 && d->pos[1] >= y_hem - 0.01f && d->pos[1] < y_hem + 0.08f);
+            int thick_drop = (visc >= 2.60f && d->mass > 14.0f && !d->pinned && d->layer != 2);
             if (!near_hem && !thick_drop) continue;
-            float slen = near_hem ? (0.028f + 0.034f * visc_k) : (0.018f + 0.020f * visc_k);
+            /* Dynamic stretching & necking cycle before break-off */
+            float rate = 0.55f - 0.35f * vn;
+            float phase = fmodf(d->age * rate + (float)i * 0.37f, 1.0f);
+            float stretch_f = 0.35f + 0.65f * slab_smoothstep(0.0f, 0.88f, phase);
+            float fade_snap = 1.0f - slab_smoothstep(0.88f, 1.0f, phase);
+            if (fade_snap < 0.05f) continue;
+            float max_slen = near_hem ? (0.022f + 0.032f * visc_k) : (0.014f + 0.022f * visc_k);
+            float slen = max_slen * stretch_f;
             float p0[3] = { d->pos[0], d->pos[1], d->pos[2] };
-            float p1[3] = { d->pos[0] + lab->grav_dir[0] * slen * 0.45f,
-                            d->pos[1] + lab->grav_dir[1] * slen,
-                            d->pos[2] + d->nrm[2] * 0.005f };
+            if (lab->zone_xform_valid && d->bone_zone < SLAB_NUM_ZONES) {
+                slab_xform_pt(lab->zone_xform[d->bone_zone], d->pos, p0);
+            }
+            float p1[3] = {
+                p0[0] + lab->grav_dir[0] * slen * 0.55f,
+                p0[1] + lab->grav_dir[1] * slen,
+                p0[2] + lab->grav_dir[2] * slen * 0.55f
+            };
             int segs = 9;
             for (int k = 0; k < segs && cnt < max_cnt; k++) {
                 float t = ((float)k + 0.5f) / (float)segs;
-                float bulb = (k == segs - 1) ? 1.75f : (1.0f - 0.54f * sinf(t * 3.14159265f));
+                float neck = 0.50f + 0.28f * stretch_f;
+                float bulb = (k == segs - 1) ? (1.70f + 0.35f * vn) : (1.0f - neck * sinf(t * 3.14159265f));
+                if (bulb < 0.22f) bulb = 0.22f;
                 float *o = out_8f + (cnt++) * 8;
                 o[0] = p0[0] + (p1[0] - p0[0]) * t;
                 o[1] = p0[1] + (p1[1] - p0[1]) * t;
@@ -1627,8 +2060,8 @@ static int stocking_lab_pack_strands(const StockingLab *lab, float *out_8f, int 
                 o[3] = (p1[0] - p0[0]) * 52.0f;
                 o[4] = (p1[1] - p0[1]) * 52.0f;
                 o[5] = (p1[2] - p0[2]) * 52.0f;
-                o[6] = (0.00120f + 0.00045f * visc_k) * bulb;
-                o[7] = (k == segs - 1 ? 0.95f : 0.76f);
+                o[6] = (0.00110f + 0.00050f * visc_k) * bulb;
+                o[7] = (k == segs - 1 ? 0.95f : 0.76f) * fade_snap;
             }
             hem_strands++;
         }

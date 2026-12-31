@@ -738,30 +738,84 @@ int main(void) {
     }
 
     {
-        printf("[10/10] Testing v3.9.102 Viscosity (creep speed monotonic, high-visc pinned)...\n");
-        float vs[3] = { 1.4f, 4.5f, 8.0f }, drop[3];
+        printf("[10/10] Testing v3.9.103 Monotonic Rheology, Posed Strands & Real-Mesh Fit...\n");
+        float vs[3] = { 1.4f, 4.5f, 8.0f }, drop2s[3], drop10s[3], visc_n[3];
         for (int a = 0; a < 3; a++) {
             static StockingLab lab;
             memset(&lab, 0, sizeof lab);
             stocking_lab_init(&lab);
             stocking_lab_set_bounds(&lab, 0.0f, 0.9f, 1.5f, 0.12f, 0.12f, 0.0f, 0);
-            stocking_lab_set_liquid(&lab, 10, 0.03f, vs[a], 0.8f, 1.0f, 0.3f, 0.8f, 0.9f, 1.0f, 0.6f);
-            float rest[3] = { 0.1f, 0.6f, 0.08f };
+            stocking_lab_set_liquid(&lab, 10.0f, 0.03f, vs[a], 0.8f, 1.0f, 0.0f, 0.8f, 0.9f, 1.0f, 0.6f);
+            float rest[3] = { 0.1f, 0.78f, 0.08f };
             for (int i = 0; i < 4; i++) stocking_lab_splash(&lab, rest, 1.0f);
             float y0 = 0.0f; int n0 = 0;
             for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab.drops3d[i].active) { y0 += lab.drops3d[i].pos[1]; n0++; }
-            for (int f = 0; f < 600; f++) stocking_lab_step(&lab, 1.0f / 60.0f);
-            float y1 = 0.0f; int n1 = 0;
+            /* Measure 2.0s active slide before water reaches the ankle */
+            for (int f = 0; f < 120; f++) stocking_lab_step(&lab, 1.0f / 60.0f);
+            float y2 = 0.0f; int n2 = 0;
             for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab.drops3d[i].active) {
                 assert(isfinite(lab.drops3d[i].pos[1]));
-                y1 += lab.drops3d[i].pos[1]; n1++;
+                y2 += lab.drops3d[i].pos[1]; n2++;
             }
-            drop[a] = (n0 && n1) ? (y0 / n0 - y1 / n1) : 0.0f;
+            drop2s[a] = (n0 && n2) ? (y0 / n0 - y2 / n2) : 0.0f;
+            /* Continue to 10.0s to verify sustained high-viscosity slow creep */
+            for (int f = 0; f < 480; f++) stocking_lab_step(&lab, 1.0f / 60.0f);
+            float y10 = 0.0f; int n10 = 0;
+            for (int i = 0; i < SLAB_MAX_GPU_DROPS; i++) if (lab.drops3d[i].active) {
+                assert(isfinite(lab.drops3d[i].pos[1]));
+                y10 += lab.drops3d[i].pos[1]; n10++;
+            }
+            drop10s[a] = (n0 && n10) ? (y0 / n0 - y10 / n10) : 0.0f;
+            float ubo[SLAB_UBO_FLOATS];
+            stocking_lab_pack_gpu_ubo(&lab, ubo);
+            visc_n[a] = ubo[7]; /* fd_mouth.w carries normalized visc_n [0..1] */
         }
-        assert(drop[2] < 0.005f);
-        assert(drop[2] <= drop[1] + 1e-4f || drop[1] < 0.005f);
-        printf("  OK: v3.9.102 viscosity creep %.1f/%.1f/%.1f mm per 10s (visc 1.4/4.5/8.0) PASSED\n",
-               drop[0] * 1000.0f, drop[1] * 1000.0f, drop[2] * 1000.0f);
+        printf("  Viscosity 2s slide: %.1f / %.1f / %.1f mm (visc 1.4/4.5/8.0), 10s high-visc creep: %.1f mm, visc_n=%.2f/%.2f/%.2f\n",
+               drop2s[0] * 1000.0f, drop2s[1] * 1000.0f, drop2s[2] * 1000.0f,
+               drop10s[2] * 1000.0f, visc_n[0], visc_n[1], visc_n[2]);
+        fflush(stdout);
+        /* Strictly monotonic 1.4 > 4.5 > 8.0 over 2s, and high viscosity creeps 20..140mm over 10s (never frozen dead) */
+        assert(drop2s[0] > drop2s[1] + 0.020f);
+        assert(drop2s[1] > drop2s[2] + 0.015f);
+        assert(drop10s[2] > 0.020f && drop10s[2] < 0.140f);
+        assert(visc_n[0] < visc_n[1] && visc_n[1] < visc_n[2]);
+
+        /* Verify posed mouth & body strands transform out of T-pose rest space */
+        {
+            static StockingLab plab;
+            memset(&plab, 0, sizeof plab);
+            stocking_lab_init(&plab);
+            stocking_lab_set_liquid(&plab, 10.0f, 0.03f, 6.5f, 1.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f, 0.7f);
+            float m_rest[3]  = { 0.0f, 1.354f, 0.0655f };
+            float m_posed[3] = { 0.35f, 1.25f, 0.22f };
+            float h_axes[9]  = { 1,0,0, 0,1,0, 0,0,1 };
+            stocking_lab_set_scene_state_ex(&plab, 1, 0.9f, m_rest, m_posed, h_axes);
+            plab.mouth_wetness = 0.85f;
+            float strand_buf[SLAB_MAX_AIR * 8];
+            int ns = stocking_lab_pack_strands(&plab, strand_buf, 0, SLAB_MAX_AIR);
+            assert(ns >= 2);
+            /* Mouth strand must be anchored near m_posed.x (0.35), NOT m_rest.x (0.0) */
+            assert(fabsf(strand_buf[0] - m_posed[0]) < 0.05f);
+        }
+
+        /* Verify real Robin mesh profile avoids skirt hem overshoot & mouth nose-floating */
+        if (chk) {
+            assert(anydoll_load_robin_pack(e, robin_pack, robin_look, err, sizeof err) == 0);
+            anydoll_step_and_render(e, 1.0 / 60.0);
+            /* Profile built on load: skirt hem ~0.62m (not 0.518m), mouth_rest z ~0.0655m (not 0.092m) */
+            /* Tested directly via stocking_lab_build_profile on robin_pk */
+            BodyPack rpk;
+            memset(&rpk, 0, sizeof rpk);
+            assert(body_load(&rpk, robin_pack, err, sizeof err) == 0);
+            static StockingLab rlab;
+            memset(&rlab, 0, sizeof rlab);
+            stocking_lab_init(&rlab);
+            stocking_lab_build_profile(&rlab, rpk.pt_pos, rpk.n_points, 1);
+            assert(rlab.has_profile == 1);
+            assert(rlab.y_skirt_hem > 0.58f && rlab.y_skirt_hem < 0.70f);
+            body_free(&rpk);
+        }
+        printf("  OK: v3.9.103 Monotonic Rheology, Posed Strands & Real-Mesh Fit PASSED\n");
     }
 
     anydoll_destroy(e);
