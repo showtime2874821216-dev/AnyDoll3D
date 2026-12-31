@@ -991,7 +991,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
     float diff_u   = slab_clampf(Da * 0.14f * st * absp / visc, 0.0f, 0.14f);
     float diff_v   = slab_clampf(diff_u * 2.40f, 0.0f, 0.20f);
     float spread_f = slab_clampf(Da * 0.16f / (visc * fmaxf(st, 0.3f)), 0.0f, 0.14f);
-    float grav_f   = slab_clampf(Da * 2.20f / (powf(visc, 0.85f) * (0.65f + 0.35f * st)), 0.0f, 0.45f);
+    float grav_f   = slab_clampf(Da * 2.20f / (powf(visc, 0.85f) * powf(fmaxf(visc / 1.4f, 1.0f), 0.8f) * (0.65f + 0.35f * st)), 0.0f, 0.45f);
     float hold_thr = 0.065f * st;
     float dry_free = 1.0f - expf(-Da * 0.024f * evap);
     float dry_abs  = 1.0f - expf(-Da * 0.014f * evap);
@@ -1065,7 +1065,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
 
             /* Wet-track slip reduction: pre-wetted paths have up to 62% lower contact-angle hysteresis */
             float slip = 1.0f - 0.62f * slab_clampf(local_sat, 0.0f, 1.0f);
-            float m_crit = (3.4f + 4.8f * st) * slip * (0.68f + 0.32f * slab_clampf(visc / 3.5f, 0.25f, 2.2f));
+            float m_crit = (3.4f + 4.8f * st) * slip * (0.68f + 0.32f * slab_clampf(visc / 3.5f, 0.25f, 2.2f)) * powf(fmaxf(visc / 1.4f, 1.0f), 0.95f);
             d->radius = slab_drop_radius_from_mass(d->mass, st);
 
             if (d->pinned) {
@@ -1080,7 +1080,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                 /* Gravity vs dynamic pinning + Stokes/lubrication viscous drag + gyroscope tilt */
                 float g_tan = 8.85f * fmaxf(-lab->grav_dir[1], 0.35f); /* m/s^2 effective tangential gravity along limb/torso */
                 float excess = 1.0f - (m_crit * 0.52f) / fmaxf(d->mass, 0.2f);
-                float drag = (3.6f * powf(visc, 1.22f)) / fmaxf(d->radius * 100.0f, 0.24f);
+                float drag = (3.6f * powf(visc, 1.22f) * powf(fmaxf(visc / 1.4f, 1.0f), 0.7f)) / fmaxf(d->radius * 100.0f, 0.24f);
                 float av = -g_tan * slab_clampf(excess, -0.35f, 1.0f) - drag * d->vv;
 
                 /* Organic meandering + gentle capillary attraction + lateral gyroscope tilt */
@@ -1090,7 +1090,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                 float au = sinf(d->v * reg_h * d->meander_frq + d->meander_ph) * 0.55f * fminf(spd * 4.0f, 1.0f)
                          + sat_grad * 0.32f + g_lat - (drag * 1.25f) * d->vu;
 
-                d->vv = slab_clampf(d->vv + av * Da, -0.58f / powf(visc, 0.55f), 0.02f);
+                d->vv = slab_clampf(d->vv + av * Da, -0.58f / powf(visc, 0.55f) * powf(fminf(1.4f / visc, 1.0f), 1.4f), 0.02f);
                 d->vu = slab_clampf(d->vu + au * Da, -0.24f, 0.24f);
 
                 d->v += (d->vv * Da) / fmaxf(reg_h, 0.20f);
@@ -1293,6 +1293,7 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     if (d->mass < 0.45f) { d->active = 0; changed = 1; continue; }
                 }
                 float m_crit = (d->layer == 2 ? 2.6f : 3.6f) + 4.4f * st * (0.65f + 0.35f * slab_clampf(visc / 3.5f, 0.25f, 2.2f));
+                m_crit *= powf(fmaxf(visc / 1.4f, 1.0f), 0.95f);
                 d->radius = slab_clampf(slab_drop_radius_from_mass(d->mass, st) * (d->layer == 2 ? 0.72f : 0.92f),
                                         0.0020f, d->layer == 2 ? 0.0095f : 0.0145f);
                 if (d->pinned) {
@@ -1312,8 +1313,8 @@ static int stocking_lab_step(StockingLab *lab, float dt)
                     float gty = g0y - gn * d->nrm[1];
                     float gtz = g0z - gn * d->nrm[2];
                     float excess = slab_clampf(1.0f - (m_crit * 0.48f) / fmaxf(d->mass, 0.2f), -0.25f, 1.0f);
-                    float drag = (3.8f * powf(visc, 1.24f)) / fmaxf(d->radius * 100.0f, 0.22f);
-                    float vmax = (d->layer == 2 ? 0.34f : 0.56f) / powf(visc, 0.58f);
+                    float drag = (3.8f * powf(visc, 1.24f) * powf(fmaxf(visc / 1.4f, 1.0f), 0.7f)) / fmaxf(d->radius * 100.0f, 0.22f);
+                    float vmax = (d->layer == 2 ? 0.34f : 0.56f) / powf(visc, 0.58f) * powf(fminf(1.4f / visc, 1.0f), 1.4f);
                     /* Gentle organic horizontal meandering perpendicular to gravity & normal */
                     float sx = d->nrm[2], sz = -d->nrm[0];
                     float sl = hypotf(sx, sz);
@@ -1581,9 +1582,9 @@ static int stocking_lab_pack_strands(const StockingLab *lab, float *out_8f, int 
         }
         /* Continuous hanging viscous filament from wet lower lip toward chin with terminal droplet bulb */
         if ((visc >= 1.60f || lab->mouth_wetness > 0.36f) && cnt + 12 <= max_cnt) {
-            float drop_len = 0.022f + 0.028f * slab_clampf(visc_k * 0.65f + lab->mouth_wetness * 0.55f, 0.0f, 1.0f);
+            float drop_len = 0.018f + 0.022f * slab_clampf(visc_k * 0.65f + lab->mouth_wetness * 0.55f, 0.0f, 1.0f);
             float p0[3] = { mx + 0.0015f, my - open_h * 0.50f, mz + 0.002f };
-            float p1[3] = { p0[0] + lab->grav_dir[0] * drop_len * 0.35f, p0[1] - drop_len, p0[2] + 0.003f };
+            float p1[3] = { p0[0] + lab->grav_dir[0] * drop_len * 0.35f, p0[1] - drop_len, p0[2] - drop_len * 0.38f };  /* hug receding chin, stay attached to surface */
             int segs = 12;
             for (int k = 0; k < segs && cnt < max_cnt; k++) {
                 float t = ((float)k + 0.5f) / (float)segs;
