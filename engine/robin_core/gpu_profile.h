@@ -95,6 +95,7 @@ static inline RobinGpuProfile robin_gpu_build_profile(const RobinGpuCaps *c, Rob
     if (t < ROBIN_GPU_ULTRA || t > ROBIN_GPU_LOW) t = ROBIN_GPU_LOW;
     RobinGpuProfile p = TIER_PRESETS[t];
     if (t == ROBIN_GPU_ULTRA && c->max_samples >= 8 && !c->is_mobile) p.msaa_samples = 8;
+    if (c->is_mobile && p.shadow_taps > 8) p.shadow_taps = 8;
     if (!c->has_r11f_rt && !c->has_rgba16f_rt) p.use_hdr_f16 = 0;
     if (p.msaa_samples > c->max_samples) p.msaa_samples = c->max_samples;
     if (p.msaa_samples == 1) p.msaa_samples = 0;

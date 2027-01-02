@@ -160,6 +160,8 @@ int vmd_load_mem(VmdMotion *v, const uint8_t *buf, size_t len, char *err, size_t
         k->quat[2] = -qy;
         k->quat[3] =  qz;
         um_q_norm(k->quat);
+        /* Parse native MMD 4x4 cubic Bezier interpolation block (first 16 of 64 bytes at rec+47) */
+        memcpy(k->interp, rec + 47, 16);
         if (slot == UNI_H_HIPS && (fabsf(px) + fabsf(py) + fabsf(pz) > 1e-4f)) v->has_hips_pos = 1;
     }
 
@@ -223,10 +225,42 @@ int vmd_load_file(VmdMotion *v, const char *path, char *err, size_t errlen) {
     return rc;
 }
 
-static void q_nlerp(float o[4], const float a[4], const float b[4], float t) {
+float vmd_eval_bezier(float t, uint8_t bx1, uint8_t by1, uint8_t bx2, uint8_t by2) {
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    /* All-zero (synthetic VMD) or diagonal (linear) fast path */
+    if ((bx1 == 0 && by1 == 0 && bx2 == 0 && by2 == 0) || (bx1 == by1 && bx2 == by2)) return t;
+    float x1 = (float)bx1 / 127.0f, y1 = (float)by1 / 127.0f;
+    float x2 = (float)bx2 / 127.0f, y2 = (float)by2 / 127.0f;
+    float lo = 0.0f, hi = 1.0f, u = t;
+    for (int it = 0; it < 8; it++) {
+        float iu = 1.0f - u;
+        float bx = (3.0f * iu * iu * x1 + 3.0f * iu * u * x2 + u * u) * u;
+        float err = bx - t;
+        if (fabsf(err) < 1e-5f) break;
+        if (err < 0.0f) lo = u; else hi = u;
+        float dbx = 3.0f * iu * iu * x1 + 6.0f * iu * u * (x2 - x1) + 3.0f * u * u * (1.0f - x2);
+        float nu = (fabsf(dbx) > 1e-5f) ? (u - err / dbx) : (0.5f * (lo + hi));
+        u = (nu > lo && nu < hi) ? nu : (0.5f * (lo + hi));
+    }
+    float iu = 1.0f - u;
+    float by = (3.0f * iu * iu * y1 + 3.0f * iu * u * y2 + u * u) * u;
+    return um_clampf(by, 0.0f, 1.0f);
+}
+
+static void q_slerp(float o[4], const float a[4], const float b[4], float t) {
     float dot = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
     float sg = dot < 0.0f ? -1.0f : 1.0f;
-    for (int i = 0; i < 4; i++) o[i] = a[i] + (sg * b[i] - a[i]) * t;
+    float ad = dot * sg;
+    if (ad < 0.9995f) {
+        float th = acosf(ad < 1.0f ? ad : 1.0f);
+        float inv_s = 1.0f / fmaxf(sinf(th), 1e-6f);
+        float wa = sinf((1.0f - t) * th) * inv_s;
+        float wb = sinf(t * th) * inv_s * sg;
+        for (int i = 0; i < 4; i++) o[i] = a[i] * wa + b[i] * wb;
+    } else {
+        for (int i = 0; i < 4; i++) o[i] = a[i] + (sg * b[i] - a[i]) * t;
+    }
     um_q_norm(o);
 }
 
@@ -262,9 +296,16 @@ int vmd_sample_bone(const VmdMotion *v, UniHumanBone slot, double time_sec, int 
     const VmdBoneKey *a = &tr->keys[lo], *b = &tr->keys[hi];
     float span = (float)(b->frame - a->frame);
     float t = span > 0.0f ? um_clampf((float)(f - (double)a->frame) / span, 0.0f, 1.0f) : 0.0f;
-    q_nlerp(out_q, a->quat, b->quat, t);
+    /* MMD stores segment interpolation curve on the destination keyframe b */
+    float tr_b = vmd_eval_bezier(t, b->interp[3], b->interp[7], b->interp[11], b->interp[15]);
+    q_slerp(out_q, a->quat, b->quat, tr_b);
     if (out_pos) {
-        for (int k = 0; k < 3; k++) out_pos[k] = a->pos[k] + (b->pos[k] - a->pos[k]) * t;
+        float tx = vmd_eval_bezier(t, b->interp[0], b->interp[4], b->interp[8],  b->interp[12]);
+        float ty = vmd_eval_bezier(t, b->interp[1], b->interp[5], b->interp[9],  b->interp[13]);
+        float tz = vmd_eval_bezier(t, b->interp[2], b->interp[6], b->interp[10], b->interp[14]);
+        out_pos[0] = a->pos[0] + (b->pos[0] - a->pos[0]) * tx;
+        out_pos[1] = a->pos[1] + (b->pos[1] - a->pos[1]) * ty;
+        out_pos[2] = a->pos[2] + (b->pos[2] - a->pos[2]) * tz;
     }
     return 1;
 }

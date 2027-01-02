@@ -1351,7 +1351,6 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
     }
 
     /* 8. Apply Active Morph Targets (BlendShapes) */
-    const float *src_pos = m->rest_pos;
     int any_morph = 0;
     for (uint32_t s = 0; s < m->n_morphs; s++) {
         float w = st->morph_weights[s];
@@ -1371,8 +1370,16 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             }
         }
     }
-    if (any_morph) src_pos = st->morphed_pos;
+    st->any_morph = any_morph;
+    st->cpu_skin_dirty = 1;
+    if (!st->defer_cpu_skin) {
+        uni_anim_ensure_cpu_skin(m, st);
+    }
+}
 
+void uni_anim_ensure_cpu_skin(const UniModel *m, UniAnimState *st) {
+    if (!m || !st || !st->cpu_skin_dirty || !st->skinned_pos || !st->skinned_nrm) return;
+    const float *src_pos = st->any_morph ? st->morphed_pos : m->rest_pos;
     /* 9. Tight 4-Bone Linear Blend Skinning (Position + Normal in Single Pass) */
     const uint16_t *jb = m->joints;
     const float *wb = m->weights;
@@ -1414,4 +1421,5 @@ void uni_anim_step(UniAnimState *st, UniModel *m, double dt) {
             on[3*v] = nx; on[3*v + 1] = ny; on[3*v + 2] = nz;
         }
     }
+    st->cpu_skin_dirty = 0;
 }

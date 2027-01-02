@@ -886,6 +886,7 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
     if (!e->gl_ready) {
 #if defined(ANYDOLL_HEADLESS) || !defined(__ANDROID__)
         if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+            uni_cam_step(&e->uni_cam, (float)dt);
             uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         }
         sync_fluid_scene_state(e);
@@ -1020,9 +1021,11 @@ void anydoll_step_and_render(AnyDollEngine *e, double dt) {
         }
         draw_gl_frame(e->robin_gl, &e->robin_pk, &e->robin_app.fr, &e->robin_app.view, e->robin_app.pose_dirty);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        uni_cam_step(&e->uni_cam, (float)dt);
         if (e->custom_anim.active && e->custom_anim.playing && !e->paused) {
             apply_custom_anim_frame(e, dt);
         }
+        e->uni_anim.defer_cpu_skin = (e->uni_gl && e->uni_model.n_bones > 0 && e->uni_model.n_bones <= 256) ? 1 : 0;
         uni_anim_step(&e->uni_anim, &e->uni_model, e->paused ? 0.0 : dt);
         sync_fluid_scene_state(e);
         if (!e->paused && (e->stocking_lab.active || e->stocking_lab.rain_enabled)) {
@@ -1120,8 +1123,12 @@ void anydoll_orbit(AnyDollEngine *e, float dx_px, float dy_px) {
         live_app_orbit_delta(&e->robin_app, dx_px, dy_px);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
         float h_sign = (cosf(e->uni_cam.pitch) >= 0.0f) ? 1.0f : -1.0f;
-        e->uni_cam.yaw   = remainderf(e->uni_cam.yaw - h_sign * dx_px * 0.0065f, 2.0f * (float)M_PI);
-        e->uni_cam.pitch = remainderf(e->uni_cam.pitch + dy_px * 0.0055f, 2.0f * (float)M_PI);
+        float dyaw = -h_sign * dx_px * 0.0065f;
+        float dpit = dy_px * 0.0055f;
+        e->uni_cam.yaw   = remainderf(e->uni_cam.yaw + dyaw * 0.55f, 2.0f * (float)M_PI);
+        e->uni_cam.pitch = remainderf(e->uni_cam.pitch + dpit * 0.55f, 2.0f * (float)M_PI);
+        e->uni_cam.sp_rem[0] = um_clampf(e->uni_cam.sp_rem[0] + dyaw * 0.45f, -3.14f, 3.14f);
+        e->uni_cam.sp_rem[1] = um_clampf(e->uni_cam.sp_rem[1] + dpit * 0.45f, -3.14f, 3.14f);
     }
 }
 
@@ -1160,7 +1167,9 @@ void anydoll_zoom(AnyDollEngine *e, float delta) {
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         live_app_zoom_delta(&e->robin_app, delta);
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
-        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + delta * 0.08f, -2.2f, 4.0f);
+        float dz = delta * 0.08f;
+        e->uni_cam.zoom = um_clampf(e->uni_cam.zoom + dz * 0.55f, -2.2f, 4.0f);
+        e->uni_cam.sp_rem[2] = um_clampf(e->uni_cam.sp_rem[2] + dz * 0.45f, -2.0f, 2.0f);
     }
 }
 
@@ -1193,6 +1202,8 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
     if (!e) return;
     if (e->mode == ANYDOLL_MODE_ROBIN_PACK && e->robin_app_ready) {
         e->robin_app.cam.easing = 0;
+        e->robin_app.cam.sp_rem[0] = e->robin_app.cam.sp_rem[1] = e->robin_app.cam.sp_rem[2] = 0.0f;
+        e->robin_app.cam.sp_vel[0] = e->robin_app.cam.sp_vel[1] = e->robin_app.cam.sp_vel[2] = 0.0f;
         e->robin_app.cam.o.yaw    = yaw;
         e->robin_app.cam.o.pitch  = pitch;
         e->robin_app.cam.o.zoom   = um_clampf(zoom, -2.2f, 4.0f);
@@ -1201,6 +1212,8 @@ void anydoll_set_camera(AnyDollEngine *e, float yaw, float pitch, float zoom, fl
         e->robin_app.cam.o.pan_world_active = 0;
         e->robin_app.dirty = 1;
     } else if (e->mode == ANYDOLL_MODE_UNIVERSAL) {
+        e->uni_cam.sp_rem[0] = e->uni_cam.sp_rem[1] = e->uni_cam.sp_rem[2] = 0.0f;
+        e->uni_cam.sp_vel[0] = e->uni_cam.sp_vel[1] = e->uni_cam.sp_vel[2] = 0.0f;
         e->uni_cam.yaw    = yaw;
         e->uni_cam.pitch  = pitch;
         e->uni_cam.zoom   = um_clampf(zoom, -2.2f, 4.0f);
@@ -3283,6 +3296,7 @@ static int pick_universal_surface(const AnyDollEngine *e, float norm_x, float no
                                   float out_world[3], float out_wnrm[3],
                                   float out_rest[3], float out_rnrm[3]) {
     if (!e || e->mode != ANYDOLL_MODE_UNIVERSAL || !e->uni_anim.skinned_pos || !e->uni_model.indices) return 0;
+    uni_anim_ensure_cpu_skin(&e->uni_model, (UniAnimState *)&e->uni_anim);
     float asp = (e->width > 0 && e->height > 0) ? (float)e->width / (float)e->height : 0.5625f;
     float eye[3], view[16], vp[16];
     uni_cam_compute_vp(&e->uni_cam, asp, eye, view, vp);

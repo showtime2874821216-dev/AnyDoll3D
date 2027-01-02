@@ -159,7 +159,7 @@ static void apply_direct_overlays(LiveApp *a, double dt) {
                                          : (gazing ? a->look_yaw_ov : 0.0f);
         float goal_ep = a->eye_gaze_lock ? a->manual_eye_pitch
                                          : (gazing ? a->look_pitch_ov : 0.0f);
-        double dte = fmax(dt, 0.016);
+        double dte = r_clampd(dt, 0.001, 0.05);
         /* Asymmetric dynamics: head turns naturally (6.0) and eases back slowly (1.75); eyes dart fast (18.5) */
         float k_head = a->eye_gaze_lock ? 1.0f : (1.0f - expf((float)(-dte * (gazing ? 6.0 : 1.75))));
         float k_eye  = a->eye_gaze_lock ? 1.0f : (1.0f - expf((float)(-dte * (gazing ? 18.5 : 5.5))));
@@ -308,6 +308,8 @@ static void cam_update_waist(LiveCam *c, double th, double aspect) {
 static void cam_preset(LiveCam *c, double now, int which, double ease) {
     c->o.pan_world[0] = c->o.pan_world[1] = c->o.pan_world[2] = 0.0f;
     c->o.pan_world_active = 0;
+    c->sp_rem[0] = c->sp_rem[1] = c->sp_rem[2] = 0.0f;
+    c->sp_vel[0] = c->sp_vel[1] = c->sp_vel[2] = 0.0f;
     float cur[5] = { c->o.yaw, c->o.pitch, c->o.zoom, c->o.pan[0], c->o.pan[1] };
     float zc = 0.0f, ty = 0.0f, tp = 0.0f, pan_y = 0.0f;
     if (which == ROBIN_CAM_FACE) { zc = 1.0f; }
@@ -322,6 +324,33 @@ static void cam_preset(LiveCam *c, double now, int which, double ease) {
     if (ease <= 0.0) { cam_put(c, to); c->easing = 0; return; }
     memcpy(c->from, cur, sizeof cur); memcpy(c->to, to, sizeof to);
     c->t0 = now; c->dur = ease; c->easing = 1;
+}
+
+/* Analytical critically-damped spring (unconditionally stable at 30..240Hz, Sketchfab-style damping) */
+static int cam_spring_active(const LiveCam *c) {
+    return (fabsf(c->sp_rem[0]) + fabsf(c->sp_rem[1]) + fabsf(c->sp_rem[2]) +
+            fabsf(c->sp_vel[0]) + fabsf(c->sp_vel[1]) + fabsf(c->sp_vel[2])) > 1e-5f;
+}
+
+static void cam_spring_step(LiveCam *c, double dt) {
+    if (!c || dt <= 0.0 || !cam_spring_active(c)) return;
+    const float w = 22.0f;
+    float fdt = (float)r_clampd(dt, 0.0005, 0.05);
+    float e = expf(-w * fdt);
+    float applied[3] = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < 3; i++) {
+        float x = c->sp_rem[i], v = c->sp_vel[i];
+        float b = v + w * x;
+        float xn = (x + b * fdt) * e;
+        float vn = (v - b * w * fdt) * e;
+        if (fabsf(xn) < 1e-5f && fabsf(vn) < 1e-4f) { xn = 0.0f; vn = 0.0f; }
+        applied[i] = x - xn;
+        c->sp_rem[i] = xn;
+        c->sp_vel[i] = vn;
+    }
+    if (applied[0] != 0.0f) c->o.yaw   = remainderf(c->o.yaw + applied[0], 2.0f * (float)M_PI);
+    if (applied[1] != 0.0f) c->o.pitch = remainderf(c->o.pitch + applied[1], 2.0f * (float)M_PI);
+    if (applied[2] != 0.0f) c->o.zoom  = r_clampf(c->o.zoom + applied[2], -2.2f, 4.0f);
 }
 
 static void cam_view(LiveCam *c, const BodyPack *pk, const BodyFrame *fr, double aspect, double dt, DrawView *v) {
@@ -477,7 +506,8 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
     if (!a || !a->pk || !a->m) return 0;
     double clamped = r_clampd(dt, 0.0, 0.25);
     a->cam_t += clamped;
-    if (a->paused && !a->dirty && !a->cam.easing && !a->repose && !a->phys.active) return 0;
+    int sp_act = cam_spring_active(&a->cam);
+    if (a->paused && !a->dirty && !a->cam.easing && !sp_act && !a->repose && !a->phys.active) return 0;
 
     double motion_dt = a->paused ? 0.0 : clamped, asp = aspect > 0.0 ? aspect : 1.0;
     if (a->cam.easing) {
@@ -489,6 +519,8 @@ int live_app_step(LiveApp *a, double dt, double aspect) {
             for (int i = 0; i < 5; i++) x[i] = a->cam.from[i] + (a->cam.to[i] - a->cam.from[i]) * s;
             cam_put(&a->cam, x);
         }
+    } else if (sp_act) {
+        cam_spring_step(&a->cam, clamped);
     }
     DrawView v; cam_view(&a->cam, a->pk, &a->fr, asp, motion_dt, &v);
     a->th = v.tan_half_y;
@@ -540,8 +572,13 @@ void live_app_orbit_delta(LiveApp *a, float dx_px, float dy_px) {
     a->cam.easing = 0;
     /* Flip horizontal drag sign seamlessly when orbited upside-down (cos(pitch) < 0) */
     float h_sign = (cosf(a->cam.o.pitch) >= 0.0f) ? 1.0f : -1.0f;
-    a->cam.o.yaw   = remainderf(a->cam.o.yaw - h_sign * dx_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
-    a->cam.o.pitch = remainderf(a->cam.o.pitch + dy_px * ORBIT_RAD_PER_PX, 2.0f * (float)M_PI);
+    float dyaw = -h_sign * dx_px * ORBIT_RAD_PER_PX;
+    float dpit = dy_px * ORBIT_RAD_PER_PX;
+    /* 55% immediate response + 45% critically-damped spring inertia for silky Sketchfab feel */
+    a->cam.o.yaw   = remainderf(a->cam.o.yaw + dyaw * 0.55f, 2.0f * (float)M_PI);
+    a->cam.o.pitch = remainderf(a->cam.o.pitch + dpit * 0.55f, 2.0f * (float)M_PI);
+    a->cam.sp_rem[0] = r_clampf(a->cam.sp_rem[0] + dyaw * 0.45f, -3.14f, 3.14f);
+    a->cam.sp_rem[1] = r_clampf(a->cam.sp_rem[1] + dpit * 0.45f, -3.14f, 3.14f);
     a->dirty = 1;
 }
 
@@ -577,7 +614,9 @@ void live_app_pan_delta(LiveApp *a, float dx_px, float dy_px, int viewport_h) {
 void live_app_zoom_delta(LiveApp *a, float notches) {
     if (!a) return;
     a->cam.easing = 0;
-    a->cam.o.zoom = r_clampf(a->cam.o.zoom + notches * ZOOM_PER_NOTCH, -2.2f, 4.0f);
+    float dz = notches * ZOOM_PER_NOTCH;
+    a->cam.o.zoom = r_clampf(a->cam.o.zoom + dz * 0.55f, -2.2f, 4.0f);
+    a->cam.sp_rem[2] = r_clampf(a->cam.sp_rem[2] + dz * 0.45f, -2.0f, 2.0f);
     a->dirty = 1;
 }
 

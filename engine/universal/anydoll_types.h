@@ -357,6 +357,9 @@ typedef struct UniAnimState {
     float *morphed_pos;
     float *skinned_pos;
     float *skinned_nrm;
+    int    defer_cpu_skin;   /* 1 = GLES3 GPU vertex shader handles LBS; CPU skinning deferred to raycast */
+    int    cpu_skin_dirty;   /* 1 = skinned_pos/nrm need lazy CPU rebuild before raycast */
+    int    any_morph;        /* 1 = active blendshapes wrote into morphed_pos this frame */
 } UniAnimState;
 
 /* Lifecycle & model loaders */
@@ -387,6 +390,7 @@ void uni_anim_add_spring_impulse(UniAnimState *st, float ix, float iy, float iz)
 void uni_anim_set_look(UniAnimState *st, float yaw_rad, float pitch_rad);
 void uni_anim_set_gyro(UniAnimState *st, float gx, float gy);
 void uni_anim_fk_only(UniAnimState *st, const UniModel *m);
+void uni_anim_ensure_cpu_skin(const UniModel *m, UniAnimState *st);
 void uni_anim_step(UniAnimState *st, UniModel *m, double dt);
 
 void uni_spring_autodetect(UniModel *m);

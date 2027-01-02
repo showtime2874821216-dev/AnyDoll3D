@@ -141,7 +141,7 @@ public final class ModelLibraryManager {
         public boolean autoBlink = true;
         public boolean lookAt = true;
         public boolean gyroOn = true;
-        public int fpsCap = 60;
+        public int fpsCap = 120;
         public int camPreset = 0;
         public int qualityLevel = 1;    /* 0=标准1080P, 1=2K锐清(1.2x+2K影+4xMSAA), 2=极致(1.45x+4K影) */
         public float sharpen = 0.72f;
@@ -229,7 +229,7 @@ public final class ModelLibraryManager {
         o.autoBlink = p.getBoolean(KEY_AUTO_BLINK, true);
         o.lookAt = p.getBoolean(KEY_LOOK_AT, true);
         o.gyroOn = p.getBoolean(KEY_GYRO, true);
-        o.fpsCap = p.getInt(KEY_FPS_CAP, 60);
+        o.fpsCap = p.getInt(KEY_FPS_CAP, 120);
         o.camPreset = p.getInt(KEY_PRESET, 0);
         o.qualityLevel = p.getInt(KEY_QUALITY_LEVEL, 1);
         o.sharpen = p.getFloat(KEY_SHARPEN, 0.72f);

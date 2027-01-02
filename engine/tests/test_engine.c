@@ -5,6 +5,8 @@
 #include "../robin_core/body.h"
 #include "../robin_core/live_app.h"
 #include "../robin_core/stocking_lab.h"
+#include "../robin_core/gpu_profile.h"
+#include "../universal/vmd_loader.h"
 
 #include <assert.h>
 #include <math.h>
@@ -816,6 +818,104 @@ int main(void) {
             body_free(&rpk);
         }
         printf("  OK: v3.9.103 Monotonic Rheology, Posed Strands & Real-Mesh Fit PASSED\n");
+    }
+
+    /* 11. Test v3.9.104 P0 120Hz Silkiness (VMD Bezier, Spring Camera, GPU Skinning Parity, Mobile Shadow Cap) */
+    {
+        printf("[11/11] Testing v3.9.104 P0 (VMD Bezier, 120Hz Spring Camera, GPU Skinning Parity & Mobile Profile)...\n");
+        /* 11a. VMD Cubic Bezier solver: linear, ease-in-out S-curve, and monotonicity */
+        assert(fabsf(vmd_eval_bezier(0.5f, 20, 20, 107, 107) - 0.5f) < 1e-4f);
+        assert(fabsf(vmd_eval_bezier(0.5f, 0, 0, 0, 0) - 0.5f) < 1e-4f);
+        float b25 = vmd_eval_bezier(0.25f, 100, 10, 27, 117);
+        float b50 = vmd_eval_bezier(0.50f, 100, 10, 27, 117);
+        float b75 = vmd_eval_bezier(0.75f, 100, 10, 27, 117);
+        assert(b25 < 0.12f && b50 > 0.40f && b50 < 0.60f && b75 > 0.88f);
+        float prev_b = 0.0f;
+        for (int k = 1; k <= 20; k++) {
+            float cur_b = vmd_eval_bezier((float)k / 20.0f, 95, 12, 32, 115);
+            assert(cur_b >= prev_b - 1e-5f && cur_b <= 1.0f + 1e-5f);
+            prev_b = cur_b;
+        }
+
+        /* 11b. Critically-damped spring camera at 120Hz (smooth glide, zero overshoot, immediate set_camera) */
+        assert(anydoll_load_demo(e, err, sizeof err) == 0);
+        anydoll_gl_resize(e, 1080, 1920);
+        anydoll_set_camera(e, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        anydoll_orbit(e, -100.0f, 0.0f); /* positive dyaw = +0.65 rad */
+        float c0[5], c1[5], c_end[5];
+        anydoll_get_camera(e, c0);
+        assert(c0[0] > 0.30f && c0[0] < 0.45f); /* 55% immediate response */
+        anydoll_step_and_render(e, 1.0 / 120.0);
+        anydoll_get_camera(e, c1);
+        assert(c1[0] > c0[0]); /* Spring smoothly glides toward target */
+        for (int f = 0; f < 60; f++) anydoll_step_and_render(e, 1.0 / 120.0);
+        anydoll_get_camera(e, c_end);
+        assert(fabsf(c_end[0] - 0.65f) < 0.005f); /* Settled cleanly at full 0.65 rad with zero overshoot */
+        anydoll_set_camera(e, 0.1f, -0.2f, 0.5f, 0.0f, 0.0f);
+        anydoll_step_and_render(e, 1.0 / 120.0);
+        anydoll_get_camera(e, c1);
+        assert(fabsf(c1[0] - 0.1f) < 1e-4f && fabsf(c1[2] - 0.5f) < 1e-4f);
+
+        /* 11c. GLES3 GPU Hardware Skinning (mat3x4 UBO) exact math parity & lazy CPU skip */
+        UniModel dm;
+        memset(&dm, 0, sizeof dm);
+        assert(uni_build_demo_mascot(&dm, err, sizeof err) == 0);
+        UniAnimState ast;
+        assert(uni_anim_init(&ast, &dm) == 0);
+        uni_anim_set_manual_bone(&ast, UNI_H_L_UPPER_ARM, 0.45f, -0.60f, 0.30f);
+        uni_anim_set_manual_bone(&ast, UNI_H_HEAD, -0.35f, 0.25f, 0.15f);
+        ast.defer_cpu_skin = 1;
+        uni_anim_step(&ast, &dm, 1.0 / 120.0);
+        assert(ast.cpu_skin_dirty == 1); /* CPU LBS was genuinely skipped! */
+        uni_anim_ensure_cpu_skin(&dm, &ast);
+        assert(ast.cpu_skin_dirty == 0);
+        float max_perr = 0.0f, max_nerr = 0.0f;
+        const float *srcp = ast.any_morph ? ast.morphed_pos : dm.rest_pos;
+        for (uint32_t v = 0; v < dm.n_verts; v++) {
+            float r0[4] = {0}, r1[4] = {0}, r2[4] = {0}, wsum = 0.0f;
+            for (int k = 0; k < 4; k++) {
+                float w = dm.weights[v*4 + k];
+                uint16_t b = dm.joints[v*4 + k];
+                if (w <= 1e-6f || b >= dm.n_bones) continue;
+                const float *d = ast.bone_skin + 16 * (size_t)b;
+                r0[0]+=w*d[0]; r0[1]+=w*d[4]; r0[2]+=w*d[8];  r0[3]+=w*d[12];
+                r1[0]+=w*d[1]; r1[1]+=w*d[5]; r1[2]+=w*d[9];  r1[3]+=w*d[13];
+                r2[0]+=w*d[2]; r2[1]+=w*d[6]; r2[2]+=w*d[10]; r2[3]+=w*d[14];
+                wsum += w;
+            }
+            float gx = srcp[3*v], gy = srcp[3*v+1], gz = srcp[3*v+2];
+            float gnx = dm.rest_nrm[3*v], gny = dm.rest_nrm[3*v+1], gnz = dm.rest_nrm[3*v+2];
+            if (wsum > 1e-4f) {
+                float inv = 1.0f / wsum;
+                float px = (r0[0]*gx + r0[1]*gy + r0[2]*gz + r0[3]) * inv;
+                float py = (r1[0]*gx + r1[1]*gy + r1[2]*gz + r1[3]) * inv;
+                float pz = (r2[0]*gx + r2[1]*gy + r2[2]*gz + r2[3]) * inv;
+                float rx = r0[0]*gnx + r0[1]*gny + r0[2]*gnz;
+                float ry = r1[0]*gnx + r1[1]*gny + r1[2]*gnz;
+                float rz = r2[0]*gnx + r2[1]*gny + r2[2]*gnz;
+                float nl = sqrtf(rx*rx + ry*ry + rz*rz);
+                if (nl > 1e-6f) { rx /= nl; ry /= nl; rz /= nl; }
+                gx = px; gy = py; gz = pz; gnx = rx; gny = ry; gnz = rz;
+            }
+            float pe = fabsf(gx - ast.skinned_pos[3*v]) + fabsf(gy - ast.skinned_pos[3*v+1]) + fabsf(gz - ast.skinned_pos[3*v+2]);
+            float ne = fabsf(gnx - ast.skinned_nrm[3*v]) + fabsf(gny - ast.skinned_nrm[3*v+1]) + fabsf(gnz - ast.skinned_nrm[3*v+2]);
+            if (pe > max_perr) max_perr = pe;
+            if (ne > max_nerr) max_nerr = ne;
+        }
+        assert(max_perr < 1e-5f && max_nerr < 1e-4f);
+        uni_anim_free(&ast);
+        uni_model_free(&dm);
+
+        /* 11d. Mobile GPU profile caps shadow_taps <= 8 while desktop dGPU keeps 16 */
+        RobinGpuCaps mc = {0};
+        snprintf(mc.renderer, sizeof mc.renderer, "Adreno (TM) 830");
+        mc.max_samples = 4; mc.max_tex_size = 8192; mc.has_r11f_rt = 1;
+        robin_gpu_classify(&mc);
+        RobinGpuProfile mp = robin_gpu_build_profile(&mc, ROBIN_GPU_AUTO);
+        assert(mc.is_mobile == 1 && mp.shadow_taps == 8);
+
+        printf("  OK: v3.9.104 P0 (Bezier=%.3f/%.3f, 120Hz Spring=%.3f->%.3f, GPU Skin err=%.2e, MobileTaps=%d) PASSED\n",
+               b25, b75, c0[0], c_end[0], max_perr, mp.shadow_taps);
     }
 
     anydoll_destroy(e);

@@ -993,7 +993,7 @@ static void apply_leg_and_hold(SkirtTouch *st, const BodyFrame *fr, double dt)
             double wlen = v3d_len(want);
             double clen = sqrt((double)ld[0]*ld[0] + (double)ld[1]*ld[1] + (double)ld[2]*ld[2]);
             /* Instant outward push to prevent clipping; smooth spring settle on release */
-            double alpha = (wlen >= clen) ? 1.0 : (1.0 - exp(-fmax(dt, 0.016) * 18.0));
+            double alpha = (wlen >= clen) ? 1.0 : (1.0 - exp(-fmax(dt, 0.001) * 18.0));
             for (int k = 0; k < 3; k++) ld[k] = (float)(ld[k] + (want[k] - ld[k]) * alpha);
         } else {
             for (int k = 0; k < 3; k++) ld[k] = (float)want[k];

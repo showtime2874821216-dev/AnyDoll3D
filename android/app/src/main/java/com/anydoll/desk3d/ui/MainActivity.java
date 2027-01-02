@@ -17,12 +17,15 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.net.Uri;
 import android.opengl.GLSurfaceView;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -196,6 +199,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
         });
         glView.setRenderer(renderer);
         glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
+        glView.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                renderer.bindSurface(holder.getSurface());
+                applyPreferredRefreshRate(options != null ? options.fpsCap : 120);
+            }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+                renderer.bindSurface(holder.getSurface());
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                renderer.bindSurface(null);
+            }
+        });
         glView.setOnTouchListener(this::handleViewportTouch);
         root.addView(glView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -1688,7 +1703,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             /* Toggle chips grid */
             addSettingToggleRow(
                     "背景: " + themeName(options.bgTheme), () -> options.bgTheme = (options.bgTheme + 1) % 3,
-                    "帧率上限: " + options.fpsCap + " FPS", () -> options.fpsCap = (options.fpsCap == 30) ? 60 : (options.fpsCap == 60 ? 120 : 30)
+                    "帧率上限: " + options.fpsCap + " FPS", () -> {
+                        options.fpsCap = (options.fpsCap == 30) ? 60
+                                : (options.fpsCap == 60 ? 90 : (options.fpsCap == 90 ? 120 : 30));
+                        applyPreferredRefreshRate(options.fpsCap);
+                    }
             );
             addSettingToggleRow(
                     "二次元描边: " + (options.showOutline ? "开" : "关"), () -> options.showOutline = !options.showOutline,
@@ -3341,5 +3360,31 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** Negotiates native 60/90/120Hz display refresh rate via Window & Surface.setFrameRate (no Thread.sleep). */
+    private void applyPreferredRefreshRate(int fpsCap) {
+        try {
+            float targetFps = (fpsCap >= 24) ? (float) fpsCap : 120.0f;
+            Window w = getWindow();
+            if (w != null) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                if (lp != null && Math.abs(lp.preferredRefreshRate - targetFps) > 0.5f) {
+                    lp.preferredRefreshRate = targetFps;
+                    w.setAttributes(lp);
+                }
+            }
+            if (glView != null && glView.getHolder() != null) {
+                Surface s = glView.getHolder().getSurface();
+                if (s != null && s.isValid()) {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        s.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                    } else if (Build.VERSION.SDK_INT >= 30) {
+                        s.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 }

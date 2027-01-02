@@ -4,9 +4,11 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.opengl.GLES30;
 import android.opengl.GLSurfaceView;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Surface;
 
 import com.anydoll.desk3d.model.ModelLibraryManager;
 import com.anydoll.desk3d.model.ModelLibraryManager.ModelEntry;
@@ -51,6 +53,8 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
 
     private int viewW = 1080, viewH = 1920;
     private long lastNs = 0L;
+    private double smoothDt = 0.0;
+    private volatile Surface boundSurface;
     private boolean glReady = false;
 
     public DollGlRenderer(Context ctx) {
@@ -60,6 +64,26 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         this.activeEntry = ModelLibraryManager.getActiveModel(appContext);
         this.pendingEntry = this.activeEntry;
         this.activeOptions = ModelLibraryManager.loadOptions(appContext);
+    }
+
+    public void bindSurface(Surface surface) {
+        this.boundSurface = surface;
+        applySurfaceFrameRate();
+    }
+
+    private void applySurfaceFrameRate() {
+        Surface s = this.boundSurface;
+        if (s == null || !s.isValid()) return;
+        int cap = (activeOptions != null && activeOptions.fpsCap >= 24) ? activeOptions.fpsCap : 120;
+        float targetFps = (float) cap;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                s.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                s.setFrameRate(targetFps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public void setStatusListener(StatusListener l) {
@@ -79,6 +103,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
         if (opts == null) return;
         this.activeOptions = opts;
         this.optionsDirty = true;
+        applySurfaceFrameRate();
     }
 
     public void requestLoadVmd(String path) {
@@ -289,11 +314,17 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
             notifyStatus(engine.getSummary(), verr);
         }
 
-        double dt = (lastNs == 0L) ? (1.0 / 60.0) : (frameStart - lastNs) * 1e-9;
+        double rawDt = (lastNs == 0L) ? (1.0 / 120.0) : (frameStart - lastNs) * 1e-9;
         lastNs = frameStart;
-        if (dt < 0.0) dt = 0.0;
-        if (dt > 0.05) dt = 0.05;
-        engine.stepAndRender(dt);
+        if (rawDt < 0.001) rawDt = 0.001;
+        if (rawDt > 0.05) rawDt = 0.05;
+        if (smoothDt <= 0.0 || rawDt > 0.045) {
+            smoothDt = rawDt;
+        } else {
+            double capped = (rawDt > smoothDt * 2.2) ? (smoothDt * 1.6) : rawDt;
+            smoothDt = smoothDt * 0.72 + capped * 0.28;
+        }
+        engine.stepAndRender(smoothDt);
 
         CaptureCallback capCb = pendingCapture;
         if (capCb != null) {
@@ -301,14 +332,7 @@ public final class DollGlRenderer implements GLSurfaceView.Renderer {
             Bitmap snap = captureCurrentFramebuffer();
             mainHandler.post(() -> capCb.onCaptured(snap));
         }
-
-        int cap = (activeOptions != null && activeOptions.fpsCap >= 24) ? activeOptions.fpsCap : 60;
-        long budgetNs = 1_000_000_000L / cap;
-        long sleepNs = budgetNs - (System.nanoTime() - frameStart);
-        if (sleepNs > 1_500_000L) {
-            try { Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L)); }
-            catch (InterruptedException ignored) {}
-        }
+        /* Native VSync pacing via Surface.setFrameRate (no Thread.sleep stutter!) */
     }
 
     private Bitmap captureCurrentFramebuffer() {

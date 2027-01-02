@@ -2665,12 +2665,12 @@ void draw_gl_destroy(DrawGL *d)
     for (int i = 0; i < ROBIN_MAX_TEX; i++) if (d->tex[i] && !d->tex_external[i]) glDeleteTextures(1, &d->tex[i]);
     glDeleteTextures(1, &d->tex_white); glDeleteTextures(1, &d->tex_neutral);
     GLuint samps[5] = {d->samp_lin, d->samp_lin_nomip, d->samp_nearest, d->samp_shadow, d->samp_resolve};
-    GLuint bufs[23] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->vb_rest, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
+    GLuint bufs[24] = {d->ubo_frame, d->vb_static, d->vb_dyn, d->vb_rest, d->ib, d->ib_shell, d->ib_bare, d->ib_shell_bare,
                        d->ib_nude, d->ib_shell_nude, d->vb_feet, d->ib_feet, d->vb_body, d->ib_body,
                        d->ib_no_outer, d->ib_shell_no_outer, d->ib_no_outer_bare, d->ib_shell_no_outer_bare,
                        d->ib_no_skirt, d->ib_shell_no_skirt, d->ib_no_skirt_bare, d->ib_shell_no_skirt_bare,
                        d->ib_inner_bare, d->ib_shell_inner_bare};
-    glDeleteSamplers(5, samps); glDeleteBuffers(23, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
+    glDeleteSamplers(5, samps); glDeleteBuffers(24, bufs); glDeleteBuffers(ROBIN_MAX_MAT, d->ubo_mats);
     glDeleteVertexArrays(3, d->vao); glDeleteVertexArrays(2, d->vao_bare); glDeleteVertexArrays(2, d->vao_nude);
     glDeleteVertexArrays(2, d->vao_no_outer); glDeleteVertexArrays(2, d->vao_no_outer_bare);
     glDeleteVertexArrays(2, d->vao_no_skirt); glDeleteVertexArrays(2, d->vao_no_skirt_bare);
@@ -3476,7 +3476,7 @@ int draw_gl_frame(DrawGL *d, const BodyPack *pk, const BodyFrame *fr, const Draw
         glBindBuffer(GL_ARRAY_BUFFER, d->vb_body);
         glBufferData(GL_ARRAY_BUFFER, bsz, NULL, GL_STREAM_DRAW);
         glBufferSubData(GL_ARRAY_BUFFER, 0, bsz, d->body.dyn_cpu);
-        if (!omit_bare_feet && d->body_stock_dome.n_verts > 0 && d->vb_body_stock_std && d->body_stock_dyn_cpu) {
+        if (draw_stocking && !omit_bare_feet && d->body_stock_dome.n_verts > 0 && d->vb_body_stock_std && d->body_stock_dyn_cpu) {
             bare_feet_skin(&d->body_stock_dome, pk, fr, NULL);
             memcpy(d->body_stock_dyn_cpu, d->body.dyn_cpu, (size_t)bsz);
             size_t dsz = (size_t)d->body_stock_dome.n_verts * ROBIN_BF_STRIDE_F * sizeof(float);

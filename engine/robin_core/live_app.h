@@ -34,6 +34,7 @@ typedef struct LiveCam {
     DrawOrbit o;
     float sole, top, zw, pw, fit_w, fit_h, fit_d;
     float from[5], to[5], fo[3], head0[3];
+    float sp_rem[3], sp_vel[3];   /* critically-damped spring inertia residual & velocity (yaw, pitch, zoom) */
     double t0, dur;
     int easing, follow, head;
 } LiveCam;

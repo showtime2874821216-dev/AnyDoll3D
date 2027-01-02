@@ -739,8 +739,19 @@ static void write_out(const Motion *m, float *o)
     for (int i = 0; i < m->nc; i++) o[i] = a[i] + w * (b[i] - a[i]);
     for (int bone = 0; bone < m->nb; bone++) {
         const float *qa = a + 10 * bone + 3, *qb = b + 10 * bone + 3;
-        float s = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3] < 0.0f ? -1.0f : 1.0f, q[4], n = 0.0f;
-        for (int i = 0; i < 4; i++) { q[i] = qa[i] + w * (s * qb[i] - qa[i]); n += q[i] * q[i]; }
+        float dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+        float s = dot < 0.0f ? -1.0f : 1.0f;
+        float ad = dot * s;
+        float q[4], n = 0.0f;
+        if (ad < 0.9995f) {
+            float th = acosf(ad < 1.0f ? ad : 1.0f);
+            float inv_s = 1.0f / fmaxf(sinf(th), 1e-6f);
+            float wa = sinf((1.0f - w) * th) * inv_s;
+            float wb = sinf(w * th) * inv_s * s;
+            for (int i = 0; i < 4; i++) { q[i] = qa[i] * wa + qb[i] * wb; n += q[i] * q[i]; }
+        } else {
+            for (int i = 0; i < 4; i++) { q[i] = qa[i] + w * (s * qb[i] - qa[i]); n += q[i] * q[i]; }
+        }
         n = sqrtf(n);
         for (int i = 0; i < 4; i++) o[10 * bone + 3 + i] = n > 0.0f ? q[i] / n : qa[i];
     }

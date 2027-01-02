@@ -19,12 +19,16 @@ typedef struct UniCamera {
     float pan[2];       /* x, y meters (compat) */
     float pan_world[3]; /* 3D world-space orbit pivot offset */
     int   pan_world_active;
+    float sp_rem[3];    /* critically-damped spring residual (yaw, pitch, zoom) */
+    float sp_vel[3];    /* critically-damped spring velocity (yaw, pitch, zoom) */
     float dist_full;
     float dist_face;
     float center_y;
     float face_y;
     float fov_deg;
 } UniCamera;
+
+void   uni_cam_step(UniCamera *c, float dt);
 
 UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t errlen);
 void   uni_gl_destroy(UniGL *g);

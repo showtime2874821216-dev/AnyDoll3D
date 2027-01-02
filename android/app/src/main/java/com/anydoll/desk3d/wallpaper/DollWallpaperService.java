@@ -20,6 +20,7 @@ import android.opengl.EGLSurface;
 import android.service.wallpaper.WallpaperService;
 import android.util.Log;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 
 import com.anydoll.desk3d.engine.DollGlRenderer;
@@ -306,7 +307,8 @@ public final class DollWallpaperService extends WallpaperService {
         private String loadedCustomAnimFile = "";
         private int appliedActionPreset = -999;
         private boolean appliedActionLoop = false;
-        private int fpsCap = 60;
+        private int fpsCap = 120;
+        private double smoothDt = 0.0;
         private int wpDoubleTapAction = 0;
         private int cycleActionIdx = 0;
         private int cycleCamIdx = 0;
@@ -401,20 +403,29 @@ public final class DollWallpaperService extends WallpaperService {
                     engine.setLook(lookYaw, lookPitch);
 
                     long now = System.nanoTime();
-                    double dt = (now - lastNs) * 1e-9;
+                    double rawDt = (now - lastNs) * 1e-9;
                     lastNs = now;
-                    if (dt < 0.0) dt = 0.0;
-                    if (dt > 0.05) dt = 0.05;
+                    if (rawDt < 0.001) rawDt = 0.001;
+                    if (rawDt > 0.05) rawDt = 0.05;
+                    if (smoothDt <= 0.0 || rawDt > 0.045) {
+                        smoothDt = rawDt;
+                    } else {
+                        double capped = (rawDt > smoothDt * 2.2) ? (smoothDt * 1.6) : rawDt;
+                        smoothDt = smoothDt * 0.72 + capped * 0.28;
+                    }
 
-                    engine.stepAndRender(dt);
+                    engine.stepAndRender(smoothDt);
                     EGL14.eglSwapBuffers(eglDisplay, eglSurface);
 
-                    long frameBudgetNs = 1_000_000_000L / Math.max(fpsCap, 24);
-                    long elapsedNs = System.nanoTime() - now;
-                    long sleepNs = frameBudgetNs - elapsedNs;
-                    if (sleepNs > 1_500_000L) {
-                        try { Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L)); }
-                        catch (InterruptedException ignored) {}
+                    /* Rely on Surface.setFrameRate + eglSwapBuffers VSync at >=60Hz; only pace for battery-saver <60fps */
+                    if (fpsCap > 0 && fpsCap < 60) {
+                        long frameBudgetNs = 1_000_000_000L / Math.max(fpsCap, 24);
+                        long elapsedNs = System.nanoTime() - now;
+                        long sleepNs = frameBudgetNs - elapsedNs;
+                        if (sleepNs > 1_500_000L) {
+                            try { Thread.sleep(sleepNs / 1_000_000L, (int) (sleepNs % 1_000_000L)); }
+                            catch (InterruptedException ignored) {}
+                        }
                     }
                 }
             } finally {
@@ -444,11 +455,26 @@ public final class DollWallpaperService extends WallpaperService {
             }
         }
 
+        private void applyWallpaperFrameRate(int targetFps) {
+            try {
+                Surface s = holder != null ? holder.getSurface() : null;
+                if (s == null || !s.isValid()) return;
+                float fps = (float) Math.max(targetFps, 24);
+                if (Build.VERSION.SDK_INT >= 31) {
+                    s.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    s.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                }
+            } catch (Throwable ignored) {}
+        }
+
         private void syncModelAndOptions() {
             ModelEntry entry = ModelLibraryManager.ensureMaterialized(
                     DollWallpaperService.this, ModelLibraryManager.getActiveModel(DollWallpaperService.this));
             RenderOptions opts = ModelLibraryManager.loadOptions(DollWallpaperService.this);
             fpsCap = opts.fpsCap;
+            applyWallpaperFrameRate(fpsCap);
             wpDoubleTapAction = opts.wpDoubleTapAction;
 
             boolean modelJustLoaded = false;

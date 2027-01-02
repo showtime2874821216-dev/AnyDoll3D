@@ -33,6 +33,7 @@
 
 #define UNI_MAX_TEX 512
 #define UNI_MAX_MAT 512
+#define UNI_GPU_MAX_BONES 256
 
 struct UniGL {
     int w, h, rw, rh;
@@ -46,10 +47,11 @@ struct UniGL {
     float max_aniso;
     uint32_t n_verts;
     uint32_t n_tex;
+    int gpu_skin_ok;
     float *dyn_vb;
 
     GLuint vao_mesh, vao_empty, vao_air;
-    GLuint vb_dyn, vb_uv, vb_rest, vb_rnrm, vb_air, ib, ubo_fluid;
+    GLuint vb_dyn, vb_uv, vb_rest, vb_rnrm, vb_joints, vb_weights, vb_air, ib, ubo_fluid, ubo_bones;
     GLuint tex[UNI_MAX_TEX];
     GLuint tex_white, tex_wet;
     uint8_t mat_hidden[UNI_MAX_MAT];
@@ -70,12 +72,12 @@ struct UniGL {
 
     GLuint prog_bg, prog_shadow, prog_floor, prog_toon, prog_outline, prog_resolve, prog_drop;
     GLint bg_top, bg_bot;
-    GLint sh_lvp;
+    GLint sh_lvp, sh_gskin;
     GLint fl_vp, fl_y, fl_col;
     GLint tn_vp, tn_lvp, tn_cam, tn_light, tn_base, tn_shade, tn_rim, tn_emis, tn_shd, tn_flg, tn_tex, tn_shtex, tn_shon;
-    GLint tn_wet, tn_liq, tn_wcfg, tn_bnds, tn_stcfg, tn_stcol;
+    GLint tn_wet, tn_liq, tn_wcfg, tn_bnds, tn_stcfg, tn_stcol, tn_gskin;
     GLint dr_vp, dr_liq;
-    GLint ol_vp, ol_cam, ol_w, ol_col, ol_flg, ol_shd, ol_tex;
+    GLint ol_vp, ol_cam, ol_w, ol_col, ol_flg, ol_shd, ol_tex, ol_gskin;
     GLint rs_tex, rs_cfg, rs_pfx;
 };
 
@@ -302,6 +304,7 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->bg_top   = glGetUniformLocation(g->prog_bg, "u_bg_top");
     g->bg_bot   = glGetUniformLocation(g->prog_bg, "u_bg_bot");
     g->sh_lvp   = glGetUniformLocation(g->prog_shadow, "u_light_vp");
+    g->sh_gskin = glGetUniformLocation(g->prog_shadow, "u_gpu_skin");
     g->fl_vp    = glGetUniformLocation(g->prog_floor, "u_vp");
     g->fl_y     = glGetUniformLocation(g->prog_floor, "u_floor_y");
     g->fl_col   = glGetUniformLocation(g->prog_floor, "u_floor_col");
@@ -324,9 +327,16 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->tn_bnds  = glGetUniformLocation(g->prog_toon, "u_body_bounds");
     g->tn_stcfg = glGetUniformLocation(g->prog_toon, "u_stock_cfg");
     g->tn_stcol = glGetUniformLocation(g->prog_toon, "u_stock_col");
+    g->tn_gskin = glGetUniformLocation(g->prog_toon, "u_gpu_skin");
     {
         GLuint bi = glGetUniformBlockIndex(g->prog_toon, "FluidDrops");
         if (bi != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_toon, bi, 0);
+        GLuint b1 = glGetUniformBlockIndex(g->prog_shadow,  "BoneSkin");
+        GLuint b2 = glGetUniformBlockIndex(g->prog_toon,    "BoneSkin");
+        GLuint b3 = glGetUniformBlockIndex(g->prog_outline, "BoneSkin");
+        if (b1 != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_shadow,  b1, 1);
+        if (b2 != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_toon,    b2, 1);
+        if (b3 != GL_INVALID_INDEX) glUniformBlockBinding(g->prog_outline, b3, 1);
     }
     g->dr_vp    = glGetUniformLocation(g->prog_drop, "u_vp");
     g->dr_liq   = glGetUniformLocation(g->prog_drop, "u_liquid_col");
@@ -337,6 +347,7 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     g->ol_flg   = glGetUniformLocation(g->prog_outline, "u_flags");
     g->ol_shd   = glGetUniformLocation(g->prog_outline, "u_shading");
     g->ol_tex   = glGetUniformLocation(g->prog_outline, "t_base");
+    g->ol_gskin = glGetUniformLocation(g->prog_outline, "u_gpu_skin");
     g->rs_tex   = glGetUniformLocation(g->prog_resolve, "t_color");
     g->rs_cfg   = glGetUniformLocation(g->prog_resolve, "u_res");
     g->rs_pfx   = glGetUniformLocation(g->prog_resolve, "u_post_fx");
@@ -361,13 +372,27 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     glGenBuffers(1, &g->vb_uv);
     glGenBuffers(1, &g->vb_rest);
     glGenBuffers(1, &g->vb_rnrm);
+    glGenBuffers(1, &g->vb_joints);
+    glGenBuffers(1, &g->vb_weights);
     glGenBuffers(1, &g->ib);
     glGenBuffers(1, &g->ubo_fluid);
+    glGenBuffers(1, &g->ubo_bones);
     {
         float zbuf[776];
         memset(zbuf, 0, sizeof zbuf);
         glBindBuffer(GL_UNIFORM_BUFFER, g->ubo_fluid);
         glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)sizeof(zbuf), zbuf, GL_DYNAMIC_DRAW);
+        float *bzero = (float *)calloc((size_t)UNI_GPU_MAX_BONES * 12, sizeof(float));
+        if (bzero) {
+            for (int b = 0; b < UNI_GPU_MAX_BONES; b++) {
+                bzero[b * 4 + 0] = 1.0f;
+                bzero[(UNI_GPU_MAX_BONES + b) * 4 + 1] = 1.0f;
+                bzero[(UNI_GPU_MAX_BONES * 2 + b) * 4 + 2] = 1.0f;
+            }
+            glBindBuffer(GL_UNIFORM_BUFFER, g->ubo_bones);
+            glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)((size_t)UNI_GPU_MAX_BONES * 12 * sizeof(float)), bzero, GL_DYNAMIC_DRAW);
+            free(bzero);
+        }
         glBindBuffer(GL_UNIFORM_BUFFER, 0);
     }
 
@@ -400,6 +425,29 @@ UniGL *uni_gl_create(const UniModel *m, int width, int height, char *err, size_t
     }
     glEnableVertexAttribArray(4);
     glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, 12, (const void *)0);
+
+    glBindBuffer(GL_ARRAY_BUFFER, g->vb_joints);
+    if (m->joints) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 4 * sizeof(uint16_t)), m->joints, GL_STATIC_DRAW);
+    } else {
+        uint16_t *zj = (uint16_t *)calloc((size_t)m->n_verts * 4, sizeof(uint16_t));
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 4 * sizeof(uint16_t)), zj, GL_STATIC_DRAW);
+        free(zj);
+    }
+    glEnableVertexAttribArray(5);
+    glVertexAttribIPointer(5, 4, GL_UNSIGNED_SHORT, 8, (const void *)0);
+
+    glBindBuffer(GL_ARRAY_BUFFER, g->vb_weights);
+    if (m->weights) {
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 4 * sizeof(float)), m->weights, GL_STATIC_DRAW);
+    } else {
+        float *zw = (float *)calloc((size_t)m->n_verts * 4, sizeof(float));
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_verts * 4 * sizeof(float)), zw, GL_STATIC_DRAW);
+        free(zw);
+    }
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, 16, (const void *)0);
+    g->gpu_skin_ok = (m->n_bones > 0 && m->n_bones <= UNI_GPU_MAX_BONES && m->joints && m->weights && g->ubo_bones) ? 1 : 0;
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g->ib);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)((size_t)m->n_indices * sizeof(uint32_t)), m->indices, GL_STATIC_DRAW);
@@ -442,9 +490,12 @@ void uni_gl_destroy(UniGL *g) {
     if (g->vb_uv) glDeleteBuffers(1, &g->vb_uv);
     if (g->vb_rest) glDeleteBuffers(1, &g->vb_rest);
     if (g->vb_rnrm) glDeleteBuffers(1, &g->vb_rnrm);
+    if (g->vb_joints) glDeleteBuffers(1, &g->vb_joints);
+    if (g->vb_weights) glDeleteBuffers(1, &g->vb_weights);
     if (g->vb_air) glDeleteBuffers(1, &g->vb_air);
     if (g->ib) glDeleteBuffers(1, &g->ib);
     if (g->ubo_fluid) glDeleteBuffers(1, &g->ubo_fluid);
+    if (g->ubo_bones) glDeleteBuffers(1, &g->ubo_bones);
     for (uint32_t i = 0; i < UNI_MAX_TEX; i++) if (g->tex[i]) glDeleteTextures(1, &g->tex[i]);
     if (g->tex_white) glDeleteTextures(1, &g->tex_white);
     if (g->tex_wet) glDeleteTextures(1, &g->tex_wet);
@@ -535,15 +586,53 @@ static void make_ortho(float m[16], float r, float zn, float zf) {
 void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const UniCamera *cam) {
     if (!g || !m || !st || !cam) return;
 
-    for (uint32_t v = 0; v < g->n_verts; v++) {
-        float *o = g->dyn_vb + 6*(size_t)v;
-        memcpy(o,     st->skinned_pos + 3*(size_t)v, 12);
-        memcpy(o + 3, st->skinned_nrm + 3*(size_t)v, 12);
+    int gpu_skin_mode = 0;
+    if (g->gpu_skin_ok && m->n_bones > 0 && m->n_bones <= UNI_GPU_MAX_BONES && st->bone_skin) {
+        /* Pack column-major mat4 bone_skin into 3x vec4 row-major mat3x4 (<= 12 KB UBO!) */
+        float bone_ubo[UNI_GPU_MAX_BONES * 12];
+        uint32_t nb = m->n_bones;
+        for (uint32_t b = 0; b < nb; b++) {
+            const float *d = st->bone_skin + 16 * (size_t)b;
+            float *r0 = bone_ubo + b * 4;
+            float *r1 = bone_ubo + (UNI_GPU_MAX_BONES + b) * 4;
+            float *r2 = bone_ubo + (UNI_GPU_MAX_BONES * 2 + b) * 4;
+            r0[0] = d[0]; r0[1] = d[4]; r0[2] = d[8];  r0[3] = d[12];
+            r1[0] = d[1]; r1[1] = d[5]; r1[2] = d[9];  r1[3] = d[13];
+            r2[0] = d[2]; r2[1] = d[6]; r2[2] = d[10]; r2[3] = d[14];
+        }
+        glBindBuffer(GL_UNIFORM_BUFFER, g->ubo_bones);
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)(nb * 4 * sizeof(float)), bone_ubo);
+        glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)(UNI_GPU_MAX_BONES * 4 * sizeof(float)),
+                        (GLsizeiptr)(nb * 4 * sizeof(float)), bone_ubo + UNI_GPU_MAX_BONES * 4);
+        glBufferSubData(GL_UNIFORM_BUFFER, (GLintptr)(UNI_GPU_MAX_BONES * 8 * sizeof(float)),
+                        (GLsizeiptr)(nb * 4 * sizeof(float)), bone_ubo + UNI_GPU_MAX_BONES * 8);
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        glBindBufferBase(GL_UNIFORM_BUFFER, 1, g->ubo_bones);
+
+        if (st->any_morph && st->morphed_pos) {
+            gpu_skin_mode = 2; /* GPU skins morphed_pos + rest_nrm */
+            for (uint32_t v = 0; v < g->n_verts; v++) {
+                float *o = g->dyn_vb + 6 * (size_t)v;
+                memcpy(o, st->morphed_pos + 3 * (size_t)v, 12);
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, g->vb_dyn);
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), NULL, GL_STREAM_DRAW);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), g->dyn_vb);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+        } else {
+            gpu_skin_mode = 1; /* Pure GPU hardware skinning: ZERO per-frame VBO upload! */
+        }
+    } else {
+        for (uint32_t v = 0; v < g->n_verts; v++) {
+            float *o = g->dyn_vb + 6*(size_t)v;
+            memcpy(o,     st->skinned_pos + 3*(size_t)v, 12);
+            memcpy(o + 3, st->skinned_nrm + 3*(size_t)v, 12);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, g->vb_dyn);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), NULL, GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), g->dyn_vb);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
-    glBindBuffer(GL_ARRAY_BUFFER, g->vb_dyn);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), NULL, GL_STREAM_DRAW);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)((size_t)g->n_verts * 6 * sizeof(float)), g->dyn_vb);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     float aspect = (g->w > 0 && g->h > 0) ? (float)g->w / (float)g->h : 1.0f;
     float eye[3], view[16], vp[16];
@@ -587,6 +676,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         glClearDepthf(1.0f); glClear(GL_DEPTH_BUFFER_BIT);
         glUseProgram(g->prog_shadow);
         glUniformMatrix4fv(g->sh_lvp, 1, GL_FALSE, lvp);
+        if (g->sh_gskin >= 0) glUniform1i(g->sh_gskin, gpu_skin_mode);
         glBindVertexArray(g->vao_mesh);
         for (uint32_t i = 0; i < m->n_prims; i++) {
             const UniPrim *pr = &m->prims[i];
@@ -662,6 +752,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
     if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
+    if (g->tn_gskin >= 0) glUniform1i(g->tn_gskin, gpu_skin_mode);
     glBindVertexArray(g->vao_mesh);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
@@ -675,6 +766,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
         glUseProgram(g->prog_outline);
         glUniformMatrix4fv(g->ol_vp, 1, GL_FALSE, vp);
         glUniform3fv(g->ol_cam, 1, eye);
+        if (g->ol_gskin >= 0) glUniform1i(g->ol_gskin, gpu_skin_mode);
         for (uint32_t i = 0; i < m->n_prims; i++) {
             const UniPrim *pr = &m->prims[i];
             const UniMaterial *mt = &m->materials[pr->material];
@@ -709,6 +801,7 @@ void uni_gl_render(UniGL *g, const UniModel *m, const UniAnimState *st, const Un
     if (g->tn_bnds >= 0) glUniform4fv(g->tn_bnds, 1, g->body_bounds);
     if (g->tn_stcfg >= 0) glUniform4f(g->tn_stcfg, g->stock_enabled ? 1.0f : 0.0f, g->stock_denier, g->stock_l, g->stock_r);
     if (g->tn_stcol >= 0) glUniform4f(g->tn_stcol, g->stock_rgb[0], g->stock_rgb[1], g->stock_rgb[2], (float)g->stock_style);
+    if (g->tn_gskin >= 0) glUniform1i(g->tn_gskin, gpu_skin_mode);
     for (uint32_t i = 0; i < m->n_prims; i++) {
         const UniPrim *pr = &m->prims[i];
         const UniMaterial *mt = &m->materials[pr->material];
@@ -946,11 +1039,36 @@ void uni_cam_fit(UniCamera *c, const UniModel *m, float aspect) {
     c->zoom = 0.0f;
 }
 
+void uni_cam_step(UniCamera *c, float dt) {
+    if (!c || dt <= 0.0f) return;
+    if ((fabsf(c->sp_rem[0]) + fabsf(c->sp_rem[1]) + fabsf(c->sp_rem[2]) +
+         fabsf(c->sp_vel[0]) + fabsf(c->sp_vel[1]) + fabsf(c->sp_vel[2])) <= 1e-5f) return;
+    const float w = 22.0f;
+    float fdt = dt > 0.05f ? 0.05f : (dt < 0.0005f ? 0.0005f : dt);
+    float e = expf(-w * fdt);
+    float applied[3] = { 0.0f, 0.0f, 0.0f };
+    for (int i = 0; i < 3; i++) {
+        float x = c->sp_rem[i], v = c->sp_vel[i];
+        float b = v + w * x;
+        float xn = (x + b * fdt) * e;
+        float vn = (v - b * w * fdt) * e;
+        if (fabsf(xn) < 1e-5f && fabsf(vn) < 1e-4f) { xn = 0.0f; vn = 0.0f; }
+        applied[i] = x - xn;
+        c->sp_rem[i] = xn;
+        c->sp_vel[i] = vn;
+    }
+    if (applied[0] != 0.0f) c->yaw   = remainderf(c->yaw + applied[0], 2.0f * (float)M_PI);
+    if (applied[1] != 0.0f) c->pitch = remainderf(c->pitch + applied[1], 2.0f * (float)M_PI);
+    if (applied[2] != 0.0f) c->zoom  = um_clampf(c->zoom + applied[2], -2.2f, 4.0f);
+}
+
 void uni_cam_preset(UniCamera *c, int p) {
     if (!c) return;
     c->pan[0] = 0.0f; c->pan[1] = 0.0f;
     c->pan_world[0] = c->pan_world[1] = c->pan_world[2] = 0.0f;
     c->pan_world_active = 0;
+    c->sp_rem[0] = c->sp_rem[1] = c->sp_rem[2] = 0.0f;
+    c->sp_vel[0] = c->sp_vel[1] = c->sp_vel[2] = 0.0f;
     if (p == 0)      { c->yaw = 0.0f;         c->pitch = 0.04f;  c->zoom = 0.0f; }
     else if (p == 1) { c->yaw = 0.0f;         c->pitch = 0.02f;  c->zoom = 0.48f; }
     else if (p == 2) { c->yaw = 0.0f;         c->pitch = 0.00f;  c->zoom = 0.92f; }
